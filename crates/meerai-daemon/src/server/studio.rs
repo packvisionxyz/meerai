@@ -7,10 +7,10 @@ use meerai_protocol::studio::{
     CodegenPreviewResponse, CompactReplaceStudioThreadRequest, CompactReplaceStudioThreadResponse,
     ComputedRectDto, ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
     CopyStudioProvidersResponse, CreateStudioBoardColumnRequest, CreateStudioChangeRequestRequest,
-    CreateStudioCrFromReviewRequest, CreateStudioCrSubtaskRequest, CreateStudioMilestoneRequest,
-    CreateStudioProjectLinkRequest, CreateStudioProjectRequest, CreateStudioReviewRequest,
-    CreateStudioThreadRequest, DecideStudioPermissionRequest, DesignAuditIssueDto,
-    DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
+    CreateStudioCrFromReviewRequest, CreateStudioCrSubtaskRequest, CreateStudioEpicRequest,
+    CreateStudioMilestoneRequest, CreateStudioProjectLinkRequest, CreateStudioProjectRequest,
+    CreateStudioReviewRequest, CreateStudioThreadRequest, DecideStudioPermissionRequest,
+    DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
     ExecuteStudioCrRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
     ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
     LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
@@ -34,20 +34,21 @@ use meerai_protocol::studio::{
     StudioChatQuestionOptionDto, StudioChatQuestionPromptDto, StudioChatStateResponse,
     StudioConstitutionResponse, StudioCrDiffResponse, StudioCrLogEntryDto, StudioCrSubtaskDto,
     StudioCustomRoleRequest, StudioCustomToolDto, StudioCustomToolsResponse,
-    StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse, StudioFileEntryDto,
-    StudioFileReadResponse, StudioFileWriteRequest, StudioGitChangesResponse,
-    StudioGitCommitRequest, StudioGitCommitResponse, StudioGitDefaultsResponse,
-    StudioGitStageRequest, StudioGraphResponse, StudioHistoryDocumentResponse,
-    StudioHistorySearchHitDto, StudioHistorySearchResponse, StudioIndexSummaryDto,
-    StudioJobActivityDto, StudioJobDto, StudioJobsResponse, StudioLogRetentionDto,
-    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
-    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
-    StudioMcpProjectRequest, StudioMediaProviderDto, StudioMediaProvidersResponse,
-    StudioMigrationActionDto, StudioMigrationItemDto, StudioMigrationReportDto, StudioMilestoneDto,
-    StudioMilestonesResponse, StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto,
-    StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse, StudioNetworkPolicyDto,
-    StudioPacksResponse, StudioPermissionRequestDto, StudioPermissionRequestsResponse,
-    StudioPlaytestLogsResponse, StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
+    StudioDocumentResponse, StudioEpicDto, StudioEpicsResponse, StudioEvalRunDto,
+    StudioEvalRunsResponse, StudioFileEntryDto, StudioFileReadResponse, StudioFileWriteRequest,
+    StudioGitChangesResponse, StudioGitCommitRequest, StudioGitCommitResponse,
+    StudioGitDefaultsResponse, StudioGitStageRequest, StudioGraphResponse,
+    StudioHistoryDocumentResponse, StudioHistorySearchHitDto, StudioHistorySearchResponse,
+    StudioIndexSummaryDto, StudioJobActivityDto, StudioJobDto, StudioJobsResponse,
+    StudioLogRetentionDto, StudioManifestResponse, StudioMcpAuthStatusDto,
+    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
+    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
+    StudioMediaProvidersResponse, StudioMigrationActionDto, StudioMigrationItemDto,
+    StudioMigrationReportDto, StudioMilestoneDto, StudioMilestonesResponse,
+    StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto,
+    StudioNeedsReviewResponse, StudioNetworkPolicyDto, StudioPacksResponse,
+    StudioPermissionRequestDto, StudioPermissionRequestsResponse, StudioPlaytestLogsResponse,
+    StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
     StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
     StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
     StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
@@ -59,11 +60,12 @@ use meerai_protocol::studio::{
     TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
     UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
     UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
-    UpdateStudioLogRetentionRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
-    UpdateStudioMilestoneRequest, UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
-    UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
-    UpdateStudioRoleInstructionsRequest, UpdateStudioThreadRequest, UpdateStudioWorkerRequest,
-    UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
+    UpdateStudioEpicRequest, UpdateStudioLogRetentionRequest, UpdateStudioManifestRequest,
+    UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest, UpdateStudioModulesRequest,
+    UpdateStudioNetworkPolicyRequest, UpdateStudioProjectDefaultsRequest,
+    UpdateStudioReviewStatusRequest, UpdateStudioRoleInstructionsRequest,
+    UpdateStudioThreadRequest, UpdateStudioWorkerRequest, UploadSnapshotRequest,
+    ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
@@ -76,12 +78,13 @@ use meerai_studio::{
     McpLabProbeInput, McpToolSpec, OpenStudioProjectOutcome, PLAYTEST_NON_SANDBOXED_DISCLOSURE,
     SaveStudioMediaProviderInput, Scene3dNode, Scene3dSpec, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
-    StudioCrSubtaskPatch, StudioError, StudioEvent, StudioExecutionMode, StudioGitAuthor,
-    StudioIssuePriority, StudioMigrateOptions, StudioMigrationAction, StudioMigrationItemKind,
-    StudioMigrationReport, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
-    StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
-    StudioSubtaskStatus, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
-    UpdateStudioWorkerInput, WcagTarget, detect_default_git_author,
+    StudioCrSubtaskPatch, StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioError, StudioEvent,
+    StudioExecutionMode, StudioGitAuthor, StudioIssuePriority, StudioMigrateOptions,
+    StudioMigrationAction, StudioMigrationItemKind, StudioMigrationReport, StudioMilestone,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioReview, StudioReviewComment,
+    StudioReviewSeverity, StudioReviewStatus, StudioSubtaskStatus, StudioTemplateCategory,
+    StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput, WcagTarget,
+    detect_default_git_author,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -946,12 +949,29 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/milestones") {
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/milestones")
+                .or_else(|| extract_segment(path, "/api/studio/projects/", "/initiatives"))
+            {
                 return match mount.engine.list_milestones(id) {
                     Ok(items) => json_response(
                         StatusCode::OK,
                         &StudioMilestonesResponse {
                             milestones: items.into_iter().map(map_milestone).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/epics") {
+                let milestone_id = query
+                    .get("milestoneId")
+                    .or_else(|| query.get("milestone_id"))
+                    .map(String::as_str);
+                return match mount.engine.list_epics(id, milestone_id) {
+                    Ok(items) => json_response(
+                        StatusCode::OK,
+                        &StudioEpicsResponse {
+                            epics: items.into_iter().map(map_epic).collect(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -1078,7 +1098,14 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/change-requests") {
-                let milestone_id = query.get("milestoneId").map(String::as_str);
+                let milestone_id = query
+                    .get("milestoneId")
+                    .or_else(|| query.get("milestone_id"))
+                    .map(String::as_str);
+                let epic_id = query
+                    .get("epicId")
+                    .or_else(|| query.get("epic_id"))
+                    .map(String::as_str);
                 let status = match query.get("status").map(String::as_str) {
                     Some(raw) if !raw.trim().is_empty() => {
                         match StudioChangeRequestStatus::parse(raw) {
@@ -1094,7 +1121,12 @@ async fn dispatch_get(
                     }
                     _ => None,
                 };
-                return match mount.engine.list_change_requests(id, milestone_id, status) {
+                return match mount.engine.list_change_requests_filtered(
+                    id,
+                    milestone_id,
+                    epic_id,
+                    status,
+                ) {
                     Ok(items) => json_response(
                         StatusCode::OK,
                         &StudioChangeRequestsResponse {
@@ -3488,19 +3520,54 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/milestones")
+                .or_else(|| extract_segment(path, "/api/studio/projects/", "/initiatives"))
             {
                 let body: CreateStudioMilestoneRequest = match parse_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.create_milestone(
+                return match mount.engine.create_milestone_with_details(
                     project_id,
                     &body.title,
                     &body.description,
+                    body.goals,
+                    body.non_goals,
+                    body.constraints,
                     body.sort_order,
                     body.target_date,
                 ) {
                     Ok(ms) => json_response(StatusCode::CREATED, &map_milestone(ms)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/epics") {
+                let body: CreateStudioEpicRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let priority = match body.priority.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => match StudioIssuePriority::parse(raw) {
+                        Ok(p) => Some(p),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    _ => None,
+                };
+                return match mount.engine.create_epic(
+                    project_id,
+                    body.milestone_id,
+                    &body.title,
+                    &body.brief,
+                    priority,
+                    body.acceptance_goals,
+                    body.sort_order,
+                ) {
+                    Ok(epic) => json_response(StatusCode::CREATED, &map_epic(epic)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4040,13 +4107,20 @@ async fn dispatch_post(
                     None,
                 ) {
                     Ok(cr) => {
-                        let cr = if !body.depends_on.is_empty() || !body.owned_paths.is_empty() {
+                        let cr = if body.epic_id.is_some()
+                            || !body.depends_on.is_empty()
+                            || !body.owned_paths.is_empty()
+                        {
                             mount
                                 .engine
                                 .update_change_request(
                                     project_id,
                                     &cr.id,
                                     StudioChangeRequestPatch {
+                                        epic_id: body.epic_id.map(|e| {
+                                            let t = e.trim().to_string();
+                                            (!t.is_empty()).then_some(t)
+                                        }),
                                         depends_on: (!body.depends_on.is_empty())
                                             .then_some(body.depends_on),
                                         owned_paths: (!body.owned_paths.is_empty())
@@ -4908,8 +4982,18 @@ async fn dispatch_delete(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
+    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "")
+        .or_else(|| extract_project_pair(path, "/initiatives/", ""))
+    {
         return match mount.engine.delete_milestone(project_id, milestone_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, epic_id)) = extract_project_pair(path, "/epics/", "") {
+        return match mount.engine.delete_epic(project_id, epic_id) {
             Ok(deleted) => {
                 json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
             }
@@ -4972,7 +5056,9 @@ async fn dispatch_patch(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
+    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "")
+        .or_else(|| extract_project_pair(path, "/initiatives/", ""))
+    {
         let body: UpdateStudioMilestoneRequest = match parse_json(req).await {
             Ok(v) => v,
             Err(resp) => return resp,
@@ -4996,12 +5082,66 @@ async fn dispatch_patch(
             StudioMilestonePatch {
                 title: body.title,
                 description: body.description,
+                goals: body.goals,
+                non_goals: body.non_goals,
+                constraints: body.constraints,
                 status,
                 sort_order: body.sort_order,
                 target_date: body.target_date.map(Some),
             },
         ) {
             Ok(ms) => json_response(StatusCode::OK, &map_milestone(ms)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, epic_id)) = extract_project_pair(path, "/epics/", "") {
+        let body: UpdateStudioEpicRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let status = match body.status.as_deref() {
+            Some(raw) => match StudioEpicStatus::parse(raw) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            None => None,
+        };
+        let priority = match body.priority.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => match StudioIssuePriority::parse(raw) {
+                Ok(p) => Some(p),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            _ => None,
+        };
+        return match mount.engine.update_epic(
+            project_id,
+            epic_id,
+            StudioEpicPatch {
+                milestone_id: body.milestone_id.map(|m| {
+                    let t = m.trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                }),
+                title: body.title,
+                brief: body.brief,
+                status,
+                priority,
+                acceptance_goals: body.acceptance_goals,
+                sort_order: body.sort_order,
+            },
+        ) {
+            Ok(epic) => json_response(StatusCode::OK, &map_epic(epic)),
             Err(err) => studio_err_response(err),
         };
     }
@@ -5122,7 +5262,14 @@ async fn dispatch_patch(
             project_id,
             cr_id,
             StudioChangeRequestPatch {
-                milestone_id: body.milestone_id.map(Some),
+                milestone_id: body.milestone_id.map(|m| {
+                    let t = m.trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                }),
+                epic_id: body.epic_id.map(|e| {
+                    let t = e.trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                }),
                 repo_alias: body.repo_alias.map(|r| {
                     let t = r.trim().to_string();
                     (!t.is_empty()).then_some(t)
@@ -5338,6 +5485,31 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     tool_name,
                                     status,
                                 },
+                                StudioEvent::ChatSubagentUpdated {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    item_id,
+                                    agent,
+                                    name,
+                                    status,
+                                    steps_used,
+                                    max_steps,
+                                    active_tool,
+                                    est_cost_usd,
+                                } => StudioSseEvent::ChatSubagentUpdated {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    item_id,
+                                    agent,
+                                    name,
+                                    status,
+                                    steps_used,
+                                    max_steps,
+                                    active_tool,
+                                    est_cost_usd,
+                                },
                                 StudioEvent::ApprovalRequested {
                                     project_id,
                                     thread_id,
@@ -5415,6 +5587,15 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                 } => StudioSseEvent::MilestoneUpdated {
                                     project_id,
                                     milestone_id,
+                                    status,
+                                },
+                                StudioEvent::EpicUpdated {
+                                    project_id,
+                                    epic_id,
+                                    status,
+                                } => StudioSseEvent::EpicUpdated {
+                                    project_id,
+                                    epic_id,
                                     status,
                                 },
                                 StudioEvent::WorkspaceChanged { project_id, paths } => {
@@ -5500,11 +5681,30 @@ fn map_milestone(ms: StudioMilestone) -> StudioMilestoneDto {
         project_id: ms.project_id,
         title: ms.title,
         description: ms.description,
+        goals: ms.goals,
+        non_goals: ms.non_goals,
+        constraints: ms.constraints,
         status: ms.status.as_str().to_string(),
         sort_order: ms.sort_order,
         target_date: ms.target_date,
         created_at_ms: ms.created_at_ms,
         updated_at_ms: ms.updated_at_ms,
+    }
+}
+
+fn map_epic(epic: StudioEpic) -> StudioEpicDto {
+    StudioEpicDto {
+        id: epic.id,
+        project_id: epic.project_id,
+        milestone_id: epic.milestone_id,
+        title: epic.title,
+        brief: epic.brief,
+        status: epic.status.as_str().to_string(),
+        priority: epic.priority.as_str().to_string(),
+        acceptance_goals: epic.acceptance_goals,
+        sort_order: epic.sort_order,
+        created_at_ms: epic.created_at_ms,
+        updated_at_ms: epic.updated_at_ms,
     }
 }
 
@@ -5664,6 +5864,7 @@ fn map_change_request_with_subtasks(
         project_id: cr.project_id,
         issue_key: cr.issue_key,
         milestone_id: cr.milestone_id,
+        epic_id: cr.epic_id,
         repo_alias: cr.repo_alias,
         source_review_id: cr.source_review_id,
         title: cr.title,
@@ -5985,6 +6186,13 @@ fn map_chat_state(chat: meerai_studio::StudioChatState) -> StudioChatStateRespon
                     .map(mapper::map_unified_line)
                     .collect(),
                 status: e.status,
+                agent: e.agent,
+                name: e.name,
+                steps_used: e.steps_used,
+                max_steps: e.max_steps,
+                active_tool: e.active_tool,
+                est_cost_usd: e.est_cost_usd,
+                child_session_id: e.child_session_id,
                 at_ms: e.at_ms,
             })
             .collect(),

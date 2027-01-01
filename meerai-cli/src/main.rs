@@ -910,6 +910,7 @@ async fn main() -> Result<()> {
         shared_routing: None,
         hub_toolset_factory: None,
         studio_toolset_slot: None,
+        studio_subagent_provider_slot: None,
         studio_env_resolver_slot: None,
         studio_network_resolver_slot: None,
         hub_env_resolver_factory: None,

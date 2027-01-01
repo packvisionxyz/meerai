@@ -106,6 +106,7 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
         local_models: cfg.local_models,
         hub_toolset_factory: Some(hub_toolset_factory),
         studio_toolset_slot: None,
+        studio_subagent_provider_slot: None,
         studio_env_resolver_slot: None,
         studio_network_resolver_slot: None,
         hub_env_resolver_factory: Some(hub_env_resolver_factory),

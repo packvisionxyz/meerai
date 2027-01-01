@@ -90,7 +90,14 @@ const List<ChatSlashCommand> _studioSlashCommands = [
   ChatSlashCommand(
     name: '/plan',
     args: '[goal]',
-    description: 'Plan milestones and tickets with Product Manager',
+    description: 'Plan Epics and tickets with Product Manager',
+    takesArg: true,
+    group: 'Board',
+  ),
+  ChatSlashCommand(
+    name: '/epic',
+    args: '<title or scope>',
+    description: 'Create an Epic with Product Manager',
     takesArg: true,
     group: 'Board',
   ),
@@ -102,9 +109,16 @@ const List<ChatSlashCommand> _studioSlashCommands = [
     group: 'Board',
   ),
   ChatSlashCommand(
+    name: '/initiative',
+    args: '[name|clear]',
+    description: 'Scope chat to a Board Initiative',
+    takesArg: true,
+    group: 'Board',
+  ),
+  ChatSlashCommand(
     name: '/milestone',
     args: '[name|clear]',
-    description: 'Scope chat to a Board milestone',
+    description: 'Alias for /initiative',
     takesArg: true,
     group: 'Board',
   ),
@@ -1010,6 +1024,23 @@ class _StudioChatViewState extends State<StudioChatView> {
           roleId: _selectedRole,
         );
         return;
+      case '/epic':
+        if (arg.isEmpty) {
+          setState(() => _notice = 'Usage: /epic <title or scope>');
+          return;
+        }
+        final switched = await _ensureProductManagerRole();
+        if (!switched || !mounted) return;
+        final ms = _selectedMilestone;
+        final epicPrompt =
+            'As Product Manager, create an Epic${ms != null ? ' under Initiative "${ms.title}" (id: ${ms.id})' : ''} with brief and acceptance goals, then stop for review: $arg';
+        _clearIfUnchanged(submittedText);
+        await _sendDirectPrompt(
+          epicPrompt,
+          display: raw,
+          roleId: _selectedRole,
+        );
+        return;
       case '/cr':
         if (arg.isEmpty) {
           setState(() => _notice = 'Usage: /cr <title or brief>');
@@ -1019,10 +1050,11 @@ class _StudioChatViewState extends State<StudioChatView> {
         if (!switched || !mounted) return;
         final ms = _selectedMilestone;
         final crPrompt =
-            'As Product Manager, create a Change Request${ms != null ? ' in milestone "${ms.title}" (id: ${ms.id})' : ''} with acceptance criteria and subtasks for: $arg';
+            'As Product Manager, create a Change Request${ms != null ? ' in Initiative "${ms.title}" (id: ${ms.id})' : ''} with acceptance criteria and subtasks for: $arg';
         _clearIfUnchanged(submittedText);
         await _sendDirectPrompt(crPrompt, display: raw, roleId: _selectedRole);
         return;
+      case '/initiative':
       case '/milestone':
         final lower = arg.toLowerCase();
         if (arg.isEmpty || lower == 'clear' || lower == 'none') {
@@ -1596,8 +1628,8 @@ class _StudioChatViewState extends State<StudioChatView> {
       if (o.roleId == roleId && s.isNotEmpty) return s;
     }
     return switch (roleId) {
-      'product-manager' => 'Scopes MVPs, milestones, Change Requests, and acceptance criteria on the Board.',
-      'director' => 'Executes builds, updates Constitution, delegates to specialists, and verifies QA.',
+      'product-manager' => 'Non-coding planner & orchestrator: breaks Initiatives into Epics, CRs, and subtasks, and orchestrates execution.',
+      'director' => 'Non-coding overview: researches, updates Constitution, defines Initiatives, and hands off to PM.',
       'critic-qa' => 'Read-only QA gate: inspects renders, shaders, and playtests with review pins.',
       _ =>
         'Chat inside ${widget.project.name} with your Constitution, project files, and worker model.',
@@ -1653,9 +1685,9 @@ class _StudioChatViewState extends State<StudioChatView> {
   String _composerHintForRole(String roleId, String roleLabel) {
     return switch (roleId) {
       'product-manager' =>
-        'Ask Product Manager… (/plan, /cr, /milestone, /role)',
+        'Ask Product Manager… (/plan, /epic, /cr, /initiative, /role)',
       'director' =>
-        'Ask Director to build, delegate, or verify… (/role to switch)',
+        'Discuss strategy, Initiatives, or hand off to PM… (/role to switch)',
       'critic-qa' => 'Ask Critic QA to inspect renders, shaders, or playtests… (/role to switch)',
       _ => 'Ask $roleLabel… (/role to switch, @ skills & files)',
     };
@@ -1670,12 +1702,12 @@ class _StudioChatViewState extends State<StudioChatView> {
     const featured = [
       (
         roleId: 'product-manager',
-        tagline: 'Scope MVP, milestones & Board CRs',
+        tagline: 'Plan Epics, CRs & orchestrate execution',
         icon: Icons.view_kanban_outlined,
       ),
       (
         roleId: 'director',
-        tagline: 'Build, delegate specialists & verify QA',
+        tagline: 'Overview, research, Initiatives & PM handoff',
         icon: Icons.movie_creation_outlined,
       ),
       (

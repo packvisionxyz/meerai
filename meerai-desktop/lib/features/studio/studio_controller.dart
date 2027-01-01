@@ -664,6 +664,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
     switch (type) {
       case 'milestone_updated':
+      case 'epic_updated':
         boardRevision++;
         crDetailRevision++;
         safeNotify();

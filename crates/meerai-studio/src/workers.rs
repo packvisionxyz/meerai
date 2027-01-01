@@ -152,6 +152,7 @@ fn parse_role_tier_spec(
 fn tool_profile_label(profile: StudioSessionToolProfile) -> &'static str {
     match profile {
         StudioSessionToolProfile::Readonly => "readonly",
+        StudioSessionToolProfile::Coordinator => "coordinator",
         StudioSessionToolProfile::Creative => "creative",
         StudioSessionToolProfile::Full => "full",
     }
@@ -354,9 +355,15 @@ pub(crate) fn validate_worker_acp_config(
             meerai_host::BUILTIN_ACP_PRESET_IDS.join(", ")
         )));
     };
-    if role_id == "director" {
+    if matches!(role_id, "director" | "product-manager") {
         return Err(StudioError::InvalidInput(
-            "Director must use the native MeerAI engine because it owns interactive Studio coordination tools"
+            "Director and Product Manager must use the native MeerAI engine because they own interactive Studio coordination tools and non-coding policy"
+                .to_string(),
+        ));
+    }
+    if tool_profile == StudioToolProfile::Coordinator {
+        return Err(StudioError::InvalidInput(
+            "ACP external agents cannot be enforced non-coding; switch tool_profile to creative or full"
                 .to_string(),
         ));
     }
@@ -1077,15 +1084,23 @@ impl StudioEngine {
             }
         }
         parts.push(base_role_instruction(role_id).to_string());
-        let is_readonly = self
+        let tool_profile = self
             .build_worker_session_policy(project_id, role_id)
             .ok()
-            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
-        if is_readonly {
-            parts.push(prompt::STUDIO_READONLY_CHARTER.to_string());
-        } else {
-            parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
-            parts.push(self.format_project_environment_prompt(project_id)?);
+            .map(|p| p.tool_profile)
+            .unwrap_or(StudioSessionToolProfile::Creative);
+        match tool_profile {
+            StudioSessionToolProfile::Readonly => {
+                parts.push(prompt::STUDIO_READONLY_CHARTER.to_string());
+            }
+            StudioSessionToolProfile::Coordinator => {
+                parts.push(prompt::STUDIO_COORDINATOR_CHARTER.to_string());
+                parts.push(self.format_project_environment_prompt(project_id)?);
+            }
+            StudioSessionToolProfile::Creative | StudioSessionToolProfile::Full => {
+                parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
+                parts.push(self.format_project_environment_prompt(project_id)?);
+            }
         }
         parts.push(self.format_worker_capabilities_prompt(project_id, role_id)?);
 
@@ -1171,6 +1186,15 @@ impl StudioEngine {
         let is_readonly = policy
             .as_ref()
             .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
+        let is_coordinator = policy
+            .as_ref()
+            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Coordinator);
+        if is_coordinator {
+            lines.push(
+                "- Non-coding Coordinator: file writes, shell, scaffolding, and writable subagents (`build`, `general`) are blocked. Use read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`) and Board Change Requests."
+                    .to_string(),
+            );
+        }
         let mcp_servers = policy
             .as_ref()
             .map(|p| p.mcp_servers.as_slice())
@@ -1589,6 +1613,7 @@ impl StudioEngine {
             .unwrap_or(StudioToolProfile::Creative);
         let tool_profile = match raw_profile {
             StudioToolProfile::Readonly => StudioSessionToolProfile::Readonly,
+            StudioToolProfile::Coordinator => StudioSessionToolProfile::Coordinator,
             StudioToolProfile::Creative => StudioSessionToolProfile::Creative,
             StudioToolProfile::Full => StudioSessionToolProfile::Full,
         };
@@ -1633,8 +1658,14 @@ impl StudioEngine {
             mcp_servers,
             ask_mcp_servers,
             max_cost_usd,
-            allow_custom_workspace_tools: raw_profile != StudioToolProfile::Readonly,
-            read_only_drift: if tool_profile == StudioSessionToolProfile::Readonly {
+            allow_custom_workspace_tools: !matches!(
+                raw_profile,
+                StudioToolProfile::Readonly | StudioToolProfile::Coordinator
+            ),
+            read_only_drift: if matches!(
+                tool_profile,
+                StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+            ) {
                 meerai_agents::ReadOnlyDriftPolicy::Exempt
             } else {
                 meerai_agents::ReadOnlyDriftPolicy::Enforce
@@ -5288,7 +5319,147 @@ impl StudioEngine {
     pub(crate) fn is_readonly_role(&self, project_id: &str, role_id: &str) -> bool {
         self.build_worker_session_policy(project_id, role_id)
             .ok()
-            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly)
+            .is_some_and(|p| {
+                matches!(
+                    p.tool_profile,
+                    StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                )
+            })
+    }
+
+    pub fn build_studio_subagent_config(
+        &self,
+        project_id: &str,
+        caller_role_id: &str,
+    ) -> (
+        Vec<meerai_common::definitions::AgentDefinition>,
+        std::collections::BTreeMap<String, String>,
+        Option<f64>,
+    ) {
+        use meerai_common::definitions::{AgentDefinition, AgentMode, DefinitionSource};
+        let Ok(project) = self.get_project(project_id) else {
+            return (Vec::new(), std::collections::BTreeMap::new(), None);
+        };
+        let root = PathBuf::from(&project.root_path);
+        let constitution_text = self
+            .read_constitution(project_id)
+            .map(|c| c.content.trim().to_string())
+            .unwrap_or_default();
+        let workers = self.list_workers(project_id).unwrap_or_default();
+        let mut defs = Vec::new();
+        for w in &workers {
+            if matches!(w.role_id.as_str(), "director" | "product-manager") {
+                continue;
+            }
+            let model_spec = self
+                .resolve_effective_worker_llm(project_id, &w.role_id)
+                .ok()
+                .and_then(|(p, m, _)| match (p, m) {
+                    (Some(prov), Some(model)) if !prov.is_empty() && !model.is_empty() => {
+                        Some(format!("{prov}::{model}"))
+                    }
+                    _ => None,
+                });
+            let mut prompt_parts = vec![
+                format!("Role: {} (`{}`) — {}", w.label, w.role_id, w.summary),
+                base_role_instruction(&w.role_id).to_string(),
+                prompt::STUDIO_SPECIALIST_CONSULT_SUFFIX.to_string(),
+            ];
+            if !constitution_text.is_empty() {
+                prompt_parts.push(constitution_text.clone());
+            }
+            let override_path = root
+                .join(STUDIO_PROMPTS_DIR)
+                .join(format!("{}.md", w.role_id));
+            if override_path.is_file()
+                && let Ok(text) = fs::read_to_string(&override_path)
+                && !text.trim().is_empty()
+            {
+                prompt_parts.push(text.trim().to_string());
+            }
+            let body = prompt_parts.join("\n\n");
+            let token_estimate = (body.len() as u64).div_ceil(4);
+            defs.push(AgentDefinition {
+                id: format!("studio:{}", w.role_id),
+                source: DefinitionSource::Builtin,
+                description: Some(w.summary.clone()),
+                model: model_spec,
+                mode: AgentMode::Subagent,
+                steps: Some(12),
+                enabled: true,
+                read_only: true,
+                permissions: Vec::new(),
+                prompt: body,
+                path: override_path,
+                token_estimate,
+                warnings: Vec::new(),
+                supporting_files: Vec::new(),
+            });
+        }
+        let mut tier_models = std::collections::BTreeMap::new();
+        let fallback_provider = self
+            .resolve_effective_worker_llm(project_id, caller_role_id)
+            .ok()
+            .and_then(|(p, _, _)| p)
+            .map(|p| canonical_provider_id(&p));
+        let tiers: [(&str, &str); 4] = [
+            ("explore", "fast"),
+            ("research", "fast"),
+            ("plan", "director"),
+            ("review", "critic"),
+        ];
+        let role_tier_models: BTreeMap<String, String> =
+            serde_json::from_str(&project.role_tier_models_json).unwrap_or_default();
+        for (preset, tier_key) in tiers {
+            let spec_opt = role_tier_models
+                .get(tier_key)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+            if let Some(raw_spec) = spec_opt {
+                let (prov_opt, model_opt) = parse_role_tier_spec(raw_spec, None);
+                if let Some(model_name) = model_opt {
+                    let prov = prov_opt.or_else(|| fallback_provider.clone());
+                    if let Some(p) = prov {
+                        tier_models.insert(preset.to_string(), format!("{p}::{model_name}"));
+                    }
+                }
+            }
+        }
+        let remaining_budget = self
+            .check_worker_budget(project_id, caller_role_id, 0.0)
+            .ok()
+            .flatten();
+        (defs, tier_models, remaining_budget)
+    }
+
+    pub fn record_subagent_usage(
+        &self,
+        project_id: &str,
+        caller_role_id: &str,
+        subagent_id: &str,
+        cost_usd: f64,
+    ) {
+        if !cost_usd.is_finite() || cost_usd <= 0.0 {
+            return;
+        }
+        let Ok(job_id) = new_job_id() else {
+            return;
+        };
+        let _ = self.store().studio().create_job(NewStudioGenerationJob {
+            id: job_id.clone(),
+            project_id: project_id.to_string(),
+            job_kind: StudioJobKind::Eval,
+            worker_role: caller_role_id.to_string(),
+            mcp_server: None,
+            mcp_tool: None,
+            status: StudioJobStatus::Completed,
+            prompt_text: format!("subagent:{subagent_id}"),
+            params_json: "{}".to_string(),
+            seed: None,
+            source_asset_id: None,
+            output_asset_id: None,
+            cost_usd: Some(cost_usd),
+        });
     }
 
     pub(crate) fn resolve_default_coder_role(
@@ -5313,10 +5484,13 @@ impl StudioEngine {
             if candidate == reviewer_role {
                 continue;
             }
-            if workers
-                .iter()
-                .any(|w| w.role_id == candidate && w.tool_profile != StudioToolProfile::Readonly)
-            {
+            if workers.iter().any(|w| {
+                w.role_id == candidate
+                    && !matches!(
+                        w.tool_profile,
+                        StudioToolProfile::Readonly | StudioToolProfile::Coordinator
+                    )
+            }) {
                 return candidate.to_string();
             }
         }
@@ -5342,7 +5516,7 @@ impl StudioEngine {
         let is_delegatable = |role: &str| {
             !role.is_empty()
                 && role != reviewer_role
-                && role != "director"
+                && !matches!(role, "director" | "product-manager")
                 && !self.is_readonly_role(project_id, role)
         };
         if let Some(role) = outcome

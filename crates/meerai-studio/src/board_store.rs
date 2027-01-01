@@ -189,6 +189,13 @@ board_enum!(StudioMilestoneStatus {
     Archived => "archived",
 });
 
+board_enum!(StudioEpicStatus {
+    Planned => "planned",
+    Active => "active",
+    Completed => "completed",
+    Archived => "archived",
+});
+
 board_enum!(StudioChangeRequestStatus {
     Draft => "draft",
     Planned => "planned",
@@ -415,6 +422,12 @@ pub struct StudioMilestone {
     pub project_id: String,
     pub title: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
     pub status: StudioMilestoneStatus,
     pub sort_order: i64,
     pub target_date: Option<String>,
@@ -428,6 +441,9 @@ pub struct NewStudioMilestone {
     pub project_id: String,
     pub title: String,
     pub description: String,
+    pub goals: Vec<String>,
+    pub non_goals: Vec<String>,
+    pub constraints: Vec<String>,
     pub status: StudioMilestoneStatus,
     pub sort_order: i64,
     pub target_date: Option<String>,
@@ -437,9 +453,52 @@ pub struct NewStudioMilestone {
 pub struct StudioMilestonePatch {
     pub title: Option<String>,
     pub description: Option<String>,
+    pub goals: Option<Vec<String>>,
+    pub non_goals: Option<Vec<String>>,
+    pub constraints: Option<Vec<String>>,
     pub status: Option<StudioMilestoneStatus>,
     pub sort_order: Option<i64>,
     pub target_date: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioEpic {
+    pub id: String,
+    pub project_id: String,
+    pub milestone_id: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub status: StudioEpicStatus,
+    pub priority: StudioIssuePriority,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_goals: Vec<String>,
+    pub sort_order: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioEpic {
+    pub id: String,
+    pub project_id: String,
+    pub milestone_id: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub status: StudioEpicStatus,
+    pub priority: StudioIssuePriority,
+    pub acceptance_goals: Vec<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StudioEpicPatch {
+    pub milestone_id: Option<Option<String>>,
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub status: Option<StudioEpicStatus>,
+    pub priority: Option<StudioIssuePriority>,
+    pub acceptance_goals: Option<Vec<String>>,
+    pub sort_order: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +516,8 @@ pub struct StudioChangeRequest {
     pub project_id: String,
     pub issue_key: String,
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -518,6 +579,7 @@ pub struct NewStudioChangeRequest {
     pub id: String,
     pub project_id: String,
     pub milestone_id: Option<String>,
+    pub epic_id: Option<String>,
     pub repo_alias: Option<String>,
     pub source_review_id: Option<String>,
     pub title: String,
@@ -542,6 +604,7 @@ pub struct NewStudioChangeRequest {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StudioChangeRequestPatch {
     pub milestone_id: Option<Option<String>>,
+    pub epic_id: Option<Option<String>>,
     pub repo_alias: Option<Option<String>>,
     pub title: Option<String>,
     pub brief: Option<String>,
@@ -682,8 +745,10 @@ struct PlanFile {
     repo_issue_numbers: BTreeMap<String, u32>,
     #[serde(default)]
     columns: Vec<StudioBoardColumn>,
-    #[serde(default)]
+    #[serde(default, alias = "initiatives")]
     milestones: Vec<StoredMilestone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    epics: Vec<StoredEpic>,
     #[serde(default)]
     change_requests: Vec<StoredChangeRequest>,
 }
@@ -696,6 +761,7 @@ impl Default for PlanFile {
             repo_issue_numbers: BTreeMap::new(),
             columns: Vec::new(),
             milestones: Vec::new(),
+            epics: Vec::new(),
             change_requests: Vec::new(),
         }
     }
@@ -708,6 +774,12 @@ struct StoredMilestone {
     title: String,
     #[serde(default)]
     description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    constraints: Vec<String>,
     #[serde(default = "default_milestone_status")]
     status: StudioMilestoneStatus,
     #[serde(default)]
@@ -718,6 +790,33 @@ struct StoredMilestone {
     created_at_ms: i64,
     #[serde(default)]
     updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredEpic {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    milestone_id: Option<String>,
+    title: String,
+    #[serde(default)]
+    brief: String,
+    #[serde(default = "default_epic_status")]
+    status: StudioEpicStatus,
+    #[serde(default = "default_issue_priority")]
+    priority: StudioIssuePriority,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    acceptance_goals: Vec<String>,
+    #[serde(default)]
+    sort_order: i64,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default)]
+    updated_at_ms: i64,
+}
+
+fn default_epic_status() -> StudioEpicStatus {
+    StudioEpicStatus::Planned
 }
 
 fn default_milestone_status() -> StudioMilestoneStatus {
@@ -760,6 +859,8 @@ struct StoredChangeRequest {
     issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repo_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -975,6 +1076,9 @@ fn save_plan_file(root: &Path, plan: &mut PlanFile) -> Result<(), StudioError> {
     plan.milestones.sort_by(|a, b| {
         (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
     });
+    plan.epics.sort_by(|a, b| {
+        (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+    });
     plan.columns
         .sort_by(|a, b| (a.sort_order, &a.id).cmp(&(b.sort_order, &b.id)));
     plan.change_requests.sort_by(|a, b| {
@@ -1069,11 +1173,30 @@ fn hydrate_milestone(project_id: &str, m: StoredMilestone) -> StudioMilestone {
         project_id: project_id.to_string(),
         title: m.title,
         description: m.description,
+        goals: m.goals,
+        non_goals: m.non_goals,
+        constraints: m.constraints,
         status: m.status,
         sort_order: m.sort_order,
         target_date: m.target_date,
         created_at_ms: m.created_at_ms,
         updated_at_ms: m.updated_at_ms,
+    }
+}
+
+fn hydrate_epic(project_id: &str, e: StoredEpic) -> StudioEpic {
+    StudioEpic {
+        id: e.id,
+        project_id: project_id.to_string(),
+        milestone_id: e.milestone_id,
+        title: e.title,
+        brief: e.brief,
+        status: e.status,
+        priority: e.priority,
+        acceptance_goals: e.acceptance_goals,
+        sort_order: e.sort_order,
+        created_at_ms: e.created_at_ms,
+        updated_at_ms: e.updated_at_ms,
     }
 }
 
@@ -1099,6 +1222,7 @@ fn hydrate_cr(
         project_id: project_id.to_string(),
         issue_key,
         milestone_id: cr.milestone_id,
+        epic_id: cr.epic_id,
         repo_alias: cr.repo_alias,
         source_review_id: cr.source_review_id,
         title: cr.title,
@@ -1425,6 +1549,9 @@ impl StudioEngine {
                 id: input.id,
                 title: input.title,
                 description: input.description,
+                goals: input.goals,
+                non_goals: input.non_goals,
+                constraints: input.constraints,
                 status: input.status,
                 sort_order: input.sort_order,
                 target_date: input.target_date,
@@ -1473,6 +1600,15 @@ impl StudioEngine {
             if let Some(description) = patch.description {
                 m.description = description;
             }
+            if let Some(goals) = patch.goals {
+                m.goals = goals;
+            }
+            if let Some(non_goals) = patch.non_goals {
+                m.non_goals = non_goals;
+            }
+            if let Some(constraints) = patch.constraints {
+                m.constraints = constraints;
+            }
             if let Some(status) = patch.status {
                 m.status = status;
             }
@@ -1502,9 +1638,152 @@ impl StudioEngine {
             if plan.milestones.len() == before {
                 return Ok(false);
             }
+            for epic in &mut plan.epics {
+                if epic.milestone_id.as_deref() == Some(id) {
+                    epic.milestone_id = None;
+                }
+            }
             for cr in &mut plan.change_requests {
                 if cr.milestone_id.as_deref() == Some(id) {
                     cr.milestone_id = None;
+                }
+            }
+            save_plan_file(&root, &mut plan)?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn store_list_epics(
+        &self,
+        project_id: &str,
+        milestone_id: Option<&str>,
+    ) -> Result<Vec<StudioEpic>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let filter = milestone_id.map(str::trim).filter(|s| !s.is_empty());
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            plan.epics.sort_by(|a, b| {
+                (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+            });
+            Ok(plan
+                .epics
+                .into_iter()
+                .filter(|e| filter.is_none_or(|mid| e.milestone_id.as_deref() == Some(mid)))
+                .map(|e| hydrate_epic(project_id, e))
+                .collect())
+        })
+    }
+
+    pub(crate) fn store_get_epic(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Option<StudioEpic>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            Ok(plan
+                .epics
+                .into_iter()
+                .find(|e| e.id == id)
+                .map(|e| hydrate_epic(project_id, e)))
+        })
+    }
+
+    pub(crate) fn store_create_epic(
+        &self,
+        input: NewStudioEpic,
+    ) -> Result<StudioEpic, StudioError> {
+        let root = self.project_root_for_board(&input.project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            if let Some(ref mid) = input.milestone_id
+                && !plan.milestones.iter().any(|m| m.id == *mid)
+            {
+                return Err(StudioError::NotFound(format!("initiative '{mid}'")));
+            }
+            let stored = StoredEpic {
+                id: input.id,
+                milestone_id: input.milestone_id,
+                title: input.title,
+                brief: input.brief,
+                status: input.status,
+                priority: input.priority,
+                acceptance_goals: input.acceptance_goals,
+                sort_order: input.sort_order,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            let out = hydrate_epic(&input.project_id, stored.clone());
+            plan.epics.push(stored);
+            save_plan_file(&root, &mut plan)?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn store_update_epic(
+        &self,
+        project_id: &str,
+        id: &str,
+        patch: StudioEpicPatch,
+    ) -> Result<Option<StudioEpic>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            if let Some(Some(ref mid)) = patch.milestone_id
+                && !plan.milestones.iter().any(|m| m.id == *mid)
+            {
+                return Err(StudioError::NotFound(format!("initiative '{mid}'")));
+            }
+            let Some(e) = plan.epics.iter_mut().find(|e| e.id == id) else {
+                return Ok(None);
+            };
+            if let Some(milestone_id) = patch.milestone_id {
+                e.milestone_id = milestone_id;
+            }
+            if let Some(title) = patch.title {
+                e.title = title;
+            }
+            if let Some(brief) = patch.brief {
+                e.brief = brief;
+            }
+            if let Some(status) = patch.status {
+                e.status = status;
+            }
+            if let Some(priority) = patch.priority {
+                e.priority = priority;
+            }
+            if let Some(acceptance_goals) = patch.acceptance_goals {
+                e.acceptance_goals = acceptance_goals;
+            }
+            if let Some(sort_order) = patch.sort_order {
+                e.sort_order = sort_order;
+            }
+            e.updated_at_ms = now;
+            let out = hydrate_epic(project_id, e.clone());
+            save_plan_file(&root, &mut plan)?;
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_delete_epic(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<bool, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let before = plan.epics.len();
+            plan.epics.retain(|e| e.id != id);
+            if plan.epics.len() == before {
+                return Ok(false);
+            }
+            for cr in &mut plan.change_requests {
+                if cr.epic_id.as_deref() == Some(id) {
+                    cr.epic_id = None;
                 }
             }
             save_plan_file(&root, &mut plan)?;
@@ -1637,10 +1916,19 @@ impl StudioEngine {
                     .then_some(StudioChangeRequestStatus::InProgress),
                 live_execution_mode: None,
             };
+            let resolved_milestone_id = if let Some(ref eid) = input.epic_id {
+                let Some(epic) = plan.epics.iter().find(|e| e.id == *eid) else {
+                    return Err(StudioError::NotFound(format!("epic '{eid}'")));
+                };
+                input.milestone_id.or_else(|| epic.milestone_id.clone())
+            } else {
+                input.milestone_id
+            };
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
-                milestone_id: input.milestone_id,
+                milestone_id: resolved_milestone_id,
+                epic_id: input.epic_id,
                 repo_alias,
                 source_review_id: input.source_review_id,
                 title: input.title,
@@ -1761,6 +2049,15 @@ impl StudioEngine {
                 }
                 None => None,
             };
+            let validated_epic_milestone = match patch.epic_id {
+                Some(Some(ref eid)) => {
+                    let Some(epic) = plan.epics.iter().find(|e| e.id == *eid) else {
+                        return Err(StudioError::NotFound(format!("epic '{eid}'")));
+                    };
+                    Some(epic.milestone_id.clone())
+                }
+                _ => None,
+            };
             let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == id) else {
                 return Ok(None);
             };
@@ -1779,6 +2076,17 @@ impl StudioEngine {
                 && cr.milestone_id != milestone_id
             {
                 cr.milestone_id = milestone_id;
+                portable_changed = true;
+            }
+            if let Some(epic_id) = patch.epic_id
+                && cr.epic_id != epic_id
+            {
+                cr.epic_id = epic_id;
+                if cr.milestone_id.is_none()
+                    && let Some(Some(epic_mid)) = validated_epic_milestone
+                {
+                    cr.milestone_id = Some(epic_mid);
+                }
                 portable_changed = true;
             }
             if let Some(next_repo) = normalized_repo_patch

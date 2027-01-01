@@ -375,9 +375,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   List<StudioBoardColumnInfo> _columns = StudioBoardColumnInfo.defaultColumns;
   List<StudioMilestoneInfo> _milestones = const [];
+  List<StudioEpicInfo> _epics = const [];
   List<StudioChangeRequestInfo> _changeRequests = const [];
   List<StudioWorkerInfo> _workers = const [];
   String? _selectedMilestoneId;
+  String? _selectedEpicId;
   String _searchQuery = '';
   String? _priorityFilter;
   String? _assigneeFilter;
@@ -687,6 +689,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.projectId != widget.projectId) {
       _selectedMilestoneId = null;
+      _selectedEpicId = null;
       _columns = StudioBoardColumnInfo.defaultColumns;
       _expandedCardIds.clear();
       unawaited(_load());
@@ -719,6 +722,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         }
         final requestedProjectId = widget.projectId;
         final requestedMilestoneId = _selectedMilestoneId;
+        final requestedEpicId = _selectedEpicId;
         try {
           final metaResults = await Future.wait<Object>([
             client
@@ -730,27 +734,39 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 .catchError((Object _) => StudioBoardColumnInfo.defaultColumns),
             client.listMilestones(requestedProjectId),
             client
+                .listEpics(requestedProjectId)
+                .catchError((Object _) => const <StudioEpicInfo>[]),
+            client
                 .listWorkers(requestedProjectId)
                 .catchError((Object _) => const <StudioWorkerInfo>[]),
           ]);
           final columns = metaResults[0] as List<StudioBoardColumnInfo>;
           final milestones = metaResults[1] as List<StudioMilestoneInfo>;
-          final workers = metaResults[2] as List<StudioWorkerInfo>;
+          final epics = metaResults[2] as List<StudioEpicInfo>;
+          final workers = metaResults[3] as List<StudioWorkerInfo>;
           final effectiveMilestoneId =
               requestedMilestoneId != null &&
                   milestones.any((m) => m.id == requestedMilestoneId)
               ? requestedMilestoneId
               : null;
+          final effectiveEpicId =
+              requestedEpicId != null &&
+                  epics.any((e) => e.id == requestedEpicId)
+              ? requestedEpicId
+              : null;
           final crs = await client.listChangeRequests(
             requestedProjectId,
             milestoneId: effectiveMilestoneId,
+            epicId: effectiveEpicId,
           );
           if (!mounted || widget.projectId != requestedProjectId) return;
           setState(() {
             _columns = columns;
             _milestones = milestones;
+            _epics = epics;
             _workers = workers;
             _selectedMilestoneId = effectiveMilestoneId;
+            _selectedEpicId = effectiveEpicId;
             _changeRequests = crs;
             _loading = false;
             _error = null;
@@ -807,15 +823,25 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     return map;
   }
 
+  String? _epicTitleFor(String? epicId) {
+    if (epicId == null || epicId.isEmpty) return null;
+    for (final epic in _epics) {
+      if (epic.id == epicId) return epic.title;
+    }
+    return null;
+  }
+
   bool _matchesFilters(StudioChangeRequestInfo cr, String issueKey) {
     final q = _searchQuery.trim().toLowerCase();
     if (q.isNotEmpty) {
       final inTitle = cr.title.toLowerCase().contains(q);
       final inKey = issueKey.toLowerCase().contains(q);
+      final epicTitle = _epicTitleFor(cr.epicId);
+      final inEpic = epicTitle?.toLowerCase().contains(q) ?? false;
       final inSubtasks = cr.subtasks.any(
         (s) => s.title.toLowerCase().contains(q),
       );
-      if (!inTitle && !inKey && !inSubtasks) return false;
+      if (!inTitle && !inKey && !inEpic && !inSubtasks) return false;
     }
     if (_priorityFilter != null && _priorityFilter!.isNotEmpty) {
       if (StudioIssuePriorityOption.fromId(cr.priority).id != _priorityFilter) {
@@ -931,6 +957,40 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
+  Future<void> _newEpicDialog() async {
+    final client = widget.client;
+    if (client == null) return;
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (_) => CreateEpicDialog(
+        client: client,
+        projectId: widget.projectId,
+        milestones: _milestones,
+        initialMilestoneId: _selectedMilestoneId,
+      ),
+    );
+    if (created == true && mounted) {
+      await _load();
+    }
+  }
+
+  Future<void> _editEpicDialog(StudioEpicInfo epic) async {
+    final client = widget.client;
+    if (client == null) return;
+    final updated = await showDialog<bool>(
+      context: context,
+      builder: (_) => EditEpicDialog(
+        client: client,
+        projectId: widget.projectId,
+        epic: epic,
+        milestones: _milestones,
+      ),
+    );
+    if (updated == true && mounted) {
+      await _load();
+    }
+  }
+
   Future<void> _newCrDialog({String? initialColumnId}) async {
     final client = widget.client;
     if (client == null) return;
@@ -940,7 +1000,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         client: client,
         projectId: widget.projectId,
         milestones: _milestones,
+        epics: _epics,
         initialMilestoneId: _selectedMilestoneId,
+        initialEpicId: _selectedEpicId,
         initialColumnId: initialColumnId,
         availableAgents: _availableAgents,
         projectRepos: widget.projectRepos,
@@ -1607,6 +1669,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         projectId: widget.projectId,
         initialCr: cr,
         columns: _columns,
+        milestones: _milestones,
+        epics: _epics,
         availableAgents: _availableAgents,
         fallbackIssueKey: keyMap[cr.id] ?? 'KAN-1',
         onShowDiff: _showDiff,
@@ -2572,6 +2636,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         label: cr.repoAlias!.trim(),
                         tone: AppTone.info,
                       ),
+                    if (_epicTitleFor(cr.epicId) case final epicTitle?)
+                      StatusBadge(
+                        label: epicTitle,
+                        tone: AppTone.neutral,
+                      ),
                     PriorityBadge(priority: cr.priority, compact: true),
                     if (unifiedStatus != null)
                       StatusBadge(
@@ -3472,7 +3541,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final hasActiveFilters =
         _searchQuery.trim().isNotEmpty ||
         activeFilterCount > 0 ||
-        _selectedMilestoneId != null;
+        _selectedMilestoneId != null ||
+        _selectedEpicId != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3510,7 +3580,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     options: [
                       SelectOption<String>(
                         value: '',
-                        label: 'All milestones',
+                        label: 'All initiatives',
                         leading: Icon(
                           Icons.flag_outlined,
                           size: 13,
@@ -3538,6 +3608,67 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     },
                   ),
                 ),
+                if (_epics.isNotEmpty) ...[
+                  SizedBox(
+                    width: 136,
+                    child: Select<String>(
+                      dropdownKey: const Key('studio-board-filter-epic'),
+                      dense: true,
+                      value: _selectedEpicId ?? '',
+                      options: [
+                        SelectOption<String>(
+                          value: '',
+                          label: 'All epics',
+                          leading: Icon(
+                            Icons.layers_outlined,
+                            size: 13,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                        for (final epic in _epics)
+                          SelectOption<String>(
+                            value: epic.id,
+                            label: epic.title,
+                            leading: Icon(
+                              Icons.layers_outlined,
+                              size: 13,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        setState(
+                          () => _selectedEpicId = (v == null || v.isEmpty)
+                              ? null
+                              : v,
+                        );
+                        unawaited(_load());
+                      },
+                    ),
+                  ),
+                  if (_selectedEpicId != null)
+                    IconButton(
+                      key: const Key('studio-edit-epic-btn'),
+                      tooltip: 'Edit Epic',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 28,
+                        height: 28,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.edit_outlined, size: 15),
+                      onPressed: widget.client == null
+                          ? null
+                          : () {
+                              final selected = _epics
+                                  .where((e) => e.id == _selectedEpicId)
+                                  .firstOrNull;
+                              if (selected != null) {
+                                unawaited(_editEpicDialog(selected));
+                              }
+                            },
+                    ),
+                ],
                 SizedBox(
                   width: 136,
                   child: Select<StudioBoardSortMode>(
@@ -3596,7 +3727,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       ? null
                       : () => unawaited(_newMilestoneDialog()),
                   icon: const Icon(Icons.flag_outlined, size: 14),
-                  label: const Text('Milestone'),
+                  label: const Text('Initiative'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('studio-new-epic-btn'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: widget.client == null
+                      ? null
+                      : () => unawaited(_newEpicDialog()),
+                  icon: const Icon(Icons.layers_outlined, size: 14),
+                  label: const Text('Epic'),
                 ),
                 FilledButton.icon(
                   key: const Key('studio-new-cr-btn'),
@@ -3838,7 +3978,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     key: const Key('studio-board-clear-filters-btn'),
                     style: AppButtonStyles.compactText(context),
                     onPressed: () {
-                      final hadMilestone = _selectedMilestoneId != null;
+                      final hadBoardScope =
+                          _selectedMilestoneId != null ||
+                          _selectedEpicId != null;
                       _searchCtrl.clear();
                       setState(() {
                         _searchQuery = '';
@@ -3846,8 +3988,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         _assigneeFilter = null;
                         _repoFilter = null;
                         _selectedMilestoneId = null;
+                        _selectedEpicId = null;
                       });
-                      if (hadMilestone) unawaited(_load());
+                      if (hadBoardScope) unawaited(_load());
                     },
                     child: const Text('Clear filters'),
                   ),

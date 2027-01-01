@@ -464,6 +464,7 @@ pub struct ResolvedModelSelection {
 #[serde(rename_all = "snake_case")]
 pub enum StudioSessionToolProfile {
     Readonly,
+    Coordinator,
     Creative,
     Full,
 }

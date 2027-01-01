@@ -60,6 +60,7 @@ pub const FALLBACK_PROVIDER: &str = "opencode-go";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineStudioToolProfile {
     Readonly,
+    Coordinator,
     Creative,
     Full,
 }
@@ -78,11 +79,22 @@ pub struct EngineStudioPolicy {
     pub extra_roots: Vec<DirPermissionRule>,
 }
 
+pub struct StudioSubagentConfig {
+    pub custom_agents: Vec<AgentDefinition>,
+    pub tier_models: BTreeMap<String, String>,
+    pub default_max_cost_usd: Option<f64>,
+    pub cost_reporter: Option<meerai_agents::SubagentCostReporter>,
+}
+
 pub type HubToolsetFactory =
     Arc<dyn Fn(&str, Option<&str>) -> Option<Box<dyn Toolset>> + Send + Sync>;
-pub type StudioToolsetFactory =
-    Arc<dyn Fn(&str, &str, bool, &Path) -> Option<Box<dyn Toolset>> + Send + Sync>;
+pub type StudioToolsetFactory = Arc<
+    dyn Fn(&str, &str, EngineStudioToolProfile, &Path) -> Option<Box<dyn Toolset>> + Send + Sync,
+>;
 pub type StudioToolsetSlot = Arc<std::sync::OnceLock<StudioToolsetFactory>>;
+pub type StudioSubagentProviderFactory =
+    Arc<dyn Fn(&str, &str) -> Option<StudioSubagentConfig> + Send + Sync>;
+pub type StudioSubagentProviderSlot = Arc<std::sync::OnceLock<StudioSubagentProviderFactory>>;
 pub type StudioEnvResolverFactory =
     Arc<dyn Fn(&str) -> Option<meerai_tools::SharedEnvResolver> + Send + Sync>;
 pub type StudioEnvResolverSlot = Arc<std::sync::OnceLock<StudioEnvResolverFactory>>;
@@ -253,6 +265,7 @@ pub struct SessionHost {
     pub shared_routing: Option<Arc<RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
     pub studio_toolset_slot: Option<StudioToolsetSlot>,
+    pub studio_subagent_provider_slot: Option<StudioSubagentProviderSlot>,
     pub studio_env_resolver_slot: Option<StudioEnvResolverSlot>,
     pub studio_network_resolver_slot: Option<StudioNetworkResolverSlot>,
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
@@ -604,9 +617,14 @@ impl SessionHost {
         };
         let is_hub_agent = hub_agent.is_some();
         let is_studio_session = studio_policy.is_some();
+        let is_studio_coordinator = studio_policy
+            .as_ref()
+            .is_some_and(|s| s.tool_profile == EngineStudioToolProfile::Coordinator);
         let studio_allows_mcp_in_readonly = studio_policy.as_ref().is_some_and(|s| {
-            s.tool_profile == EngineStudioToolProfile::Readonly
-                && !s.mcp_servers.is_empty()
+            matches!(
+                s.tool_profile,
+                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator
+            ) && !s.mcp_servers.is_empty()
                 && s.approval_mode != ApprovalMode::Plan
         });
         let is_hub_worker = hub_agent
@@ -635,7 +653,9 @@ impl SessionHost {
         };
         let tool_profile = if let Some(studio) = &studio_policy {
             Some(match studio.tool_profile {
-                EngineStudioToolProfile::Readonly => HubToolProfile::Readonly,
+                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator => {
+                    HubToolProfile::Readonly
+                }
                 EngineStudioToolProfile::Creative | EngineStudioToolProfile::Full => {
                     HubToolProfile::Full
                 }
@@ -901,8 +921,10 @@ impl SessionHost {
                 .filter(|rule| rule.level != DirAccessLevel::None && rule.path != workspace_root)
                 .map(|rule| DirPermissionRule {
                     path: rule.path.clone(),
-                    level: if (studio.tool_profile == EngineStudioToolProfile::Readonly
-                        || studio.approval_mode == ApprovalMode::Plan
+                    level: if (matches!(
+                        studio.tool_profile,
+                        EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator
+                    ) || studio.approval_mode == ApprovalMode::Plan
                         || structurally_read_only)
                         && rule.level == DirAccessLevel::ReadWrite
                     {
@@ -952,7 +974,7 @@ impl SessionHost {
                 }
             }
             let denied_tools: &[&str] = match studio.tool_profile {
-                EngineStudioToolProfile::Readonly => &[
+                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator => &[
                     "code-write_file",
                     "code-edit_file",
                     "code-shell",
@@ -998,7 +1020,13 @@ impl SessionHost {
         } else {
             Arc::clone(&self.hooks)
         };
-        let (effective_skills, custom_agents) = if let Some(catalog) = ws_catalog {
+        let studio_subagent_config = studio_policy.as_ref().and_then(|studio| {
+            self.studio_subagent_provider_slot
+                .as_ref()
+                .and_then(|s| s.get())
+                .and_then(|f| f(&studio.project_id, &studio.role_id))
+        });
+        let (effective_skills, mut custom_agents) = if let Some(catalog) = ws_catalog {
             #[cfg_attr(not(feature = "studio"), allow(unused_mut))]
             let mut skills = catalog.skills;
             #[cfg(feature = "studio")]
@@ -1019,6 +1047,15 @@ impl SessionHost {
         } else {
             (Arc::clone(&self.skill_catalog), self.custom_agents.clone())
         };
+        if let Some(cfg) = &studio_subagent_config {
+            for agent in &cfg.custom_agents {
+                if !settings.disabled_subagents.iter().any(|d| d == &agent.id)
+                    && !custom_agents.iter().any(|existing| existing.id == agent.id)
+                {
+                    custom_agents.push(agent.clone());
+                }
+            }
+        }
         if (is_hub_agent || is_studio_session)
             && let Some(index) = meerai_agents::prompt::skill_index(&effective_skills)
         {
@@ -1214,7 +1251,7 @@ impl SessionHost {
                 .and_then(|f| f(&studio.project_id))
         });
         let studio_network_resolver = if let Some(studio) = &studio_policy
-            && !structurally_read_only
+            && (!structurally_read_only || is_studio_coordinator)
             && mode != ApprovalMode::Plan
         {
             self.studio_network_resolver_slot
@@ -1277,17 +1314,25 @@ impl SessionHost {
             tool_profile,
             effective_network_resolver.clone(),
         );
+        if is_studio_coordinator && mode != ApprovalMode::Plan {
+            let mut web = meerai_tools::WebTools::new();
+            if let Some(resolver) = effective_network_resolver.clone() {
+                web = web.with_network_policy_resolver(resolver);
+            }
+            initial_tools.push(Box::new(web));
+        }
         let memory_project_root = policy_project_root.clone();
         if let Some(store) = &shared_store {
-            let memory_read_only =
-                effective_read_only || is_readonly_profile || mode == ApprovalMode::Plan;
+            let memory_read_only = effective_read_only
+                || (is_readonly_profile && !is_studio_coordinator)
+                || mode == ApprovalMode::Plan;
             initial_tools.push(Box::new(
                 MemoryToolset::new(store.clone(), &memory_project_root)
                     .with_scope(worker_memory_scope.clone())
                     .with_source_session(Some(session.id().clone()))
                     .with_read_only(memory_read_only),
             ));
-            if !structurally_read_only {
+            if !structurally_read_only || is_studio_coordinator {
                 initial_tools.push(Box::new(QuestionToolset));
                 if !is_hub_agent {
                     initial_tools.push(Box::new(WorkspaceToolset));
@@ -1299,7 +1344,7 @@ impl SessionHost {
             &memory_project_root,
         )));
         if effective_skills.iter().any(|skill| skill.model_invocable) {
-            initial_tools.push(Box::new(SkillToolset::new(effective_skills)));
+            initial_tools.push(Box::new(SkillToolset::new(Arc::clone(&effective_skills))));
         }
         if let (Some(aid), Some(factory)) = (agent_id.as_deref(), self.hub_toolset_factory.as_ref())
             && let Some(hub_tools) = factory(aid, Some(session.id().as_str()))
@@ -1311,7 +1356,7 @@ impl SessionHost {
             && let Some(studio_tools) = factory(
                 &studio.project_id,
                 &studio.role_id,
-                studio.tool_profile == EngineStudioToolProfile::Readonly,
+                studio.tool_profile,
                 &workspace_root,
             )
         {
@@ -1435,7 +1480,8 @@ impl SessionHost {
         } else {
             Vec::new()
         };
-        if has_configured_mcp && !is_hub_agent && !structurally_read_only {
+        if has_configured_mcp && !is_hub_agent && (!structurally_read_only || is_studio_coordinator)
+        {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(Box::new(
                 McpAuthToolset::new(mcp_auth_service.clone(), policy_project_root.clone()),
             ))));
@@ -1666,6 +1712,15 @@ impl SessionHost {
         let subagent_memory_scope = worker_memory_scope.clone();
         let subagent_session_root = self.session_config.root.clone();
         let subagent_network_resolver = effective_network_resolver.clone();
+        let subagent_studio_slot = self.studio_toolset_slot.clone();
+        let subagent_studio_ctx = studio_policy.as_ref().map(|s| {
+            (
+                s.project_id.clone(),
+                s.role_id.clone(),
+                workspace_root.clone(),
+            )
+        });
+        let subagent_skills = Arc::clone(&effective_skills);
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || structurally_read_only || effective_read_only;
             let mut tools = build_workspace_toolsets_for_profile_with_network(
@@ -1688,6 +1743,17 @@ impl SessionHost {
                 &subagent_session_root,
                 &subagent_memory_root,
             )));
+            if subagent_skills.iter().any(|skill| skill.model_invocable) {
+                tools.push(Box::new(SkillToolset::new(Arc::clone(&subagent_skills))));
+            }
+            if let (Some((pid, role_id, ws_root)), Some(slot)) =
+                (&subagent_studio_ctx, &subagent_studio_slot)
+                && let Some(factory) = slot.get()
+                && let Some(studio_tools) =
+                    factory(pid, role_id, EngineStudioToolProfile::Readonly, ws_root)
+            {
+                tools.push(Box::new(meerai_core::LazyToolset::new(studio_tools)));
+            }
             for server in mcp_for_subagents.servers() {
                 if !server.is_connectable() || effective_sub_ro {
                     continue;
@@ -1816,8 +1882,8 @@ impl SessionHost {
                 DEFAULT_GLOBAL_CONCURRENCY,
             ))
         });
-        if !structurally_read_only {
-            if !is_studio_session && !is_hub_worker {
+        if !structurally_read_only || (is_studio_coordinator && mode != ApprovalMode::Plan) {
+            if !structurally_read_only && !is_studio_session && !is_hub_worker {
                 let state = new_loop_handle();
                 if let Some(saved) = last_loop_state(&session) {
                     *state.lock() = saved;
@@ -1872,33 +1938,47 @@ impl SessionHost {
                 || agent_allowlist
                     .iter()
                     .any(|pattern| matches_tool_pattern(pattern, "subagent-run")));
-        let subagent_access = allowlist_permits_subagent
-            .then(|| {
-                resolve_subagent_access(
-                    is_hub_worker,
-                    structurally_read_only,
-                    effective_caps.as_ref(),
-                )
-            })
-            .flatten()
-            .and_then(|allowed_types| {
-                if settings.disabled_subagents.is_empty() {
-                    return Some(allowed_types);
+        let subagent_access = if is_studio_coordinator && allowlist_permits_subagent {
+            let mut allowed: Vec<String> = ["explore", "research", "plan", "review"]
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            for agent in &custom_agents {
+                if agent.id.starts_with("studio:") && !allowed.contains(&agent.id) {
+                    allowed.push(agent.id.clone());
                 }
-                let filtered: Vec<String> = match allowed_types {
-                    Some(list) => list
-                        .into_iter()
-                        .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                        .collect(),
-                    None => meerai_agents::builtin_agents()
-                        .iter()
-                        .map(|a| a.id.to_string())
-                        .chain(custom_agents.iter().map(|a| a.id.clone()))
-                        .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                        .collect(),
-                };
-                (!filtered.is_empty()).then_some(Some(filtered))
-            });
+            }
+            allowed.retain(|id| !settings.disabled_subagents.iter().any(|d| d == id));
+            (!allowed.is_empty()).then_some(Some(allowed))
+        } else {
+            allowlist_permits_subagent
+                .then(|| {
+                    resolve_subagent_access(
+                        is_hub_worker,
+                        structurally_read_only,
+                        effective_caps.as_ref(),
+                    )
+                })
+                .flatten()
+                .and_then(|allowed_types| {
+                    if settings.disabled_subagents.is_empty() {
+                        return Some(allowed_types);
+                    }
+                    let filtered: Vec<String> = match allowed_types {
+                        Some(list) => list
+                            .into_iter()
+                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                            .collect(),
+                        None => meerai_agents::builtin_agents()
+                            .iter()
+                            .map(|a| a.id.to_string())
+                            .chain(custom_agents.iter().map(|a| a.id.clone()))
+                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                            .collect(),
+                    };
+                    (!filtered.is_empty()).then_some(Some(filtered))
+                })
+        };
         if let Some(allowed_types) = subagent_access {
             let pricing_runtime = Arc::clone(&self.runtime);
             let pricing_resolver: meerai_agents::ModelPricingResolver =
@@ -1916,6 +1996,14 @@ impl SessionHost {
                 .with_hooks(effective_hooks)
                 .with_custom_agents(custom_agents.clone())
                 .with_pricing_resolver(pricing_resolver.clone());
+            if let Some(cfg) = studio_subagent_config {
+                subagent_tool = subagent_tool
+                    .with_tier_models(cfg.tier_models)
+                    .with_default_max_cost_usd(cfg.default_max_cost_usd);
+                if let Some(reporter) = cfg.cost_reporter {
+                    subagent_tool = subagent_tool.with_cost_reporter(reporter);
+                }
+            }
             if let Some(types) = allowed_types {
                 subagent_tool = subagent_tool.with_allowed_agent_types(types);
             }
@@ -2405,6 +2493,7 @@ mod resume_cache_tests {
             shared_routing: None,
             hub_toolset_factory: None,
             studio_toolset_slot: None,
+            studio_subagent_provider_slot: None,
             studio_env_resolver_slot: None,
             studio_network_resolver_slot: None,
             hub_env_resolver_factory: None,
@@ -2909,5 +2998,93 @@ mod resume_cache_tests {
                 .iter()
                 .any(|t| t.starts_with("loop-"))
         );
+    }
+
+    #[tokio::test]
+    async fn studio_coordinator_profile_is_non_coding_and_restricts_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        let prompt_path = dir.path().join("studio/prompts/gameplay-coder.md");
+        let slot: StudioSubagentProviderSlot = Arc::new(std::sync::OnceLock::new());
+        let _ = slot.set(Arc::new(move |_pid, _role| {
+            Some(StudioSubagentConfig {
+                custom_agents: vec![AgentDefinition {
+                    id: "studio:gameplay-coder".to_string(),
+                    source: meerai_common::definitions::DefinitionSource::Builtin,
+                    description: Some("Gameplay coder consult".to_string()),
+                    model: Some("openai::gpt-4o-mini".to_string()),
+                    mode: meerai_common::definitions::AgentMode::Subagent,
+                    steps: Some(12),
+                    enabled: true,
+                    read_only: true,
+                    permissions: Vec::new(),
+                    prompt: "Consult".to_string(),
+                    path: prompt_path.clone(),
+                    token_estimate: 2,
+                    warnings: Vec::new(),
+                    supporting_files: Vec::new(),
+                }],
+                tier_models: BTreeMap::new(),
+                default_max_cost_usd: Some(1.0),
+                cost_reporter: None,
+            })
+        }));
+        host.studio_subagent_provider_slot = Some(slot);
+
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let agent = host
+            .build_agent_with_studio_policy(
+                session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                None,
+                None,
+                Some(EngineStudioPolicy {
+                    project_id: "proj-1".to_string(),
+                    role_id: "director".to_string(),
+                    tool_profile: EngineStudioToolProfile::Coordinator,
+                    approval_mode: ApprovalMode::Auto,
+                    mcp_servers: Vec::new(),
+                    ask_mcp_servers: Vec::new(),
+                    max_cost_usd: Some(2.0),
+                    allow_custom_workspace_tools: false,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                    extra_roots: Vec::new(),
+                }),
+            )
+            .await
+            .unwrap();
+
+        let tools = agent.registered_tool_names();
+        assert!(tools.iter().any(|t| t == "code-read_file"));
+        assert!(tools.iter().any(|t| t == "web-search"));
+        assert!(tools.iter().any(|t| t == "memory-save"));
+        assert!(tools.iter().any(|t| t == "subagent-run"));
+        assert!(!tools.iter().any(|t| t == "code-write_file"));
+        assert!(!tools.iter().any(|t| t == "code-edit_file"));
+        assert!(!tools.iter().any(|t| t == "code-shell"));
+        assert!(!tools.iter().any(|t| t == "sac-run_script"));
+        assert!(!tools.iter().any(|t| t == "custom-smoke"));
+        assert!(!tools.iter().any(|t| t.starts_with("loop-")));
+
+        let subagent_desc = agent
+            .tool_description("subagent-run")
+            .expect("subagent-run should be mounted");
+        assert!(subagent_desc.contains("explore"));
+        assert!(subagent_desc.contains("research"));
+        assert!(subagent_desc.contains("plan"));
+        assert!(subagent_desc.contains("review"));
+        assert!(subagent_desc.contains("studio:gameplay-coder"));
+        assert!(!subagent_desc.contains("build"));
+        assert!(!subagent_desc.contains("general"));
     }
 }

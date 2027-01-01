@@ -4,14 +4,16 @@ use std::path::PathBuf;
 use meerai_core::{
     EffectClass, LazyToolset, ToolDefinition, ToolError, ToolOutput, ToolRun, Toolset, async_trait,
 };
+use meerai_host::StudioSessionToolProfile;
 use meerai_store::{StudioAssetEdge, StudioEdgeRelation, StudioModule, StudioThreadKind};
 
 use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
-    StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestonePatch,
-    StudioMilestoneStatus, StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict,
-    StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
+    StudioCrSubtaskPatch, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode,
+    StudioIssuePriority, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity,
+    StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
+    StudioTicketOrigin,
 };
 use meerai_studio_core::aec::{
     evaluate_boq, evaluate_calc_sheet, inspect_dxf, inspect_geojson, inspect_ifc, render_dxf_svg,
@@ -36,6 +38,7 @@ pub struct StudioToolset {
     project_id: String,
     role_id: String,
     modules: HashSet<StudioModule>,
+    tool_profile: StudioSessionToolProfile,
     read_only: bool,
     workspace_root: Option<PathBuf>,
     verification_tools_used: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
@@ -53,6 +56,7 @@ impl StudioToolset {
             project_id,
             role_id: "director".to_string(),
             modules,
+            tool_profile: StudioSessionToolProfile::Full,
             read_only: false,
             workspace_root: None,
             verification_tools_used: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -78,6 +82,7 @@ impl StudioToolset {
             project_id: project_id.into(),
             role_id: "director".to_string(),
             modules: modules.into_iter().collect(),
+            tool_profile: StudioSessionToolProfile::Full,
             read_only: false,
             workspace_root: None,
             verification_tools_used: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -107,9 +112,63 @@ impl StudioToolset {
             .is_ok_and(|used| !used.is_empty())
     }
 
+    pub fn with_tool_profile(mut self, profile: StudioSessionToolProfile) -> Self {
+        self.tool_profile = profile;
+        self.read_only = profile == StudioSessionToolProfile::Readonly;
+        self
+    }
+
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        if read_only {
+            self.tool_profile = StudioSessionToolProfile::Readonly;
+        }
         self
+    }
+
+    fn is_tool_allowed_for_profile_and_role(&self, fn_name: &str) -> bool {
+        if self.tool_profile == StudioSessionToolProfile::Readonly || self.read_only {
+            return allowed_in_read_only(fn_name);
+        }
+        if self.tool_profile == StudioSessionToolProfile::Coordinator
+            && matches!(
+                fn_name,
+                "studio_generate_media"
+                    | "studio_apply_codegen"
+                    | "studio_pack_atlas"
+                    | "studio_render_pixel_spec"
+                    | "studio_extract_sprite_sheet"
+                    | "studio_capture_turntable"
+                    | "studio_audio_bounce"
+                    | "studio_checkpoint_restore"
+                    | "studio_publish_deliverable"
+                    | "studio_handoff"
+            )
+        {
+            return false;
+        }
+        if self.tool_profile == StudioSessionToolProfile::Coordinator
+            && self.role_id == "director"
+            && matches!(
+                fn_name,
+                "studio_execute_change_request"
+                    | "studio_control_change_request"
+                    | "studio_schedule_backlog"
+                    | "studio_orchestrate_todo"
+                    | "studio_assign_worker"
+                    | "studio_control_subtask"
+                    | "studio_message_worker"
+                    | "studio_request_qa"
+            )
+        {
+            return false;
+        }
+        if self.role_id == "product-manager"
+            && matches!(fn_name, "studio_handoff_to_pm" | "studio_migrate_project")
+        {
+            return false;
+        }
+        true
     }
 
     pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
@@ -342,22 +401,26 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_list_board",
-                "List Board milestones, change requests, and subtask summaries.",
+                "List Board Initiatives (milestones), Epics, change requests, and subtask summaries.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "milestone_id": {"type": "string"}
+                        "milestone_id": {"type": "string"},
+                        "epic_id": {"type": "string"}
                     }
                 }),
             ),
             tool_def(
                 "studio_create_milestone",
-                "Create a milestone on the project Board.",
+                "Create an Initiative (milestone) with optional goals, non_goals, constraints, and target_date.",
                 json!({
                     "type": "object",
                     "properties": {
                         "title": {"type": "string"},
                         "description": {"type": "string"},
+                        "goals": {"type": "array", "items": {"type": "string"}},
+                        "non_goals": {"type": "array", "items": {"type": "string"}},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
                         "sort_order": {"type": "integer"},
                         "target_date": {"type": "string"}
                     },
@@ -366,18 +429,89 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_update_milestone",
-                "Update a milestone title, description, status, order, or target date.",
+                "Update an Initiative (milestone) title, description, goals, non_goals, constraints, status, order, or target date.",
                 json!({
                     "type": "object",
                     "properties": {
                         "milestone_id": {"type": "string"},
                         "title": {"type": "string"},
                         "description": {"type": "string"},
+                        "goals": {"type": "array", "items": {"type": "string"}},
+                        "non_goals": {"type": "array", "items": {"type": "string"}},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
                         "status": {"type": "string"},
                         "sort_order": {"type": "integer"},
                         "target_date": {"type": "string"}
                     },
                     "required": ["milestone_id"]
+                }),
+            ),
+            tool_def(
+                "studio_list_epics",
+                "List Epics on the project Board, optionally filtered by milestone_id (Initiative).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "milestone_id": {"type": "string"}
+                    }
+                }),
+            ),
+            tool_def(
+                "studio_create_epic",
+                "Create an Epic on the project Board under an optional Initiative (milestone_id).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "brief": {"type": "string"},
+                        "milestone_id": {"type": "string"},
+                        "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                        "acceptance_goals": {"type": "array", "items": {"type": "string"}},
+                        "sort_order": {"type": "integer"}
+                    },
+                    "required": ["title"]
+                }),
+            ),
+            tool_def(
+                "studio_update_epic",
+                "Update an Epic title, brief, Initiative, status, priority, acceptance_goals, or sort_order.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "epic_id": {"type": "string"},
+                        "milestone_id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "brief": {"type": "string"},
+                        "status": {"type": "string", "enum": ["planned", "active", "completed", "archived"]},
+                        "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                        "acceptance_goals": {"type": "array", "items": {"type": "string"}},
+                        "sort_order": {"type": "integer"}
+                    },
+                    "required": ["epic_id"]
+                }),
+            ),
+            tool_def(
+                "studio_delete_epic",
+                "Delete an Epic from the project Board, clearing epic_id on its tickets.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "epic_id": {"type": "string"}
+                    },
+                    "required": ["epic_id"]
+                }),
+            ),
+            tool_def(
+                "studio_handoff_to_pm",
+                "Hand off an Initiative to Product Manager to plan Epics, tickets, and subtasks in Backlog (stops for manual start).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "milestone_id": {"type": "string"},
+                        "brief": {"type": "string"},
+                        "constraints": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["milestone_id", "brief"]
                 }),
             ),
             tool_def(
@@ -390,6 +524,7 @@ impl StudioToolset {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
+                        "epic_id": {"type": "string"},
                         "repo_alias": {"type": "string"},
                         "status": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
@@ -494,6 +629,7 @@ impl StudioToolset {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
+                        "epic_id": {"type": "string"},
                         "repo_alias": {"type": "string"},
                         "source_review_id": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
@@ -1362,9 +1498,7 @@ impl StudioToolset {
             ));
         }
 
-        if self.read_only {
-            defs.retain(|d| allowed_in_read_only(&d.name));
-        }
+        defs.retain(|d| self.is_tool_allowed_for_profile_and_role(&d.name));
         defs
     }
 }
@@ -1381,6 +1515,9 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_checkpoint_restore"
         | "studio_create_milestone"
         | "studio_update_milestone"
+        | "studio_create_epic"
+        | "studio_update_epic"
+        | "studio_handoff_to_pm"
         | "studio_update_change_request"
         | "studio_plan_change_request"
         | "studio_create_subtask"
@@ -1402,6 +1539,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_control_change_request"
         | "studio_cancel_change_request"
         | "studio_delete_change_request"
+        | "studio_delete_epic"
         | "studio_control_subtask"
         | "studio_delete_subtask"
         | "studio_schedule_backlog" => EffectClass::Execute,
@@ -1478,6 +1616,20 @@ fn format_review_agent_comment(role_id: &str, body: &str) -> Result<String, Stri
     }
 }
 
+fn string_array_arg(parsed: &Value, key: &str) -> Vec<String> {
+    optional_string_array_arg(parsed, key).unwrap_or_default()
+}
+
+fn optional_string_array_arg(parsed: &Value, key: &str) -> Option<Vec<String>> {
+    parsed.get(key).and_then(Value::as_array).map(|arr| {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
+}
+
 fn validate_tool_role_id(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -1534,9 +1686,16 @@ impl Toolset for StudioToolset {
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        if self.read_only && !allowed_in_read_only(fn_name) {
+        if !self.is_tool_allowed_for_profile_and_role(fn_name) {
+            let profile_label = match self.tool_profile {
+                StudioSessionToolProfile::Readonly => "readonly",
+                StudioSessionToolProfile::Coordinator => "coordinator",
+                StudioSessionToolProfile::Creative => "creative",
+                StudioSessionToolProfile::Full => "full",
+            };
             return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
-                "tool '{fn_name}' is not allowed in readonly studio profile"
+                "tool '{fn_name}' is not allowed for role '{}' in {profile_label} studio profile",
+                self.role_id
             ))));
         }
         if fn_name == "studio_update_review" && !self.can_update_review_status() {
@@ -1623,7 +1782,7 @@ impl Toolset for StudioToolset {
                     &self.project_id,
                     req,
                     self.workspace_root.as_deref(),
-                    self.read_only,
+                    self.read_only || self.tool_profile == StudioSessionToolProfile::Coordinator,
                 )
                 .await
             {
@@ -2578,13 +2737,22 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
+                    let epic_id = parsed
+                        .get("epic_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
                     let milestones = self
                         .engine
                         .list_milestones(&self.project_id)
                         .map_err(|e| e.to_string())?;
+                    let epics = self
+                        .engine
+                        .list_epics(&self.project_id, milestone_id)
+                        .map_err(|e| e.to_string())?;
                     let crs = self
                         .engine
-                        .list_change_requests(&self.project_id, milestone_id, None)
+                        .list_change_requests_filtered(&self.project_id, milestone_id, epic_id, None)
                         .map_err(|e| e.to_string())?;
                     let mut cr_items = Vec::with_capacity(crs.len());
                     for cr in crs {
@@ -2600,6 +2768,7 @@ impl Toolset for StudioToolset {
                     }
                     Ok(json!({
                         "milestones": milestones,
+                        "epics": epics,
                         "changeRequests": cr_items,
                     }))
                 }
@@ -2613,6 +2782,9 @@ impl Toolset for StudioToolset {
                         .get("description")
                         .and_then(Value::as_str)
                         .unwrap_or("");
+                    let goals = string_array_arg(&parsed, "goals");
+                    let non_goals = string_array_arg(&parsed, "non_goals");
+                    let constraints = string_array_arg(&parsed, "constraints");
                     let sort_order = parsed
                         .get("sort_order")
                         .and_then(Value::as_i64)
@@ -2622,10 +2794,13 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .map(String::from);
                     self.engine
-                        .create_milestone(
+                        .create_milestone_with_details(
                             &self.project_id,
                             title,
                             description,
+                            goals,
+                            non_goals,
+                            constraints,
                             sort_order,
                             target_date,
                         )
@@ -2653,6 +2828,9 @@ impl Toolset for StudioToolset {
                                 .get("description")
                                 .and_then(Value::as_str)
                                 .map(String::from),
+                            goals: optional_string_array_arg(&parsed, "goals"),
+                            non_goals: optional_string_array_arg(&parsed, "non_goals"),
+                            constraints: optional_string_array_arg(&parsed, "constraints"),
                             status,
                             sort_order: parsed.get("sort_order").and_then(Value::as_i64),
                             target_date: parsed
@@ -2665,6 +2843,112 @@ impl Toolset for StudioToolset {
                             .map(|ms| json!({ "milestone": ms }))
                             .map_err(|e| e.to_string())
                     }
+                }
+                "studio_list_epics" => {
+                    let milestone_id = parsed
+                        .get("milestone_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    self.engine
+                        .list_epics(&self.project_id, milestone_id)
+                        .map(|epics| json!({ "epics": epics }))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_create_epic" => {
+                    let title = parsed
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let brief = parsed.get("brief").and_then(Value::as_str).unwrap_or("");
+                    let milestone_id = parsed
+                        .get("milestone_id")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    let priority = match parsed.get("priority").and_then(Value::as_str) {
+                        Some(raw) => Some(StudioIssuePriority::parse(raw).map_err(|e| e.to_string())?),
+                        None => None,
+                    };
+                    let acceptance_goals = string_array_arg(&parsed, "acceptance_goals");
+                    let sort_order = parsed
+                        .get("sort_order")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    self.engine
+                        .create_epic(
+                            &self.project_id,
+                            milestone_id,
+                            title,
+                            brief,
+                            priority,
+                            acceptance_goals,
+                            sort_order,
+                        )
+                        .map(|epic| json!({ "epic": epic }))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_update_epic" => {
+                    let epic_id = parsed
+                        .get("epic_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if epic_id.is_empty() {
+                        Err("epic_id is required".to_string())
+                    } else {
+                        let status = match parsed.get("status").and_then(Value::as_str) {
+                            Some(raw) => Some(StudioEpicStatus::parse(raw).map_err(|e| e.to_string())?),
+                            None => None,
+                        };
+                        let priority = match parsed.get("priority").and_then(Value::as_str) {
+                            Some(raw) => Some(StudioIssuePriority::parse(raw).map_err(|e| e.to_string())?),
+                            None => None,
+                        };
+                        let patch = StudioEpicPatch {
+                            milestone_id: parsed.get("milestone_id").and_then(Value::as_str).map(|s| {
+                                let t = s.trim();
+                                (!t.is_empty()).then(|| t.to_string())
+                            }),
+                            title: parsed.get("title").and_then(Value::as_str).map(String::from),
+                            brief: parsed.get("brief").and_then(Value::as_str).map(String::from),
+                            status,
+                            priority,
+                            acceptance_goals: optional_string_array_arg(&parsed, "acceptance_goals"),
+                            sort_order: parsed.get("sort_order").and_then(Value::as_i64),
+                        };
+                        self.engine
+                            .update_epic(&self.project_id, epic_id, patch)
+                            .map(|epic| json!({ "epic": epic }))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_delete_epic" => {
+                    let epic_id = parsed
+                        .get("epic_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if epic_id.is_empty() {
+                        Err("epic_id is required".to_string())
+                    } else {
+                        self.engine
+                            .delete_epic(&self.project_id, epic_id)
+                            .map(|deleted| json!({ "deleted": deleted }))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_handoff_to_pm" => {
+                    let milestone_id = parsed
+                        .get("milestone_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let brief = parsed.get("brief").and_then(Value::as_str).unwrap_or("");
+                    let constraints = string_array_arg(&parsed, "constraints");
+                    self.engine
+                        .handoff_initiative_to_pm(&self.project_id, milestone_id, brief, constraints)
+                        .map_err(|e| e.to_string())
                 }
                 "studio_update_change_request" => {
                     let cr_id = parsed
@@ -2757,6 +3041,13 @@ impl Toolset for StudioToolset {
                                 .get("milestone_id")
                                 .and_then(Value::as_str)
                                 .map(|s| Some(s.to_string())),
+                            epic_id: parsed
+                                .get("epic_id")
+                                .and_then(Value::as_str)
+                                .map(|s| {
+                                    let t = s.trim();
+                                    (!t.is_empty()).then(|| t.to_string())
+                                }),
                             repo_alias: parsed
                                 .get("repo_alias")
                                 .and_then(Value::as_str)
@@ -3105,6 +3396,12 @@ impl Toolset for StudioToolset {
                             .get("milestone_id")
                             .and_then(Value::as_str)
                             .map(String::from);
+                        let epic_id = parsed
+                            .get("epic_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
                         let repo_alias = parsed
                             .get("repo_alias")
                             .and_then(Value::as_str)
@@ -3204,6 +3501,7 @@ impl Toolset for StudioToolset {
                                 id: cr_id.clone(),
                                 project_id: self.project_id.clone(),
                                 milestone_id,
+                                epic_id,
                                 repo_alias,
                                 source_review_id,
                                 title,
@@ -7211,5 +7509,137 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(allowed, ToolOutput::Text(ref s) if s.contains("\"approved\"")));
+    }
+
+    #[tokio::test]
+    async fn coordinator_role_gates_acp_rejection_and_initiative_epic_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "CoordTest".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let acp_err = engine.upsert_worker_config(
+            &proj.id,
+            "product-manager",
+            crate::UpdateStudioWorkerInput {
+                provider: None,
+                model: None,
+                effort: None,
+                acp_preset: Some("agy".to_string()),
+                mcp_servers: Vec::new(),
+                tool_profile: meerai_store::StudioToolProfile::Coordinator,
+                approval_mode: meerai_store::StudioApprovalMode::Auto,
+                max_cost_usd: None,
+            },
+        );
+        assert!(acp_err.is_err());
+
+        let director = StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("director")
+            .with_tool_profile(StudioSessionToolProfile::Coordinator);
+        assert!(director.contain("studio_create_milestone"));
+        assert!(director.contain("studio_handoff_to_pm"));
+        assert!(!director.contain("studio_execute_change_request"));
+        assert!(!director.contain("studio_orchestrate_todo"));
+        assert!(!director.contain("studio_assign_worker"));
+        assert!(!director.contain("studio_generate_media"));
+
+        let pm = StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("product-manager")
+            .with_tool_profile(StudioSessionToolProfile::Coordinator);
+        assert!(!pm.contain("studio_handoff_to_pm"));
+        assert!(!pm.contain("studio_migrate_project"));
+        assert!(!pm.contain("studio_generate_media"));
+        assert!(pm.contain("studio_create_epic"));
+        assert!(pm.contain("studio_plan_change_request"));
+        assert!(pm.contain("studio_execute_change_request"));
+
+        let ms_out = director
+            .invoke(
+                "studio_create_milestone",
+                &json!({
+                    "title": "MVP Slice",
+                    "description": "Playable core loop",
+                    "goals": ["60 fps"],
+                    "non_goals": ["multiplayer"],
+                    "constraints": ["no external server"]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(ms_raw) = ms_out else {
+            panic!("expected milestone text output");
+        };
+        let ms_val: Value = serde_json::from_str(&ms_raw).unwrap();
+        let ms_id = ms_val["milestone"]["id"].as_str().unwrap().to_string();
+        assert_eq!(ms_val["milestone"]["goals"][0], "60 fps");
+        assert_eq!(ms_val["milestone"]["non_goals"][0], "multiplayer");
+        assert_eq!(ms_val["milestone"]["constraints"][0], "no external server");
+
+        let epic_out = pm
+            .invoke(
+                "studio_create_epic",
+                &json!({
+                    "title": "Combat Loop",
+                    "brief": "Attack, hitstop, dodge",
+                    "milestone_id": ms_id,
+                    "priority": "high",
+                    "acceptance_goals": ["responsive dodge"]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(epic_raw) = epic_out else {
+            panic!("expected epic text output");
+        };
+        let epic_val: Value = serde_json::from_str(&epic_raw).unwrap();
+        let epic_id = epic_val["epic"]["id"].as_str().unwrap().to_string();
+
+        let cr_out = pm
+            .invoke(
+                "studio_plan_change_request",
+                &json!({
+                    "title": "Add Dodge Roll",
+                    "brief": "Implement dodge i-frames",
+                    "epic_id": epic_id,
+                    "owned_paths": ["src/combat/"]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(cr_raw) = cr_out else {
+            panic!("expected cr text output");
+        };
+        let cr_val: Value = serde_json::from_str(&cr_raw).unwrap();
+        assert_eq!(cr_val["changeRequest"]["epic_id"], epic_id);
+        assert_eq!(cr_val["changeRequest"]["milestone_id"], ms_id);
+
+        let board_out = pm.invoke("studio_list_board", "{}").await.unwrap();
+        let ToolOutput::Text(board_raw) = board_out else {
+            panic!("expected board text output");
+        };
+        let board_val: Value = serde_json::from_str(&board_raw).unwrap();
+        assert_eq!(board_val["epics"].as_array().unwrap().len(), 1);
+
+        let blocked = director
+            .invoke(
+                "studio_execute_change_request",
+                &json!({ "change_request_id": cr_val["changeRequest"]["id"] }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(blocked, ToolOutput::Fail(_)));
     }
 }

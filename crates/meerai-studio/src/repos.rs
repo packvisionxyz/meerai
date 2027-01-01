@@ -560,8 +560,10 @@ impl StudioEngine {
                 Some(target_alias) if repo.alias == target_alias => {
                     if !in_role_scope {
                         DirAccessLevel::Read
-                    } else if tool_profile != StudioSessionToolProfile::Readonly
-                        && repo.access_mode == StudioRepoAccessMode::ReadWrite
+                    } else if !matches!(
+                        tool_profile,
+                        StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                    ) && repo.access_mode == StudioRepoAccessMode::ReadWrite
                     {
                         DirAccessLevel::ReadWrite
                     } else {
@@ -574,8 +576,10 @@ impl StudioEngine {
                     if !in_role_scope {
                         continue;
                     }
-                    if tool_profile != StudioSessionToolProfile::Readonly
-                        && repo.access_mode == StudioRepoAccessMode::ReadWrite
+                    if !matches!(
+                        tool_profile,
+                        StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                    ) && repo.access_mode == StudioRepoAccessMode::ReadWrite
                     {
                         DirAccessLevel::ReadWrite
                     } else {

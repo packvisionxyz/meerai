@@ -5,12 +5,12 @@ use meerai_store::StudioGenerationJob;
 use serde::{Deserialize, Serialize};
 
 use crate::board_store::{
-    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioAttentionReason,
-    StudioAuthorKind, StudioBoardColumn, StudioChangeRequest, StudioChangeRequestPatch,
-    StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch, StudioExecutionMode,
-    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
-    StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
-    StudioTicketOrigin,
+    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioEpic, NewStudioMilestone,
+    StudioAttentionReason, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
+    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
+    StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode, StudioIssuePriority,
+    StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewStatus,
+    StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -847,6 +847,9 @@ impl StudioEngine {
             project_id: project_id.to_string(),
             title: title.to_string(),
             description: description.trim().to_string(),
+            goals: Vec::new(),
+            non_goals: Vec::new(),
+            constraints: Vec::new(),
             status: StudioMilestoneStatus::Planned,
             sort_order,
             target_date: target_date.and_then(|d| {
@@ -860,6 +863,138 @@ impl StudioEngine {
             status: milestone.status.as_str().to_string(),
         });
         Ok(milestone)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_milestone_with_details(
+        &self,
+        project_id: &str,
+        title: &str,
+        description: &str,
+        goals: Vec<String>,
+        non_goals: Vec<String>,
+        constraints: Vec<String>,
+        sort_order: i64,
+        target_date: Option<String>,
+    ) -> Result<StudioMilestone, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "initiative title must not be empty".to_string(),
+            ));
+        }
+        let milestone = self.store_create_milestone(NewStudioMilestone {
+            id: new_prefixed_id("sms")?,
+            project_id: project_id.to_string(),
+            title: title.to_string(),
+            description: description.trim().to_string(),
+            goals,
+            non_goals,
+            constraints,
+            status: StudioMilestoneStatus::Planned,
+            sort_order,
+            target_date: target_date.and_then(|d| {
+                let t = d.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
+        })?;
+        self.emit(StudioEvent::MilestoneUpdated {
+            project_id: project_id.to_string(),
+            milestone_id: milestone.id.clone(),
+            status: milestone.status.as_str().to_string(),
+        });
+        Ok(milestone)
+    }
+
+    pub fn list_epics(
+        &self,
+        project_id: &str,
+        milestone_id: Option<&str>,
+    ) -> Result<Vec<StudioEpic>, StudioError> {
+        let _ = self.get_project(project_id)?;
+        self.store_list_epics(project_id, milestone_id)
+    }
+
+    pub fn get_epic(
+        &self,
+        project_id: &str,
+        epic_id: &str,
+    ) -> Result<Option<StudioEpic>, StudioError> {
+        let _ = self.get_project(project_id)?;
+        self.store_get_epic(project_id, epic_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_epic(
+        &self,
+        project_id: &str,
+        milestone_id: Option<String>,
+        title: &str,
+        brief: &str,
+        priority: Option<StudioIssuePriority>,
+        acceptance_goals: Vec<String>,
+        sort_order: i64,
+    ) -> Result<StudioEpic, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "epic title must not be empty".to_string(),
+            ));
+        }
+        let milestone_id = milestone_id.and_then(|m| {
+            let t = m.trim().to_string();
+            (!t.is_empty()).then_some(t)
+        });
+        let epic = self.store_create_epic(NewStudioEpic {
+            id: new_prefixed_id("sep")?,
+            project_id: project_id.to_string(),
+            milestone_id,
+            title: title.to_string(),
+            brief: brief.trim().to_string(),
+            status: StudioEpicStatus::Planned,
+            priority: priority.unwrap_or(StudioIssuePriority::Medium),
+            acceptance_goals,
+            sort_order,
+        })?;
+        self.emit(StudioEvent::EpicUpdated {
+            project_id: project_id.to_string(),
+            epic_id: epic.id.clone(),
+            status: epic.status.as_str().to_string(),
+        });
+        Ok(epic)
+    }
+
+    pub fn update_epic(
+        &self,
+        project_id: &str,
+        epic_id: &str,
+        patch: StudioEpicPatch,
+    ) -> Result<StudioEpic, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let updated = self
+            .store_update_epic(project_id, epic_id, patch)?
+            .ok_or_else(|| StudioError::NotFound(format!("epic '{epic_id}'")))?;
+        self.emit(StudioEvent::EpicUpdated {
+            project_id: project_id.to_string(),
+            epic_id: updated.id.clone(),
+            status: updated.status.as_str().to_string(),
+        });
+        Ok(updated)
+    }
+
+    pub fn delete_epic(&self, project_id: &str, epic_id: &str) -> Result<bool, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let deleted = self.store_delete_epic(project_id, epic_id)?;
+        if deleted {
+            self.emit(StudioEvent::EpicUpdated {
+                project_id: project_id.to_string(),
+                epic_id: epic_id.to_string(),
+                status: "deleted".to_string(),
+            });
+        }
+        Ok(deleted)
     }
 
     pub fn update_milestone(
@@ -903,10 +1038,23 @@ impl StudioEngine {
         milestone_id: Option<&str>,
         status: Option<StudioChangeRequestStatus>,
     ) -> Result<Vec<StudioChangeRequest>, StudioError> {
+        self.list_change_requests_filtered(project_id, milestone_id, None, status)
+    }
+
+    pub fn list_change_requests_filtered(
+        &self,
+        project_id: &str,
+        milestone_id: Option<&str>,
+        epic_id: Option<&str>,
+        status: Option<StudioChangeRequestStatus>,
+    ) -> Result<Vec<StudioChangeRequest>, StudioError> {
         let _ = self.get_project(project_id)?;
         let mut items = self.store_list_change_requests(project_id, status)?;
         if let Some(mid) = milestone_id.map(str::trim).filter(|s| !s.is_empty()) {
             items.retain(|cr| cr.milestone_id.as_deref() == Some(mid));
+        }
+        if let Some(eid) = epic_id.map(str::trim).filter(|s| !s.is_empty()) {
+            items.retain(|cr| cr.epic_id.as_deref() == Some(eid));
         }
         Ok(items)
     }
@@ -1132,6 +1280,7 @@ impl StudioEngine {
                 let t = m.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
+            epic_id: None,
             repo_alias: normalized_repo,
             source_review_id: source_review_id.and_then(|r| {
                 let t = r.trim().to_string();
@@ -1234,7 +1383,13 @@ impl StudioEngine {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| cr.assignee.clone())
-            .unwrap_or_else(|| "director".to_string());
+            .unwrap_or_else(|| {
+                let reviewer = self
+                    .get_project_automation_policy(project_id)
+                    .map(|p| p.reviewer_role)
+                    .unwrap_or_default();
+                self.resolve_default_coder_role(project_id, &reviewer)
+            });
         let st = self.create_cr_subtask(
             project_id,
             NewStudioCrSubtask {
@@ -1661,11 +1816,11 @@ impl StudioEngine {
         let preferred = advisor_role
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("director");
-        let fallback = if preferred == "director" {
-            "product-manager"
-        } else {
+            .unwrap_or("product-manager");
+        let fallback = if preferred == "product-manager" {
             "director"
+        } else {
+            "product-manager"
         };
         match self.resolve_effective_worker_llm(project_id, preferred) {
             Ok((Some(provider), Some(model), _)) => Some((preferred.to_string(), provider, model)),
@@ -2021,7 +2176,7 @@ impl StudioEngine {
                 let preferred = advisor_role
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("director");
+                    .unwrap_or("product-manager");
                 let mut decided_by = preferred.to_string();
                 let mut run_parallel = false;
                 let mut reason = "Queued to avoid conflicts with ongoing work".to_string();
@@ -2282,7 +2437,13 @@ impl StudioEngine {
         let mut outcome = StudioBulkScheduleOutcome::default();
         for cr in targets {
             match self
-                .schedule_change_request(project_id, &cr.id, None, schedule, Some("director"))
+                .schedule_change_request(
+                    project_id,
+                    &cr.id,
+                    None,
+                    schedule,
+                    Some("product-manager"),
+                )
                 .await
             {
                 Ok(res) => {
@@ -2389,7 +2550,7 @@ impl StudioEngine {
         let mut decided_by = advisor_role
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("director")
+            .unwrap_or("product-manager")
             .to_string();
         let mut llm_decisions = Vec::new();
         if let Some((role_used, provider, model)) =
@@ -2746,7 +2907,7 @@ impl StudioEngine {
             return;
         }
         if self
-            .resolve_scheduler_llm(project_id, Some("director"))
+            .resolve_scheduler_llm(project_id, Some("product-manager"))
             .is_some()
             && tokio::runtime::Handle::try_current().is_ok()
         {
@@ -2770,7 +2931,7 @@ impl StudioEngine {
                     project_id: pid.clone(),
                 };
                 let _ = engine
-                    .orchestrate_todo_change_requests(&pid, Some("director"))
+                    .orchestrate_todo_change_requests(&pid, Some("product-manager"))
                     .await;
             });
         } else {
@@ -3533,8 +3694,95 @@ impl StudioEngine {
                 "Continued execution from preserved session"
             },
         );
-        self.schedule_change_request(project_id, cr_id, None, schedule, Some("director"))
+        self.schedule_change_request(project_id, cr_id, None, schedule, Some("product-manager"))
             .await
+    }
+
+    pub fn handoff_initiative_to_pm(
+        &self,
+        project_id: &str,
+        milestone_id: &str,
+        brief: &str,
+        constraints: Vec<String>,
+    ) -> Result<serde_json::Value, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let milestone_id = milestone_id.trim();
+        if milestone_id.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "milestone_id is required".to_string(),
+            ));
+        }
+        let mut ms = self
+            .store_get_milestone(project_id, milestone_id)?
+            .ok_or_else(|| StudioError::NotFound(format!("initiative '{milestone_id}'")))?;
+        if !constraints.is_empty() {
+            let mut merged = ms.constraints.clone();
+            for item in constraints {
+                let trimmed = item.trim();
+                if !trimmed.is_empty() && !merged.iter().any(|existing| existing == trimmed) {
+                    merged.push(trimmed.to_string());
+                }
+            }
+            if merged.len() != ms.constraints.len() {
+                ms = self.update_milestone(
+                    project_id,
+                    milestone_id,
+                    StudioMilestonePatch {
+                        constraints: Some(merged),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        let title = format!("[Initiative: {}] Plan Epics & Tickets", ms.title);
+        let thread = self.create_thread(
+            project_id,
+            meerai_store::StudioThreadKind::DirectWorker,
+            Some("product-manager"),
+            None,
+            Some(&title),
+        )?;
+        let details = serde_json::to_string_pretty(&serde_json::json!({
+            "id": ms.id,
+            "title": ms.title,
+            "description": ms.description,
+            "goals": ms.goals,
+            "nonGoals": ms.non_goals,
+            "constraints": ms.constraints,
+            "targetDate": ms.target_date,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let wrapped_brief =
+            crate::workers::wrap_untrusted_data_source("director-handoff", brief.trim());
+        let prompt_text = format!(
+            "{}\n\nInitiative:\n{details}\n\n{wrapped_brief}",
+            meerai_core::prompt::STUDIO_PM_HANDOFF_PROMPT
+        );
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let engine = self.clone();
+            let pid = project_id.to_string();
+            let tid = thread.id.clone();
+            tokio::spawn(async move {
+                let _ = engine
+                    .send_thread_prompt(
+                        &pid,
+                        &tid,
+                        &prompt_text,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Vec::new(),
+                    )
+                    .await;
+            });
+        }
+        Ok(serde_json::json!({
+            "threadId": thread.id,
+            "milestoneId": ms.id,
+            "title": title,
+            "status": "dispatched",
+        }))
     }
 
     pub fn retry_cr_subtask(
@@ -4435,10 +4683,13 @@ impl StudioEngine {
                     id: st_id,
                     change_request_id: cr.id.clone(),
                     project_id: project_id.to_string(),
-                    role_id: cr
-                        .assignee
-                        .clone()
-                        .unwrap_or_else(|| "director".to_string()),
+                    role_id: cr.assignee.clone().unwrap_or_else(|| {
+                        let reviewer = self
+                            .get_project_automation_policy(project_id)
+                            .map(|p| p.reviewer_role)
+                            .unwrap_or_default();
+                        self.resolve_default_coder_role(project_id, &reviewer)
+                    }),
                     title: cr.title.clone(),
                     prompt_text: prompt_parts.join("\n\n"),
                     depends_on: Vec::new(),

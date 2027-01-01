@@ -44,6 +44,7 @@ const List<SelectOption<String>> _kApprovalOptions = [
 const List<SelectOption<String>> _kToolProfileOptions = [
   SelectOption(value: 'full', label: 'Full'),
   SelectOption(value: 'creative', label: 'Creative'),
+  SelectOption(value: 'coordinator', label: 'Coordinator (non-coding)'),
   SelectOption(value: 'readonly', label: 'Read-only'),
 ];
 
@@ -1182,7 +1183,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
 
   String _normalizeToolProfile(String raw) {
     return switch (raw) {
-      'readonly' || 'creative' || 'full' => raw,
+      'readonly' || 'coordinator' || 'creative' || 'full' => raw,
       _ => 'creative',
     };
   }
@@ -1406,8 +1407,10 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
         padding: AppInsets.dialogContent,
         children: [
           if ((widget.worker.roleId != 'director' &&
+                  widget.worker.roleId != 'product-manager' &&
                   widget.worker.roleId != 'critic-qa' &&
-                  widget.worker.roleId != 'code-reviewer') ||
+                  widget.worker.roleId != 'code-reviewer' &&
+                  _toolProfile != 'coordinator') ||
               _acpPreset.isNotEmpty) ...[
             Field(
               label: 'Execution backend',

@@ -443,7 +443,7 @@ class _CreateMilestoneDialogState extends State<CreateMilestoneDialog> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     return AlertDialog(
-      title: const Text('New Milestone'),
+      title: const Text('New Initiative'),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -490,13 +490,427 @@ class _CreateMilestoneDialogState extends State<CreateMilestoneDialog> {
   }
 }
 
+class CreateEpicDialog extends StatefulWidget {
+  const CreateEpicDialog({
+    super.key,
+    required this.client,
+    required this.projectId,
+    required this.milestones,
+    this.initialMilestoneId,
+  });
+
+  final StudioApiClient client;
+  final String projectId;
+  final List<StudioMilestoneInfo> milestones;
+  final String? initialMilestoneId;
+
+  @override
+  State<CreateEpicDialog> createState() => _CreateEpicDialogState();
+}
+
+class _CreateEpicDialogState extends State<CreateEpicDialog> {
+  final _titleCtrl = TextEditingController();
+  final _briefCtrl = TextEditingController();
+  String? _milestoneId;
+  String _priority = 'medium';
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _milestoneId = widget.initialMilestoneId;
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _briefCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final title = _titleCtrl.text.trim();
+    if (title.isEmpty) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.client.createEpic(
+        widget.projectId,
+        title: title,
+        brief: _briefCtrl.text.trim(),
+        milestoneId: _milestoneId,
+        priority: _priority,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _error = err.toString();
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return AlertDialog(
+      title: const Text('New Epic'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              key: const Key('studio-epic-title-input'),
+              controller: _titleCtrl,
+              autofocus: true,
+              decoration: boardInputDecoration(
+                colors,
+                labelText: 'Title',
+                fillColor: colors.background,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _briefCtrl,
+              maxLines: 2,
+              decoration: boardInputDecoration(
+                colors,
+                labelText: 'Brief / Scope',
+                fillColor: colors.background,
+              ),
+            ),
+            if (widget.milestones.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Select<String>(
+                dense: true,
+                value: _milestoneId ?? '',
+                options: [
+                  const SelectOption<String>(
+                    value: '',
+                    label: 'No Initiative',
+                    leading: Icon(Icons.flag_outlined, size: 14),
+                  ),
+                  for (final ms in widget.milestones)
+                    SelectOption<String>(
+                      value: ms.id,
+                      label: ms.title,
+                      leading: const Icon(Icons.flag_outlined, size: 14),
+                    ),
+                ],
+                onChanged: (v) {
+                  setState(
+                    () => _milestoneId = (v == null || v.isEmpty) ? null : v,
+                  );
+                },
+              ),
+            ],
+            const SizedBox(height: 10),
+            Select<String>(
+              dense: true,
+              value: _priority,
+              options: [
+                for (final opt in StudioIssuePriorityOption.values)
+                  SelectOption<String>(
+                    value: opt.id,
+                    label: opt.label,
+                    leading: Icon(
+                      priorityIcon(opt.id),
+                      size: 14,
+                      color: priorityColor(colors, opt.id),
+                    ),
+                  ),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _priority = v);
+              },
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              AppBanner(tone: AppTone.destructive, message: _error!),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('studio-epic-submit-btn'),
+          onPressed: _saving ? null : () => unawaited(_submit()),
+          child: const Text('Create'),
+        ),
+      ],
+    );
+  }
+}
+
+class EditEpicDialog extends StatefulWidget {
+  const EditEpicDialog({
+    super.key,
+    required this.client,
+    required this.projectId,
+    required this.epic,
+    required this.milestones,
+  });
+
+  final StudioApiClient client;
+  final String projectId;
+  final StudioEpicInfo epic;
+  final List<StudioMilestoneInfo> milestones;
+
+  @override
+  State<EditEpicDialog> createState() => _EditEpicDialogState();
+}
+
+class _EditEpicDialogState extends State<EditEpicDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _briefCtrl;
+  late String? _milestoneId;
+  late String _status;
+  late String _priority;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleCtrl = TextEditingController(text: widget.epic.title);
+    _briefCtrl = TextEditingController(text: widget.epic.brief);
+    _milestoneId = widget.epic.milestoneId;
+    _status = widget.epic.status;
+    _priority = widget.epic.priority;
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _briefCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final title = _titleCtrl.text.trim();
+    if (title.isEmpty) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.client.updateEpic(
+        widget.projectId,
+        widget.epic.id,
+        title: title,
+        brief: _briefCtrl.text.trim(),
+        milestoneId: _milestoneId ?? '',
+        status: _status,
+        priority: _priority,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _error = err.toString();
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmDelete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Epic'),
+        content: Text(
+          'Delete "${widget.epic.title}"? Tickets in this Epic remain on the Board without an Epic.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('studio-epic-delete-confirm-btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.of(ctx).destructive,
+              foregroundColor: AppColors.of(ctx).destructiveForeground,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.client.deleteEpic(widget.projectId, widget.epic.id);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _error = err.toString();
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return AlertDialog(
+      title: const Text('Edit Epic'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              key: const Key('studio-edit-epic-title-input'),
+              controller: _titleCtrl,
+              autofocus: true,
+              decoration: boardInputDecoration(
+                colors,
+                labelText: 'Title',
+                fillColor: colors.background,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _briefCtrl,
+              maxLines: 2,
+              decoration: boardInputDecoration(
+                colors,
+                labelText: 'Brief / Scope',
+                fillColor: colors.background,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Select<String>(
+              dropdownKey: const Key('studio-edit-epic-initiative-select'),
+              dense: true,
+              value: _milestoneId ?? '',
+              options: [
+                const SelectOption<String>(
+                  value: '',
+                  label: 'No Initiative',
+                  leading: Icon(Icons.flag_outlined, size: 14),
+                ),
+                for (final ms in widget.milestones)
+                  SelectOption<String>(
+                    value: ms.id,
+                    label: ms.title,
+                    leading: const Icon(Icons.flag_outlined, size: 14),
+                  ),
+              ],
+              onChanged: (v) {
+                setState(
+                  () => _milestoneId = (v == null || v.isEmpty) ? null : v,
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-edit-epic-status-select'),
+                    dense: true,
+                    value: _status,
+                    options: const [
+                      SelectOption<String>(value: 'planned', label: 'Planned'),
+                      SelectOption<String>(value: 'active', label: 'Active'),
+                      SelectOption<String>(
+                        value: 'completed',
+                        label: 'Completed',
+                      ),
+                      SelectOption<String>(
+                        value: 'archived',
+                        label: 'Archived',
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _status = v);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-edit-epic-priority-select'),
+                    dense: true,
+                    value: _priority,
+                    options: [
+                      for (final opt in StudioIssuePriorityOption.values)
+                        SelectOption<String>(
+                          value: opt.id,
+                          label: opt.label,
+                          leading: Icon(
+                            priorityIcon(opt.id),
+                            size: 14,
+                            color: priorityColor(colors, opt.id),
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _priority = v);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            if (_error != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              AppBanner(tone: AppTone.destructive, message: _error!),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const Key('studio-edit-epic-delete-btn'),
+          style: TextButton.styleFrom(foregroundColor: colors.destructive),
+          onPressed: _saving ? null : () => unawaited(_confirmDelete()),
+          child: const Text('Delete'),
+        ),
+        const Spacer(),
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('studio-edit-epic-save-btn'),
+          onPressed: _saving ? null : () => unawaited(_save()),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
 class CreateCrDialog extends StatefulWidget {
   const CreateCrDialog({
     super.key,
     required this.client,
     required this.projectId,
     required this.milestones,
+    this.epics = const [],
     this.initialMilestoneId,
+    this.initialEpicId,
     this.initialColumnId,
     this.availableAgents = const [],
     this.projectRepos = const [],
@@ -506,7 +920,9 @@ class CreateCrDialog extends StatefulWidget {
   final StudioApiClient client;
   final String projectId;
   final List<StudioMilestoneInfo> milestones;
+  final List<StudioEpicInfo> epics;
   final String? initialMilestoneId;
+  final String? initialEpicId;
   final String? initialColumnId;
   final List<({String id, String label})> availableAgents;
   final List<StudioProjectRepoInfo> projectRepos;
@@ -523,6 +939,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
   String _priority = 'medium';
   String _repoAlias = 'primary';
   String? _milestoneId;
+  String? _epicId;
   bool _saving = false;
   String? _error;
 
@@ -530,6 +947,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
   void initState() {
     super.initState();
     _milestoneId = widget.initialMilestoneId;
+    _epicId = widget.initialEpicId;
     if (widget.initialRepoAlias != null &&
         widget.initialRepoAlias!.isNotEmpty) {
       _repoAlias = widget.initialRepoAlias!;
@@ -572,6 +990,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
         title: title,
         brief: _briefCtrl.text.trim(),
         milestoneId: _milestoneId,
+        epicId: _epicId,
         repoAlias: _repoAlias == 'primary' ? null : _repoAlias,
         status: status,
         priority: _priority,
@@ -699,9 +1118,33 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
                 },
               ),
             ],
+            if (widget.epics.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Select<String>(
+                dropdownKey: const Key('studio-cr-epic-select'),
+                dense: true,
+                value: _epicId ?? '',
+                options: [
+                  const SelectOption<String>(
+                    value: '',
+                    label: 'No Epic',
+                    leading: Icon(Icons.layers_outlined, size: 14),
+                  ),
+                  for (final epic in widget.epics)
+                    SelectOption<String>(
+                      value: epic.id,
+                      label: epic.title,
+                      leading: const Icon(Icons.layers_outlined, size: 14),
+                    ),
+                ],
+                onChanged: (v) {
+                  setState(() => _epicId = (v == null || v.isEmpty) ? null : v);
+                },
+              ),
+            ],
             const SizedBox(height: 10),
             Text(
-              'Execution isolation: Director decides when scheduled',
+              'Execution isolation: Product Manager decides when scheduled',
               key: const Key('studio-cr-auto-mode-caption'),
               style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
             ),
@@ -6844,6 +7287,8 @@ class CrDetailDialog extends StatefulWidget {
     required this.projectId,
     required this.initialCr,
     required this.columns,
+    this.milestones = const [],
+    this.epics = const [],
     required this.availableAgents,
     required this.fallbackIssueKey,
     required this.onShowDiff,
@@ -6869,6 +7314,8 @@ class CrDetailDialog extends StatefulWidget {
   final String projectId;
   final StudioChangeRequestInfo initialCr;
   final List<StudioBoardColumnInfo> columns;
+  final List<StudioMilestoneInfo> milestones;
+  final List<StudioEpicInfo> epics;
   final List<({String id, String label})> availableAgents;
   final String fallbackIssueKey;
   final Future<void> Function(StudioChangeRequestInfo cr) onShowDiff;
@@ -7145,6 +7592,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   }
 
   Future<void> _patchCr({
+    String? milestoneId,
+    String? epicId,
     String? title,
     String? brief,
     List<String>? dependsOn,
@@ -7164,6 +7613,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       final updated = await widget.client.updateChangeRequest(
         widget.projectId,
         widget.initialCr.id,
+        milestoneId: milestoneId,
+        epicId: epicId,
         title: title,
         brief: brief,
         dependsOn: dependsOn,
@@ -9148,6 +9599,70 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                 },
               ),
             ),
+            if (widget.milestones.isNotEmpty ||
+                (cr.milestoneId != null && cr.milestoneId!.isNotEmpty))
+              _sidebarMetaRow(
+                colors,
+                'Initiative',
+                Select<String>(
+                  dropdownKey: Key('studio-detail-initiative-select-${cr.id}'),
+                  dense: true,
+                  enabled: !_busy,
+                  value: widget.milestones.any((m) => m.id == cr.milestoneId)
+                      ? (cr.milestoneId ?? '')
+                      : '',
+                  options: [
+                    const SelectOption<String>(
+                      value: '',
+                      label: 'No Initiative',
+                      leading: Icon(Icons.flag_outlined, size: 14),
+                    ),
+                    for (final ms in widget.milestones)
+                      SelectOption<String>(
+                        value: ms.id,
+                        label: ms.title,
+                        leading: const Icon(Icons.flag_outlined, size: 14),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    final current = cr.milestoneId ?? '';
+                    if (value == null || value == current) return;
+                    unawaited(_patchCr(milestoneId: value));
+                  },
+                ),
+              ),
+            if (widget.epics.isNotEmpty ||
+                (cr.epicId != null && cr.epicId!.isNotEmpty))
+              _sidebarMetaRow(
+                colors,
+                'Epic',
+                Select<String>(
+                  dropdownKey: Key('studio-detail-epic-select-${cr.id}'),
+                  dense: true,
+                  enabled: !_busy,
+                  value: widget.epics.any((e) => e.id == cr.epicId)
+                      ? (cr.epicId ?? '')
+                      : '',
+                  options: [
+                    const SelectOption<String>(
+                      value: '',
+                      label: 'No Epic',
+                      leading: Icon(Icons.layers_outlined, size: 14),
+                    ),
+                    for (final epic in widget.epics)
+                      SelectOption<String>(
+                        value: epic.id,
+                        label: epic.title,
+                        leading: const Icon(Icons.layers_outlined, size: 14),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    final current = cr.epicId ?? '';
+                    if (value == null || value == current) return;
+                    unawaited(_patchCr(epicId: value));
+                  },
+                ),
+              ),
             _sidebarCompactMetaRow(
               colors,
               'Origin',

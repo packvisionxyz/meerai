@@ -174,6 +174,7 @@ string_enum!(StudioApprovalMode {
 
 string_enum!(StudioToolProfile {
     Readonly => "readonly",
+    Coordinator => "coordinator",
     Creative => "creative",
     Full => "full",
 });

@@ -32,7 +32,7 @@ pub struct StudioEngineConfig {
     pub data_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioEvent {
     ProjectUpdated {
@@ -103,6 +103,19 @@ pub enum StudioEvent {
         tool_name: String,
         status: String,
     },
+    ChatSubagentUpdated {
+        project_id: String,
+        thread_id: String,
+        session_id: String,
+        item_id: String,
+        agent: String,
+        name: Option<String>,
+        status: String,
+        steps_used: usize,
+        max_steps: usize,
+        active_tool: Option<String>,
+        est_cost_usd: Option<f64>,
+    },
     ApprovalRequested {
         project_id: String,
         thread_id: Option<String>,
@@ -144,6 +157,11 @@ pub enum StudioEvent {
     MilestoneUpdated {
         project_id: String,
         milestone_id: String,
+        status: String,
+    },
+    EpicUpdated {
+        project_id: String,
+        epic_id: String,
         status: String,
     },
     WorkspaceChanged {

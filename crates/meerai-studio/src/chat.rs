@@ -22,7 +22,7 @@ use crate::workers::{
     ResolvedStudioWorkerLlm, parse_effort_level, provider_default_model_from_snapshot,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StudioChatEntry {
     pub id: String,
     pub kind: String,
@@ -34,6 +34,13 @@ pub struct StudioChatEntry {
     pub args: Option<String>,
     pub output: Option<String>,
     pub edit_diff: Vec<UnifiedLine>,
+    pub agent: Option<String>,
+    pub name: Option<String>,
+    pub steps_used: Option<usize>,
+    pub max_steps: Option<usize>,
+    pub active_tool: Option<String>,
+    pub est_cost_usd: Option<f64>,
+    pub child_session_id: Option<String>,
     pub at_ms: i64,
 }
 
@@ -746,6 +753,73 @@ impl StudioEngine {
                             session_id: session_id.to_string(),
                             tool_name: name,
                             status: "running".to_string(),
+                        });
+                    }
+                    AgentEvent::ItemStarted {
+                        item:
+                            meerai_agents::SessionItem::SubagentRun {
+                                id,
+                                name,
+                                agent,
+                                status,
+                                steps_used,
+                                max_steps,
+                                est_cost_usd,
+                                active_tool,
+                                ..
+                            },
+                    }
+                    | AgentEvent::ItemCompleted {
+                        item:
+                            meerai_agents::SessionItem::SubagentRun {
+                                id,
+                                name,
+                                agent,
+                                status,
+                                steps_used,
+                                max_steps,
+                                est_cost_usd,
+                                active_tool,
+                                ..
+                            },
+                    } => {
+                        engine.emit(StudioEvent::ChatSubagentUpdated {
+                            project_id: project_id.clone(),
+                            thread_id: thread_id.clone(),
+                            session_id: session_id.to_string(),
+                            item_id: id.to_string(),
+                            agent,
+                            name,
+                            status: format!("{status:?}").to_ascii_lowercase(),
+                            steps_used,
+                            max_steps,
+                            active_tool,
+                            est_cost_usd,
+                        });
+                    }
+                    AgentEvent::ItemDelta {
+                        item_id,
+                        delta:
+                            ItemDelta::SubagentProgress {
+                                steps_used,
+                                max_steps,
+                                est_cost_usd,
+                                active_tool,
+                                ..
+                            },
+                    } => {
+                        engine.emit(StudioEvent::ChatSubagentUpdated {
+                            project_id: project_id.clone(),
+                            thread_id: thread_id.clone(),
+                            session_id: session_id.to_string(),
+                            item_id: item_id.to_string(),
+                            agent: String::new(),
+                            name: None,
+                            status: "running".to_string(),
+                            steps_used,
+                            max_steps,
+                            active_tool,
+                            est_cost_usd,
                         });
                     }
                     AgentEvent::ApprovalRequested { request } => {
@@ -2222,6 +2296,13 @@ fn map_live_entry(entry: LiveEntry, role_id: &str) -> Option<StudioChatEntry> {
             args: None,
             output: None,
             edit_diff: Vec::new(),
+            agent: None,
+            name: None,
+            steps_used: None,
+            max_steps: None,
+            active_tool: None,
+            est_cost_usd: None,
+            child_session_id: None,
             at_ms: at_ms as i64,
         }),
         LiveEntry::Assistant {
@@ -2244,6 +2325,13 @@ fn map_live_entry(entry: LiveEntry, role_id: &str) -> Option<StudioChatEntry> {
                 args: None,
                 output: None,
                 edit_diff: Vec::new(),
+                agent: None,
+                name: None,
+                steps_used: None,
+                max_steps: None,
+                active_tool: None,
+                est_cost_usd: None,
+                child_session_id: None,
                 at_ms: at_ms as i64,
             })
         }
@@ -2265,6 +2353,45 @@ fn map_live_entry(entry: LiveEntry, role_id: &str) -> Option<StudioChatEntry> {
             args: (!args.is_empty()).then_some(args),
             output,
             edit_diff: edit_diff.unwrap_or_default(),
+            agent: None,
+            name: None,
+            steps_used: None,
+            max_steps: None,
+            active_tool: None,
+            est_cost_usd: None,
+            child_session_id: None,
+            at_ms: 0,
+        }),
+        LiveEntry::Subagent {
+            id,
+            name,
+            agent,
+            status,
+            report,
+            child_session_id,
+            steps_used,
+            max_steps,
+            est_cost_usd,
+            active_tool,
+            ..
+        } => Some(StudioChatEntry {
+            id,
+            kind: "subagent".to_string(),
+            role: role_id.to_string(),
+            status: Some(status),
+            text: report.clone().unwrap_or_default(),
+            reasoning: None,
+            tool_name: None,
+            args: None,
+            output: report,
+            edit_diff: Vec::new(),
+            agent: Some(agent),
+            name,
+            steps_used: Some(steps_used),
+            max_steps: Some(max_steps),
+            active_tool,
+            est_cost_usd,
+            child_session_id,
             at_ms: 0,
         }),
         LiveEntry::System { id, text } => {
@@ -2282,6 +2409,13 @@ fn map_live_entry(entry: LiveEntry, role_id: &str) -> Option<StudioChatEntry> {
                 args: None,
                 output: None,
                 edit_diff: Vec::new(),
+                agent: None,
+                name: None,
+                steps_used: None,
+                max_steps: None,
+                active_tool: None,
+                est_cost_usd: None,
+                child_session_id: None,
                 at_ms: 0,
             })
         }
@@ -2296,6 +2430,13 @@ fn map_live_entry(entry: LiveEntry, role_id: &str) -> Option<StudioChatEntry> {
             args: None,
             output: None,
             edit_diff: Vec::new(),
+            agent: None,
+            name: None,
+            steps_used: None,
+            max_steps: None,
+            active_tool: None,
+            est_cost_usd: None,
+            child_session_id: None,
             at_ms: 0,
         }),
         _ => None,

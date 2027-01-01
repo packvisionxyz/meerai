@@ -104,6 +104,21 @@ class TimelineRawEntry {
   }
 
   factory TimelineRawEntry.fromStudio(StudioChatEntryInfo entry) {
+    if (entry.kind == 'subagent') {
+      return TimelineRawEntry(
+        type: 'subagent',
+        id: entry.id,
+        name: entry.name,
+        agent: entry.agent,
+        status: entry.status,
+        report: entry.output ?? entry.text,
+        childSessionId: entry.childSessionId,
+        stepsUsed: entry.stepsUsed,
+        maxSteps: entry.maxSteps,
+        activeTool: entry.activeTool,
+        atMs: entry.atMs,
+      );
+    }
     if (entry.kind == 'tool') {
       return TimelineRawEntry(
         type: 'toolCall',

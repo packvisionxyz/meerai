@@ -19,10 +19,10 @@ pub struct StudioWorkerRoleSpec {
 fn role_summary(role_id: &str) -> &'static str {
     match role_id {
         "director" => {
-            "Executes builds, updates Constitution, delegates to specialists, and verifies QA."
+            "Non-coding overview: researches, updates Constitution, defines Initiatives, and hands off to PM."
         }
         "product-manager" => {
-            "Scopes MVPs, milestones, Change Requests, and acceptance criteria on the Board."
+            "Non-coding planner & orchestrator: breaks Initiatives into Epics, CRs, and subtasks, and orchestrates execution."
         }
         "critic-qa" => {
             "Read-only QA gate: inspects renders, shaders, and playtests with review pins."
@@ -161,14 +161,22 @@ fn role(
 pub fn built_in_worker_roles() -> Vec<StudioWorkerRoleSpec> {
     use StudioModuleId::*;
     vec![
-        role("director", "Director", "shared", None, &[], "full", 2.0),
+        role(
+            "director",
+            "Director",
+            "shared",
+            None,
+            &[],
+            "coordinator",
+            2.0,
+        ),
         role(
             "product-manager",
             "Product Manager",
             "shared",
             None,
             &[],
-            "full",
+            "coordinator",
             2.0,
         ),
         role(

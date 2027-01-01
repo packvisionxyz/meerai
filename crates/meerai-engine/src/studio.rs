@@ -27,6 +27,8 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
         .unwrap_or_else(|| RuntimePaths::resolve(RuntimeProfile::Studio));
 
     let studio_toolset_slot: crate::host::StudioToolsetSlot = Arc::new(std::sync::OnceLock::new());
+    let studio_subagent_provider_slot: crate::host::StudioSubagentProviderSlot =
+        Arc::new(std::sync::OnceLock::new());
     let studio_env_resolver_slot: crate::host::StudioEnvResolverSlot =
         Arc::new(std::sync::OnceLock::new());
     let studio_network_resolver_slot: crate::host::StudioNetworkResolverSlot =
@@ -45,6 +47,7 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
         local_models: cfg.local_models,
         hub_toolset_factory: None,
         studio_toolset_slot: Some(Arc::clone(&studio_toolset_slot)),
+        studio_subagent_provider_slot: Some(Arc::clone(&studio_subagent_provider_slot)),
         studio_env_resolver_slot: Some(Arc::clone(&studio_env_resolver_slot)),
         studio_network_resolver_slot: Some(Arc::clone(&studio_network_resolver_slot)),
         hub_env_resolver_factory: None,
@@ -73,16 +76,53 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
 
     let weak_toolset_engine = engine.downgrade();
     let _ = studio_toolset_slot.set(Arc::new(
-        move |project_id, role_id, read_only, workspace_root| {
+        move |project_id, role_id, tool_profile, workspace_root| {
             let engine = weak_toolset_engine.upgrade()?;
+            let session_profile = match tool_profile {
+                crate::host::EngineStudioToolProfile::Readonly => {
+                    meerai_host::StudioSessionToolProfile::Readonly
+                }
+                crate::host::EngineStudioToolProfile::Coordinator => {
+                    meerai_host::StudioSessionToolProfile::Coordinator
+                }
+                crate::host::EngineStudioToolProfile::Creative => {
+                    meerai_host::StudioSessionToolProfile::Creative
+                }
+                crate::host::EngineStudioToolProfile::Full => {
+                    meerai_host::StudioSessionToolProfile::Full
+                }
+            };
             Some(Box::new(
                 meerai_studio::toolset::StudioToolset::new(engine, project_id)
                     .with_role_id(role_id)
-                    .with_read_only(read_only)
+                    .with_tool_profile(session_profile)
                     .with_workspace_root(workspace_root.to_path_buf()),
             ))
         },
     ));
+    let weak_subagent_engine = engine.downgrade();
+    let _ = studio_subagent_provider_slot.set(Arc::new(move |project_id, caller_role_id| {
+        let engine = weak_subagent_engine.upgrade()?;
+        let (custom_agents, tier_models, default_max_cost_usd) =
+            engine.build_studio_subagent_config(project_id, caller_role_id);
+        let weak_cost_engine = weak_subagent_engine.clone();
+        let pid = project_id.to_string();
+        let caller = caller_role_id.to_string();
+        let cost_reporter: meerai_agents::SubagentCostReporter =
+            Arc::new(move |subagent_id, _usage, est_cost_usd| {
+                if let Some(cost) = est_cost_usd
+                    && let Some(engine) = weak_cost_engine.upgrade()
+                {
+                    engine.record_subagent_usage(&pid, &caller, subagent_id, cost);
+                }
+            });
+        Some(crate::host::StudioSubagentConfig {
+            custom_agents,
+            tier_models,
+            default_max_cost_usd,
+            cost_reporter: Some(cost_reporter),
+        })
+    }));
     let weak_env_engine = engine.downgrade();
     let _ = studio_env_resolver_slot.set(Arc::new(move |project_id| {
         let weak_inner = weak_env_engine.clone();
@@ -164,6 +204,7 @@ mod tests {
             shared_routing: None,
             hub_toolset_factory: None,
             studio_toolset_slot: None,
+            studio_subagent_provider_slot: None,
             studio_env_resolver_slot: None,
             studio_network_resolver_slot: None,
             hub_env_resolver_factory: None,

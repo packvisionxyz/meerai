@@ -265,6 +265,11 @@ impl StudioEngine {
                             milestone_id: String::new(),
                             status: "reloaded".to_string(),
                         });
+                        engine.emit(StudioEvent::EpicUpdated {
+                            project_id: pid.clone(),
+                            epic_id: String::new(),
+                            status: "reloaded".to_string(),
+                        });
                         engine.emit(StudioEvent::ChangeRequestUpdated {
                             project_id: pid.clone(),
                             change_request_id: String::new(),

@@ -49,8 +49,8 @@ pub use routing::{
 };
 pub use screen::screen_untrusted_text;
 pub use subagent::{
-    BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory,
-    SubagentToolset, builtin_agents, find_builtin_agent,
+    BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentCostReporter,
+    SubagentToolFactory, SubagentToolset, builtin_agents, find_builtin_agent,
 };
 pub use tool_args::{tool_target_detail, tool_target_preview};
 pub use workspace::{

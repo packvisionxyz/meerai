@@ -256,10 +256,16 @@ impl StudioEngine {
                 .rev()
                 .filter(|s| s.kind != StudioSubtaskKind::Review)
                 .find(|s| {
-                    s.role_id != "director"
+                    !matches!(s.role_id.as_str(), "director" | "product-manager")
                         && self
                             .build_worker_session_policy(project_id, &s.role_id)
-                            .is_ok_and(|p| p.tool_profile != StudioSessionToolProfile::Readonly)
+                            .is_ok_and(|p| {
+                                !matches!(
+                                    p.tool_profile,
+                                    StudioSessionToolProfile::Readonly
+                                        | StudioSessionToolProfile::Coordinator
+                                )
+                            })
                 })
                 .map(|s| s.role_id.clone())
                 .unwrap_or_else(|| {

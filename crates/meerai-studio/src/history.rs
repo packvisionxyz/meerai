@@ -1026,6 +1026,7 @@ mod tests {
             project_id: "proj_1".to_string(),
             issue_key: issue_key.to_string(),
             milestone_id: None,
+            epic_id: None,
             repo_alias: None,
             source_review_id: None,
             title: format!("Implement cache with {secret_token}"),

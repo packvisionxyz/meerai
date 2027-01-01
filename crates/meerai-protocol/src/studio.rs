@@ -1487,7 +1487,7 @@ pub struct SnapshotDiffResponse {
     pub bounding_box: Option<PixelDiffBoxDto>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
     ProjectUpdated {
@@ -1559,6 +1559,22 @@ pub enum StudioSseEvent {
         tool_name: String,
         status: String,
     },
+    ChatSubagentUpdated {
+        project_id: String,
+        thread_id: String,
+        session_id: String,
+        item_id: String,
+        agent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        status: String,
+        steps_used: usize,
+        max_steps: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        est_cost_usd: Option<f64>,
+    },
     ApprovalRequested {
         project_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1607,6 +1623,11 @@ pub enum StudioSseEvent {
     MilestoneUpdated {
         project_id: String,
         milestone_id: String,
+        status: String,
+    },
+    EpicUpdated {
+        project_id: String,
+        epic_id: String,
         status: String,
     },
     WorkspaceChanged {
@@ -1895,7 +1916,7 @@ pub struct StudioFileWriteRequest {
     pub repo: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChatEntryDto {
     pub id: String,
@@ -1914,6 +1935,20 @@ pub struct StudioChatEntryDto {
     pub edit_diff: Vec<crate::UnifiedLineDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_used: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_steps: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub est_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
     pub at_ms: i64,
 }
 
@@ -2368,6 +2403,12 @@ pub struct StudioMilestoneDto {
     pub project_id: String,
     pub title: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
     pub status: String,
     pub sort_order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2390,6 +2431,12 @@ pub struct CreateStudioMilestoneRequest {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub goals: Vec<String>,
+    #[serde(default)]
+    pub non_goals: Vec<String>,
+    #[serde(default)]
+    pub constraints: Vec<String>,
+    #[serde(default)]
     pub sort_order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_date: Option<String>,
@@ -2403,11 +2450,78 @@ pub struct UpdateStudioMilestoneRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goals: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub non_goals: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEpicDto {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_id: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub status: String,
+    #[serde(default = "default_issue_priority_str")]
+    pub priority: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_goals: Vec<String>,
+    pub sort_order: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEpicsResponse {
+    #[serde(default)]
+    pub epics: Vec<StudioEpicDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStudioEpicRequest {
+    pub title: String,
+    #[serde(default)]
+    pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub acceptance_goals: Vec<String>,
+    #[serde(default)]
+    pub sort_order: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudioEpicRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_goals: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2542,6 +2656,8 @@ pub struct StudioChangeRequestDto {
     pub issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2694,6 +2810,8 @@ pub struct CreateStudioChangeRequestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
@@ -2718,6 +2836,8 @@ pub struct CreateStudioChangeRequestRequest {
 pub struct UpdateStudioChangeRequestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

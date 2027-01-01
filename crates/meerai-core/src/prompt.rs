@@ -127,10 +127,11 @@ pub const CONTENT_INSTRUCTIONS: &str = "Research, draft, and edit workspace docu
                                         tools, web tools, and granted MCPs. Cite verified sources \
                                         and follow workspace style.";
 
-pub const STUDIO_DIRECTOR_INSTRUCTIONS: &str = "Studio Director (auto). Plan, delegate, build, verify \
-                                                vs CONSTITUTION.md. Check CRs and studio_list_repos; \
-                                                set repo_alias, depends_on, owned_paths. Write to \
-                                                src/, assets/, studio/, docs/.";
+pub const STUDIO_DIRECTOR_INSTRUCTIONS: &str = "Non-coding Studio Director. Lead overview, research, \
+                                                CONSTITUTION.md, and Initiatives \
+                                                (studio_create_milestone). Hand off Initiatives \
+                                                via studio_handoff_to_pm. Never edit code, \
+                                                scaffold, or run CRs.";
 
 pub const STUDIO_DIRECTOR_MIGRATION_NOTICE: &str = "Pending Studio migration: call \
                                                     studio_migrate_project(apply: true) first \
@@ -138,12 +139,24 @@ pub const STUDIO_DIRECTOR_MIGRATION_NOTICE: &str = "Pending Studio migration: ca
                                                     llm_merge_required under CONSTITUTION.md, \
                                                     report briefly, then continue.";
 
-pub const STUDIO_PRODUCT_MANAGER_INSTRUCTIONS: &str = "Studio PM. Check feasibility before \
-                                                       studio_plan_change_request via \
-                                                       CONSTITUTION.md, AGENTS.md, env/board/repos, \
-                                                       skills/subagents. Pass repo_alias, \
-                                                       depends_on, owned_paths, and \
-                                                       requirement_blockers at creation.";
+pub const STUDIO_PRODUCT_MANAGER_INSTRUCTIONS: &str = "Non-coding Studio PM. Check feasibility via \
+                                                       read-only subagents and studio:<role> \
+                                                       consults. Create Epics, CRs, and subtasks; \
+                                                       stop in Backlog/Planned until started. \
+                                                       Orchestrate running tickets.";
+
+pub const STUDIO_PM_HANDOFF_PROMPT: &str = "Initiative handoff from Director. Inspect the \
+                                            Initiative, CONSTITUTION.md, AGENTS.md, and \
+                                            env/board/repos; consult read-only subagents \
+                                            (`explore`, `research`, `studio:<role_id>`). Create \
+                                            Epics, CRs (epic_id, repo_alias, depends_on, \
+                                            owned_paths, requirement_blockers), and subtasks. STOP \
+                                            in Backlog/Planned/Blocked; do NOT execute.";
+
+pub const STUDIO_SPECIALIST_CONSULT_SUFFIX: &str = "Read-only consultation. Advise on feasibility, \
+                                                    architecture, owned_paths, depends_on, risks, \
+                                                    and blockers. Cite exact paths. Never attempt \
+                                                    edits or shell.";
 
 pub const STUDIO_CRITIC_QA_INSTRUCTIONS: &str = "Studio QA (read-only). Verify renders, diffs, \
                                                  3D meshes, shaders, audio spectrograms, and evals \
@@ -209,6 +222,13 @@ pub const STUDIO_AGENTIC_CHARTER: &str = "\
 - No stubs; report blockers per Worker Capabilities.
 - Layout: `AGENTS.md`, `studio.jsonc`, `CONSTITUTION.md`, `src/`, `assets/`, `studio/`, `docs/`.
 - Commits: `<type>(<scope>): <desc> (<TICKET>)`.";
+
+pub const STUDIO_COORDINATOR_CHARTER: &str = "\
+## Non-Coding Coordinator Charter
+- Auto mode, non-coding: no file writes, shell, or scaffolding.
+- Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
+- Research via read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), `studio_inspect_*`, and `studio_search_history`.
+- Route all code, assets, and scaffolding through Board Change Requests.";
 
 pub const STUDIO_READONLY_CHARTER: &str = "\
 ## Read-Only Studio QA Charter
@@ -722,6 +742,17 @@ mod lint {
                 240,
             ),
             ("STUDIO_AGENTIC_CHARTER", STUDIO_AGENTIC_CHARTER, 560),
+            (
+                "STUDIO_COORDINATOR_CHARTER",
+                STUDIO_COORDINATOR_CHARTER,
+                560,
+            ),
+            ("STUDIO_PM_HANDOFF_PROMPT", STUDIO_PM_HANDOFF_PROMPT, 400),
+            (
+                "STUDIO_SPECIALIST_CONSULT_SUFFIX",
+                STUDIO_SPECIALIST_CONSULT_SUFFIX,
+                200,
+            ),
             ("STUDIO_READONLY_CHARTER", STUDIO_READONLY_CHARTER, 600),
             (
                 "STUDIO_CR_SCHEDULER_PROMPT",

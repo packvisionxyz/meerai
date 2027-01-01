@@ -42,12 +42,12 @@ pub use binaries::{
 pub use board_store::{
     NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
-    StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioRequirementBlocker,
-    StudioRequirementBlockerKind, StudioRequirementBlockerStatus, StudioReview,
-    StudioReviewComment, StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict,
-    StudioSubtaskKind, StudioSubtaskStatus, StudioTicketCommit, StudioTicketHistoryEntry,
-    StudioTicketOrigin,
+    StudioCrSubtaskPatch, StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode,
+    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioRequirementBlocker, StudioRequirementBlockerKind, StudioRequirementBlockerStatus,
+    StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
+    StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketCommit,
+    StudioTicketHistoryEntry, StudioTicketOrigin,
 };
 pub use browser::{
     StudioBrowserAction, StudioBrowserActionResult, StudioBrowserCapture, StudioBrowserDomMetrics,

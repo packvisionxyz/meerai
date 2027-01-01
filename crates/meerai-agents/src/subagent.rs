@@ -51,6 +51,9 @@ pub const READ_ONLY_SUBAGENT_TOOLS: &[&str] = &[
     "memory-get",
     "history-search",
     "history-get",
+    "skill-load",
+    "studio-load_tool",
+    "studio_*",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +137,8 @@ pub type SubagentToolFactory =
     Arc<dyn Fn(bool /* read_only */) -> Vec<Box<dyn Toolset>> + Send + Sync>;
 
 pub type ModelPricingResolver = Arc<dyn Fn(&str, &str) -> Option<TokenPricing> + Send + Sync>;
+
+pub type SubagentCostReporter = Arc<dyn Fn(&str, Usage, Option<f64>) + Send + Sync>;
 
 pub(crate) struct ForwardedApproval {
     pub(crate) request: ApprovalRequest,
@@ -337,14 +342,20 @@ impl ResolvedAgent<'_> {
     fn effect(&self) -> EffectClass {
         match self {
             Self::Builtin(agent) => agent.effect,
-            Self::Custom(_) => EffectClass::Write,
+            Self::Custom(agent) => {
+                if agent.read_only {
+                    EffectClass::Read
+                } else {
+                    EffectClass::Write
+                }
+            }
         }
     }
 
     fn read_only(&self) -> bool {
         match self {
             Self::Builtin(agent) => agent.read_only,
-            Self::Custom(_) => false,
+            Self::Custom(agent) => agent.read_only,
         }
     }
 
@@ -358,7 +369,7 @@ impl ResolvedAgent<'_> {
     fn max_steps(&self) -> usize {
         match self {
             Self::Builtin(agent) => agent.max_steps,
-            Self::Custom(_) => CUSTOM_AGENT_MAX_STEPS,
+            Self::Custom(agent) => agent.steps.unwrap_or(CUSTOM_AGENT_MAX_STEPS),
         }
     }
 
@@ -386,10 +397,21 @@ impl ResolvedAgent<'_> {
     fn model(&self, parent_model: &str) -> String {
         match self {
             Self::Builtin(_) => parent_model.to_string(),
-            Self::Custom(agent) => match validate_agent_model(agent.model.as_deref()) {
-                Ok(Some(raw)) => apply_child_model(parent_model, None, raw),
-                Ok(None) | Err(_) => parent_model.to_string(),
-            },
+            Self::Custom(agent) => {
+                if agent.source == meerai_common::definitions::DefinitionSource::Builtin
+                    && let Some(spec) = agent
+                        .model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| s.contains("::"))
+                {
+                    return spec.to_string();
+                }
+                match validate_agent_model(agent.model.as_deref()) {
+                    Ok(Some(raw)) => apply_child_model(parent_model, None, raw),
+                    Ok(None) | Err(_) => parent_model.to_string(),
+                }
+            }
         }
     }
 }
@@ -479,10 +501,15 @@ impl ChildToolsetFilter {
         !fn_name.starts_with("subagent-")
             && self.inner.contain(fn_name)
             && (!self.read_only || self.inner.effect_of(fn_name) == EffectClass::Read)
-            && self
-                .allowed_tools
-                .as_ref()
-                .is_none_or(|allowed| allowed.iter().any(|name| name == fn_name))
+            && self.allowed_tools.as_ref().is_none_or(|allowed| {
+                allowed.iter().any(|pattern| {
+                    if let Some(prefix) = pattern.strip_suffix('*') {
+                        fn_name.starts_with(prefix)
+                    } else {
+                        pattern == fn_name
+                    }
+                })
+            })
     }
 
     fn allows_call(&self, fn_name: &str, args: &str) -> bool {
@@ -588,6 +615,9 @@ pub struct SubagentToolset {
     tool_factory: SubagentToolFactory,
     custom_agents: Vec<AgentDefinition>,
     allowed_agent_types: Option<Vec<String>>,
+    tier_models: std::collections::BTreeMap<String, String>,
+    default_max_cost_usd: Option<f64>,
+    cost_reporter: Option<SubagentCostReporter>,
     hooks: Option<Arc<HookEngine>>,
     pricing_resolver: Option<ModelPricingResolver>,
 }
@@ -604,6 +634,9 @@ impl SubagentToolset {
             tool_factory,
             custom_agents: Vec::new(),
             allowed_agent_types: None,
+            tier_models: std::collections::BTreeMap::new(),
+            default_max_cost_usd: None,
+            cost_reporter: None,
             hooks: None,
             pricing_resolver: None,
         }
@@ -620,6 +653,21 @@ impl SubagentToolset {
 
     pub fn with_allowed_agent_types(mut self, allowed: Vec<String>) -> Self {
         self.allowed_agent_types = Some(allowed);
+        self
+    }
+
+    pub fn with_tier_models(mut self, models: std::collections::BTreeMap<String, String>) -> Self {
+        self.tier_models = models;
+        self
+    }
+
+    pub fn with_default_max_cost_usd(mut self, cap: Option<f64>) -> Self {
+        self.default_max_cost_usd = cap.filter(|c| c.is_finite() && *c >= 0.0);
+        self
+    }
+
+    pub fn with_cost_reporter(mut self, reporter: SubagentCostReporter) -> Self {
+        self.cost_reporter = Some(reporter);
         self
     }
 
@@ -907,7 +955,15 @@ impl Toolset for SubagentToolset {
 
         let bridge = SUBAGENT_BRIDGE.try_with(Clone::clone).ok();
         let mut routed_provider: Option<String> = None;
-        if let Some(bridge) = &bridge
+        if let Some(tier_spec) = self.tier_models.get(&agent_id)
+            && !tier_spec.trim().is_empty()
+        {
+            child_model = tier_spec.trim().to_string();
+            routed_provider = tier_spec
+                .split_once("::")
+                .map(|(p, _)| p.trim().to_string())
+                .filter(|p| !p.is_empty());
+        } else if let Some(bridge) = &bridge
             && let Some(route) = bridge
                 .parent_harness_config
                 .routing
@@ -1111,7 +1167,11 @@ impl Toolset for SubagentToolset {
             .map(|bridge| bridge.cancel.child_token())
             .unwrap_or_default();
 
-        let max_cost_usd = parsed.max_cost_usd;
+        let max_cost_usd = match (parsed.max_cost_usd, self.default_max_cost_usd) {
+            (Some(req), Some(cap)) => Some(req.min(cap)),
+            (Some(req), None) => Some(req),
+            (None, cap) => cap,
+        };
         let mut monitor = SubagentMonitor::new(item_id.clone(), max_steps, max_cost_usd);
         let child_result = {
             let mut turn_fut = std::pin::pin!(child_agent.prompt_streaming_with_commands(
@@ -1222,6 +1282,11 @@ impl Toolset for SubagentToolset {
             }
         }
 
+        let final_cost_usd = child_agent.estimated_cost(child_agent.cumulative_usage);
+        if let Some(reporter) = &self.cost_reporter {
+            reporter(&agent_id, child_agent.cumulative_usage, final_cost_usd);
+        }
+
         if let Some(bridge) = &bridge {
             let _ = bridge.event_tx.send(AgentEvent::ItemCompleted {
                 item: SessionItem::SubagentRun {
@@ -1233,10 +1298,10 @@ impl Toolset for SubagentToolset {
                     child_session_id: child_session_id.clone(),
                     model: Some(child_model),
                     approval_mode: child_mode,
-                    steps_used: 0,
+                    steps_used: monitor.steps_used,
                     max_steps,
                     usage: child_agent.cumulative_usage,
-                    est_cost_usd: child_agent.estimated_cost(child_agent.cumulative_usage),
+                    est_cost_usd: final_cost_usd,
                     active_tool: None,
                 },
             });

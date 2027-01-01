@@ -675,6 +675,14 @@ impl MultiTurnAgent {
             .collect()
     }
 
+    pub fn tool_description(&self, name: &str) -> Option<String> {
+        self.tools
+            .iter()
+            .flat_map(|toolset| toolset.definition())
+            .find(|def| def.name == name)
+            .map(|def| def.description)
+    }
+
     pub fn subagent_child_tool_names(&self, read_only: bool) -> Vec<String> {
         let Some(factory) = &self.subagent_factory else {
             return Vec::new();

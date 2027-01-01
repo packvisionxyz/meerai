@@ -32,6 +32,7 @@ class _FakeStudioBoardApiClient extends StudioApiClient {
   Future<List<StudioChangeRequestInfo>> listChangeRequests(
     String projectId, {
     String? milestoneId,
+    String? epicId,
     String? status,
   }) async => _changeRequests;
 }

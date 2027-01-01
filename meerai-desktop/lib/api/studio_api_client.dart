@@ -1947,6 +1947,9 @@ class StudioApiClient
     String projectId, {
     required String title,
     String description = '',
+    List<String> goals = const [],
+    List<String> nonGoals = const [],
+    List<String> constraints = const [],
     int sortOrder = 0,
     String? targetDate,
   }) async {
@@ -1958,6 +1961,9 @@ class StudioApiClient
       body: {
         'title': title,
         'description': description,
+        if (goals.isNotEmpty) 'goals': goals,
+        if (nonGoals.isNotEmpty) 'nonGoals': nonGoals,
+        if (constraints.isNotEmpty) 'constraints': constraints,
         'sortOrder': sortOrder,
         'targetDate': ?targetDate,
       },
@@ -1969,6 +1975,9 @@ class StudioApiClient
     String milestoneId, {
     String? title,
     String? description,
+    List<String>? goals,
+    List<String>? nonGoals,
+    List<String>? constraints,
     String? status,
     int? sortOrder,
     String? targetDate,
@@ -1984,10 +1993,90 @@ class StudioApiClient
       body: {
         'title': ?title,
         'description': ?description,
+        'goals': ?goals,
+        'nonGoals': ?nonGoals,
+        'constraints': ?constraints,
         'status': ?status,
         'sortOrder': ?sortOrder,
         'targetDate': ?targetDate,
       },
+    );
+  }
+
+  Future<List<StudioEpicInfo>> listEpics(
+    String projectId, {
+    String? milestoneId,
+  }) async {
+    final query = (milestoneId != null && milestoneId.isNotEmpty)
+        ? '?milestoneId=${Uri.encodeQueryComponent(milestoneId)}'
+        : '';
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/epics$query'),
+      'listEpics',
+      'epics',
+      StudioEpicInfo.fromJson,
+    );
+  }
+
+  Future<StudioEpicInfo> createEpic(
+    String projectId, {
+    required String title,
+    String brief = '',
+    String? milestoneId,
+    String? priority,
+    List<String> acceptanceGoals = const [],
+    int sortOrder = 0,
+  }) async {
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/epics'),
+      'createEpic',
+      StudioEpicInfo.fromJson,
+      body: {
+        'title': title,
+        'brief': brief,
+        if (milestoneId != null && milestoneId.isNotEmpty)
+          'milestoneId': milestoneId,
+        'priority': ?priority,
+        if (acceptanceGoals.isNotEmpty) 'acceptanceGoals': acceptanceGoals,
+        'sortOrder': sortOrder,
+      },
+    );
+  }
+
+  Future<StudioEpicInfo> updateEpic(
+    String projectId,
+    String epicId, {
+    String? milestoneId,
+    String? title,
+    String? brief,
+    String? status,
+    String? priority,
+    List<String>? acceptanceGoals,
+    int? sortOrder,
+  }) async {
+    return _requestObject(
+      'PATCH',
+      _projectPath(projectId, '/epics/${Uri.encodeComponent(epicId)}'),
+      'updateEpic',
+      StudioEpicInfo.fromJson,
+      body: {
+        'milestoneId': ?milestoneId,
+        'title': ?title,
+        'brief': ?brief,
+        'status': ?status,
+        'priority': ?priority,
+        'acceptanceGoals': ?acceptanceGoals,
+        'sortOrder': ?sortOrder,
+      },
+    );
+  }
+
+  Future<void> deleteEpic(String projectId, String epicId) async {
+    await _request(
+      'DELETE',
+      _projectPath(projectId, '/epics/${Uri.encodeComponent(epicId)}'),
     );
   }
 
@@ -2004,11 +2093,13 @@ class StudioApiClient
   Future<List<StudioChangeRequestInfo>> listChangeRequests(
     String projectId, {
     String? milestoneId,
+    String? epicId,
     String? status,
   }) async {
     final params = <String, String>{
       if (milestoneId != null && milestoneId.isNotEmpty)
         'milestoneId': milestoneId,
+      if (epicId != null && epicId.isNotEmpty) 'epicId': epicId,
       if (status != null && status.isNotEmpty) 'status': status,
     };
     final query = params.isEmpty
@@ -2028,6 +2119,7 @@ class StudioApiClient
     required String title,
     String brief = '',
     String? milestoneId,
+    String? epicId,
     String? repoAlias,
     List<String> acceptanceCriteria = const [],
     List<String> dependsOn = const [],
@@ -2047,6 +2139,7 @@ class StudioApiClient
         'title': title,
         'brief': brief,
         'milestoneId': ?milestoneId,
+        if (epicId != null && epicId.isNotEmpty) 'epicId': epicId,
         if (repoAlias != null && repoAlias.trim().isNotEmpty)
           'repoAlias': repoAlias.trim(),
         'acceptanceCriteria': acceptanceCriteria,
@@ -2158,6 +2251,7 @@ class StudioApiClient
     String projectId,
     String crId, {
     String? milestoneId,
+    String? epicId,
     String? repoAlias,
     String? title,
     String? brief,
@@ -2177,6 +2271,7 @@ class StudioApiClient
       StudioChangeRequestInfo.fromJson,
       body: {
         'milestoneId': ?milestoneId,
+        'epicId': ?epicId,
         'repoAlias': ?repoAlias,
         'title': ?title,
         'brief': ?brief,
@@ -5897,6 +5992,13 @@ class StudioChatEntryInfo {
     this.output,
     this.editDiff = const <AgentUnifiedLine>[],
     this.status,
+    this.agent,
+    this.name,
+    this.stepsUsed,
+    this.maxSteps,
+    this.activeTool,
+    this.estCostUsd,
+    this.childSessionId,
     required this.atMs,
   });
 
@@ -5910,6 +6012,13 @@ class StudioChatEntryInfo {
   final String? output;
   final List<AgentUnifiedLine> editDiff;
   final String? status;
+  final String? agent;
+  final String? name;
+  final int? stepsUsed;
+  final int? maxSteps;
+  final String? activeTool;
+  final double? estCostUsd;
+  final String? childSessionId;
   final int atMs;
 
   factory StudioChatEntryInfo.fromJson(Map<String, dynamic> json) {
@@ -5928,6 +6037,13 @@ class StudioChatEntryInfo {
           .map((e) => AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)))
           .toList(growable: false),
       status: json['status']?.toString(),
+      agent: json['agent']?.toString(),
+      name: json['name']?.toString(),
+      stepsUsed: (json['stepsUsed'] as num?)?.toInt(),
+      maxSteps: (json['maxSteps'] as num?)?.toInt(),
+      activeTool: json['activeTool']?.toString(),
+      estCostUsd: (json['estCostUsd'] as num?)?.toDouble(),
+      childSessionId: json['childSessionId']?.toString(),
       atMs: (json['atMs'] as num?)?.toInt() ?? 0,
     );
   }
@@ -6697,6 +6813,9 @@ class StudioMilestoneInfo {
     required this.projectId,
     required this.title,
     this.description = '',
+    this.goals = const [],
+    this.nonGoals = const [],
+    this.constraints = const [],
     this.status = 'planned',
     this.sortOrder = 0,
     this.targetDate,
@@ -6708,6 +6827,9 @@ class StudioMilestoneInfo {
   final String projectId;
   final String title;
   final String description;
+  final List<String> goals;
+  final List<String> nonGoals;
+  final List<String> constraints;
   final String status;
   final int sortOrder;
   final String? targetDate;
@@ -6715,14 +6837,66 @@ class StudioMilestoneInfo {
   final int updatedAtMs;
 
   factory StudioMilestoneInfo.fromJson(Map<String, dynamic> json) {
+    List<String> strList(Object? raw) => (raw as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false);
     return StudioMilestoneInfo(
       id: json['id']?.toString() ?? '',
       projectId: json['projectId']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
       description: json['description']?.toString() ?? '',
+      goals: strList(json['goals']),
+      nonGoals: strList(json['nonGoals']),
+      constraints: strList(json['constraints']),
       status: json['status']?.toString() ?? 'planned',
       sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
       targetDate: json['targetDate']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioEpicInfo {
+  const StudioEpicInfo({
+    required this.id,
+    required this.projectId,
+    this.milestoneId,
+    required this.title,
+    this.brief = '',
+    this.status = 'planned',
+    this.priority = 'medium',
+    this.acceptanceGoals = const [],
+    this.sortOrder = 0,
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String projectId;
+  final String? milestoneId;
+  final String title;
+  final String brief;
+  final String status;
+  final String priority;
+  final List<String> acceptanceGoals;
+  final int sortOrder;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioEpicInfo.fromJson(Map<String, dynamic> json) {
+    return StudioEpicInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      milestoneId: json['milestoneId']?.toString(),
+      title: json['title']?.toString() ?? '',
+      brief: json['brief']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'planned',
+      priority: json['priority']?.toString() ?? 'medium',
+      acceptanceGoals: (json['acceptanceGoals'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
     );
@@ -6958,6 +7132,7 @@ class StudioChangeRequestInfo {
     required this.projectId,
     this.issueKey = '',
     this.milestoneId,
+    this.epicId,
     this.repoAlias,
     required this.title,
     this.brief = '',
@@ -6994,6 +7169,7 @@ class StudioChangeRequestInfo {
   final String projectId;
   final String issueKey;
   final String? milestoneId;
+  final String? epicId;
   final String? repoAlias;
   final String title;
   final String brief;
@@ -7059,6 +7235,7 @@ class StudioChangeRequestInfo {
     String? projectId,
     String? issueKey,
     String? milestoneId,
+    String? epicId,
     String? repoAlias,
     String? title,
     String? brief,
@@ -7099,6 +7276,7 @@ class StudioChangeRequestInfo {
       projectId: projectId ?? this.projectId,
       issueKey: issueKey ?? this.issueKey,
       milestoneId: milestoneId ?? this.milestoneId,
+      epicId: epicId ?? this.epicId,
       repoAlias: repoAlias ?? this.repoAlias,
       title: title ?? this.title,
       brief: brief ?? this.brief,
@@ -7148,6 +7326,7 @@ class StudioChangeRequestInfo {
       projectId: json['projectId']?.toString() ?? '',
       issueKey: json['issueKey']?.toString() ?? '',
       milestoneId: json['milestoneId']?.toString(),
+      epicId: json['epicId']?.toString(),
       repoAlias: json['repoAlias']?.toString(),
       title: json['title']?.toString() ?? '',
       brief: json['brief']?.toString() ?? '',
