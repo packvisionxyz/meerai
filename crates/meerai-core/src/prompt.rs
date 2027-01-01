@@ -140,18 +140,21 @@ pub const STUDIO_DIRECTOR_MIGRATION_NOTICE: &str = "Pending Studio migration: ca
                                                     report briefly, then continue.";
 
 pub const STUDIO_PRODUCT_MANAGER_INSTRUCTIONS: &str = "Non-coding Studio PM. Check feasibility via \
-                                                       read-only subagents and studio:<role> \
-                                                       consults. Create Epics, CRs, and subtasks; \
-                                                       stop in Backlog/Planned until started. \
-                                                       Orchestrate running tickets.";
+                                                       read-only subagents/consults. Plan Epics, \
+                                                       CRs, and subtasks (visual: ref lock, \
+                                                       isolated assets, RITL+skill ACs, \
+                                                       build-then-QA); stop in Backlog/Planned. \
+                                                       Orchestrate running CRs.";
 
-pub const STUDIO_PM_HANDOFF_PROMPT: &str = "Initiative handoff from Director. Inspect the \
-                                            Initiative, CONSTITUTION.md, AGENTS.md, and \
-                                            env/board/repos; consult read-only subagents \
-                                            (`explore`, `research`, `studio:<role_id>`). Create \
-                                            Epics, CRs (epic_id, repo_alias, depends_on, \
-                                            owned_paths, requirement_blockers), and subtasks. STOP \
-                                            in Backlog/Planned/Blocked; do NOT execute.";
+pub const STUDIO_PM_HANDOFF_PROMPT: &str = "Initiative handoff. Inspect Initiative, \
+                                            CONSTITUTION.md, AGENTS.md, env/board/repos; consult \
+                                            read-only subagents (`explore`, `research`, \
+                                            `studio:<role_id>`). Create Epics, CRs (epic_id, \
+                                            repo_alias, depends_on, owned_paths, \
+                                            requirement_blockers), subtasks. For visual work: \
+                                            gate on ref lock, isolated assets, skill IDs, RITL, \
+                                            build-then-QA. STOP in Backlog/Planned/Blocked; do \
+                                            NOT execute.";
 
 pub const STUDIO_SPECIALIST_CONSULT_SUFFIX: &str = "Read-only consultation. Advise on feasibility, \
                                                     architecture, owned_paths, depends_on, risks, \
@@ -230,7 +233,8 @@ pub const STUDIO_COORDINATOR_CHARTER: &str = "\
 - Auto mode, non-coding: no file writes, shell, or scaffolding.
 - Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
 - Research via read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), `studio_inspect_*`, and `studio_search_history`.
-- Route all code, assets, and scaffolding through Board Change Requests.";
+- Route all code, assets, and scaffolding through Board Change Requests.\n\
+- For visual CRs: lock references in assets/concepts/ first, cite Studio skill IDs in subtasks, require 1-3x RITL self-checks, and gate QA on visual-reject rules.";
 
 pub const STUDIO_READONLY_CHARTER: &str = "\
 ## Read-Only Studio QA Charter

@@ -10,11 +10,26 @@ pub use meerai_host::{WorkspaceGitAuthor as StudioGitAuthor, detect_default_git_
 
 use meerai_studio_core::kernel::{
     STUDIO_AGENTS_MD_REL_PATH, STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH,
-    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, StudioManifest, StudioTemplate,
-    render_manifest_jsonc, sha256_hex,
+    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, StudioManifest, StudioModuleId,
+    StudioTemplate, render_manifest_jsonc, sha256_hex,
 };
 
 use crate::error::StudioError;
+
+const VISUAL_PM_PROMPT_TEMPLATE: &str = include_str!("../templates/prompts/product-manager.md");
+
+fn has_visual_module(modules: &[StudioModuleId]) -> bool {
+    modules.iter().any(|m| {
+        matches!(
+            m,
+            StudioModuleId::Game
+                | StudioModuleId::Spatial3d
+                | StudioModuleId::Design
+                | StudioModuleId::Video
+                | StudioModuleId::Motion
+        )
+    })
+}
 
 pub(crate) const STUDIO_LOCAL_RUNTIME_IGNORES: &[&str] = &[
     ".meerai/artifacts/",
@@ -520,6 +535,12 @@ pub fn ensure_scaffold_files(
         let _ = fs::create_dir_all(&dir);
         created_dirs.push(dir);
     }
+    if has_visual_module(&manifest.modules) {
+        let pm_prompt_path = root.join(STUDIO_PROMPTS_DIR).join("product-manager.md");
+        if !pm_prompt_path.exists() {
+            write_file_atomic(&pm_prompt_path, VISUAL_PM_PROMPT_TEMPLATE.as_bytes())?;
+        }
+    }
     let structure_doc = root.join("docs/PROJECT_STRUCTURE.md");
     if !structure_doc.exists() {
         let _ = write_file_atomic(&structure_doc, PROJECT_STRUCTURE_DOC.as_bytes());
@@ -960,10 +981,12 @@ mod tests {
 
         let readme = fs::read_to_string(dir.path().join("README.md")).unwrap();
         let license = fs::read_to_string(dir.path().join("LICENSE.md")).unwrap();
+        let pm_prompt = dir.path().join("studio/prompts/product-manager.md");
         assert!(readme.contains("# Sky Fort"));
         assert!(readme.contains("LICENSE.md"));
         assert!(license.contains("MIT License"));
         assert!(license.contains("Alice Dev"));
+        assert!(pm_prompt.is_file());
 
         let output = std::process::Command::new("git")
             .args(["ls-files"])
@@ -973,9 +996,15 @@ mod tests {
         let tracked = String::from_utf8_lossy(&output.stdout);
         assert!(tracked.lines().any(|line| line == "README.md"));
         assert!(tracked.lines().any(|line| line == "LICENSE.md"));
+        assert!(
+            tracked
+                .lines()
+                .any(|line| line == "studio/prompts/product-manager.md")
+        );
 
         fs::write(dir.path().join("README.md"), "# Custom\n").unwrap();
         fs::write(dir.path().join("LICENSE.md"), "Custom License\n").unwrap();
+        fs::write(&pm_prompt, "# Custom PM\n").unwrap();
         ensure_scaffold_files(dir.path(), &template, &manifest, Some(&author)).unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join("README.md")).unwrap(),
@@ -985,6 +1014,7 @@ mod tests {
             fs::read_to_string(dir.path().join("LICENSE.md")).unwrap(),
             "Custom License\n"
         );
+        assert_eq!(fs::read_to_string(&pm_prompt).unwrap(), "# Custom PM\n");
     }
 
     #[test]

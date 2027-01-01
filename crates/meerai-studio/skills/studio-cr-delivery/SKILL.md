@@ -14,6 +14,7 @@ Deliver complete, wired Change Requests that satisfy every acceptance criterion 
 
 - Map every acceptance criterion on the Change Request to concrete files, live call sites, and tests.
 - Use `studio_verify_change_request` (load via `studio-load_tool`) before finishing to inspect the filtered diff, out-of-scope files, open review pins, and configured project verify commands.
+- For visual Change Requests, Product Managers sequence tickets through reference lock -> isolated asset sign-off -> render/FX/UI floor -> build-then-QA, citing exact Studio skill IDs and RITL checks ([delivery-checklist.md](delivery-checklist.md)).
 - When a required binary, network host, or MCP server is unavailable, call `studio_request_permission` or `studio_escalate` instead of leaving partial stubs or marking a blocked subtask complete.
 - Read [delivery-checklist.md](delivery-checklist.md) for the pre-handoff checklist and structured handoff template.
 
