@@ -28,6 +28,8 @@ enum StudioBoardSortMode {
   final String label;
 }
 
+enum _BoardCreateAction { ticket, epic, initiative }
+
 class _DraggedSubtask {
   const _DraggedSubtask({required this.sourceCrId, required this.subtask});
 
@@ -374,11 +376,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   static const double _zoomStep = 0.1;
 
   List<StudioBoardColumnInfo> _columns = StudioBoardColumnInfo.defaultColumns;
-  List<StudioMilestoneInfo> _milestones = const [];
+  List<StudioInitiativeInfo> _initiatives = const [];
   List<StudioEpicInfo> _epics = const [];
   List<StudioChangeRequestInfo> _changeRequests = const [];
   List<StudioWorkerInfo> _workers = const [];
-  String? _selectedMilestoneId;
+  String? _selectedInitiativeId;
   String? _selectedEpicId;
   String _searchQuery = '';
   String? _priorityFilter;
@@ -688,7 +690,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   void didUpdateWidget(covariant StudioBoardView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.projectId != widget.projectId) {
-      _selectedMilestoneId = null;
+      _selectedInitiativeId = null;
       _selectedEpicId = null;
       _columns = StudioBoardColumnInfo.defaultColumns;
       _expandedCardIds.clear();
@@ -713,7 +715,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         final isSilent = currentSilent;
         currentSilent = true;
         final showSpinner =
-            !isSilent || (_milestones.isEmpty && _changeRequests.isEmpty);
+            !isSilent || (_initiatives.isEmpty && _changeRequests.isEmpty);
         if (showSpinner) {
           setState(() {
             _loading = true;
@@ -721,7 +723,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           });
         }
         final requestedProjectId = widget.projectId;
-        final requestedMilestoneId = _selectedMilestoneId;
+        final requestedInitiativeId = _selectedInitiativeId;
         final requestedEpicId = _selectedEpicId;
         try {
           final metaResults = await Future.wait<Object>([
@@ -732,7 +734,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       c.isNotEmpty ? c : StudioBoardColumnInfo.defaultColumns,
                 )
                 .catchError((Object _) => StudioBoardColumnInfo.defaultColumns),
-            client.listMilestones(requestedProjectId),
+            client.listInitiatives(requestedProjectId),
             client
                 .listEpics(requestedProjectId)
                 .catchError((Object _) => const <StudioEpicInfo>[]),
@@ -741,13 +743,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 .catchError((Object _) => const <StudioWorkerInfo>[]),
           ]);
           final columns = metaResults[0] as List<StudioBoardColumnInfo>;
-          final milestones = metaResults[1] as List<StudioMilestoneInfo>;
+          final initiatives = metaResults[1] as List<StudioInitiativeInfo>;
           final epics = metaResults[2] as List<StudioEpicInfo>;
           final workers = metaResults[3] as List<StudioWorkerInfo>;
-          final effectiveMilestoneId =
-              requestedMilestoneId != null &&
-                  milestones.any((m) => m.id == requestedMilestoneId)
-              ? requestedMilestoneId
+          final effectiveInitiativeId =
+              requestedInitiativeId != null &&
+                  initiatives.any((m) => m.id == requestedInitiativeId)
+              ? requestedInitiativeId
               : null;
           final effectiveEpicId =
               requestedEpicId != null &&
@@ -756,16 +758,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               : null;
           final crs = await client.listChangeRequests(
             requestedProjectId,
-            milestoneId: effectiveMilestoneId,
+            initiativeId: effectiveInitiativeId,
             epicId: effectiveEpicId,
           );
           if (!mounted || widget.projectId != requestedProjectId) return;
           setState(() {
             _columns = columns;
-            _milestones = milestones;
+            _initiatives = initiatives;
             _epics = epics;
             _workers = workers;
-            _selectedMilestoneId = effectiveMilestoneId;
+            _selectedInitiativeId = effectiveInitiativeId;
             _selectedEpicId = effectiveEpicId;
             _changeRequests = crs;
             _loading = false;
@@ -944,13 +946,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     _ => 'Drop a task here',
   };
 
-  Future<void> _newMilestoneDialog() async {
+  Future<void> _newInitiativeDialog() async {
     final client = widget.client;
     if (client == null) return;
     final created = await showDialog<bool>(
       context: context,
       builder: (_) =>
-          CreateMilestoneDialog(client: client, projectId: widget.projectId),
+          CreateInitiativeDialog(client: client, projectId: widget.projectId),
     );
     if (created == true && mounted) {
       await _load();
@@ -965,8 +967,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       builder: (_) => CreateEpicDialog(
         client: client,
         projectId: widget.projectId,
-        milestones: _milestones,
-        initialMilestoneId: _selectedMilestoneId,
+        initiatives: _initiatives,
+        initialInitiativeId: _selectedInitiativeId,
       ),
     );
     if (created == true && mounted) {
@@ -983,7 +985,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         client: client,
         projectId: widget.projectId,
         epic: epic,
-        milestones: _milestones,
+        initiatives: _initiatives,
       ),
     );
     if (updated == true && mounted) {
@@ -999,9 +1001,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       builder: (_) => CreateCrDialog(
         client: client,
         projectId: widget.projectId,
-        milestones: _milestones,
+        initiatives: _initiatives,
         epics: _epics,
-        initialMilestoneId: _selectedMilestoneId,
+        initialInitiativeId: _selectedInitiativeId,
         initialEpicId: _selectedEpicId,
         initialColumnId: initialColumnId,
         availableAgents: _availableAgents,
@@ -1039,7 +1041,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       final created = await client.createChangeRequest(
         widget.projectId,
         title: title,
-        milestoneId: _selectedMilestoneId,
+        initiativeId: _selectedInitiativeId,
         status: status,
         priority: _quickAddPriority,
         columnId: columnId,
@@ -1300,11 +1302,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         cr.status != 'applied';
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Revert Ticket?',
+      title: 'Reset Ticket?',
       message: usesWorktree
           ? 'This cancels any running work for "${cr.title}", deletes its isolated Git worktree, removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.'
           : 'This cancels any running work for "${cr.title}", restores the project to its pre-execution base checkpoint (saving a safety checkpoint first), removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.',
-      confirmLabel: 'Revert Ticket',
+      confirmLabel: 'Reset Ticket',
       confirmKey: const Key('studio-cr-revert-confirm-btn'),
       destructive: true,
     );
@@ -1377,7 +1379,41 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       _setNotice(
         pause
             ? 'Paused "${st.title}" — session preserved for resume'
-            : 'Stopped "${st.title}"',
+            : 'Stopped "${st.title}" — session preserved for resume',
+      );
+      await _load(silent: true);
+      return true;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      return false;
+    }
+  }
+
+  Future<bool> _resumeSubtask(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    String? prompt,
+    bool freshSession = false,
+  }) async {
+    final client = widget.client;
+    if (client == null) return false;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await client.resumeChangeRequestSubtask(
+        widget.projectId,
+        cr.id,
+        st.id,
+        prompt: prompt,
+        freshSession: freshSession,
+      );
+      if (!mounted) return true;
+      _setNotice(
+        freshSession
+            ? 'Started "${st.title}" fresh (${st.roleId})'
+            : 'Resumed "${st.title}" (${st.roleId})',
       );
       await _load(silent: true);
       return true;
@@ -1395,10 +1431,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Clear & Reset Subtask?',
+      title: 'Reset Subtask?',
       message:
           'This cancels any running job for "${st.title}", clears its logs, jobs, handoff notes, and cost, and returns it to pending.',
-      confirmLabel: 'Clear & Reset',
+      confirmLabel: 'Reset Subtask',
       confirmKey: const Key('studio-subtask-reset-confirm-btn'),
       destructive: true,
     );
@@ -1451,7 +1487,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   Future<void> _retryFailedSubtasks(StudioChangeRequestInfo cr) async {
     final failed = cr.subtasks
-        .where((s) => s.status == 'failed' || s.status == 'cancelled')
+        .where((s) => s.status == 'failed')
         .toList(growable: false);
     if (failed.isEmpty) return;
     for (final st in failed) {
@@ -1669,7 +1705,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         projectId: widget.projectId,
         initialCr: cr,
         columns: _columns,
-        milestones: _milestones,
+        initiatives: _initiatives,
         epics: _epics,
         availableAgents: _availableAgents,
         fallbackIssueKey: keyMap[cr.id] ?? 'KAN-1',
@@ -1680,6 +1716,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         onRevert: _confirmAndRevertCr,
         onRetrySubtask: _retrySubtask,
         onStartSubtask: _startSubtask,
+        onResumeSubtask: _resumeSubtask,
         onStopSubtask: _stopSubtask,
         onResetSubtask: _confirmAndResetSubtask,
         onRequestChanges: _requestChanges,
@@ -1947,11 +1984,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final colors = AppColors.of(context);
     final isEditing = interactive && _editingSubtaskId == st.id;
     final isFailed = st.status == 'failed';
-    final miniStatusValue = switch (st.status) {
-      'completed' => 'completed',
-      'running' => 'running',
-      _ => 'pending',
-    };
+    final isRunning = st.status == 'running';
+    final isPaused = st.status == 'paused';
+    final isStopped = st.status == 'cancelled';
 
     final rowContent = _BoardSubtaskRowShell(
       rowKey: Key('studio-subtask-row-${st.id}'),
@@ -1976,7 +2011,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           TapSurface(
             key: Key('studio-subtask-toggle-${st.id}'),
             borderRadius: BorderRadius.circular(10),
-            onTap: interactive
+            tooltip: isRunning
+                ? 'Running'
+                : (st.status == 'completed' ? 'Reopen subtask' : 'Mark done'),
+            onTap: interactive && !isRunning
                 ? () => unawaited(
                     _updateSubtaskInline(
                       cr,
@@ -2063,7 +2101,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
           ),
           if (!isEditing) ...[
-            if (interactive && st.status == 'running' && cr.status != 'applied')
+            if (interactive && isRunning && cr.status != 'applied')
               Padding(
                 padding: const EdgeInsets.only(left: 4),
                 child: TapSurface(
@@ -2083,7 +2121,39 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 ),
               ),
             if (interactive &&
-                (st.status == 'failed' || st.status == 'cancelled'))
+                (isPaused || isStopped) &&
+                cr.status != 'applied')
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: TapSurface(
+                  key: Key('studio-cr-card-subtask-resume-${cr.id}-${st.id}'),
+                  borderRadius: AppRadii.radiusXs,
+                  tooltip: isStopped && st.jobId == null
+                      ? 'Start subtask'
+                      : 'Resume subtask',
+                  semanticLabel: isStopped && st.jobId == null
+                      ? 'Start subtask'
+                      : 'Resume subtask',
+                  onTap: () => unawaited(
+                    _resumeSubtask(
+                      cr,
+                      st,
+                      freshSession: isStopped && st.jobId == null,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.play_arrow_rounded,
+                      size: 14,
+                      color: isPaused
+                          ? colors.toneTextColor(AppTone.info)
+                          : colors.foreground,
+                    ),
+                  ),
+                ),
+              ),
+            if (interactive && isFailed && cr.status != 'applied')
               Padding(
                 padding: const EdgeInsets.only(left: 4),
                 child: TapSurface(
@@ -2114,8 +2184,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   child: Padding(
                     padding: const EdgeInsets.all(2),
                     child: Icon(
-                      Icons.play_arrow,
-                      size: 13,
+                      Icons.play_arrow_rounded,
+                      size: 14,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -2133,40 +2203,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       Icons.restart_alt,
                       size: 13,
                       color: colors.mutedForeground,
-                    ),
-                  ),
-                ),
-              if (st.status != 'failed' && st.status != 'cancelled')
-                PopupMenu<String>(
-                  key: Key('studio-subtask-status-${st.id}'),
-                  tooltip: 'Change subtask status',
-                  borderRadius: AppRadii.radiusXs,
-                  onSelected: (next) {
-                    if (next != st.status) {
-                      unawaited(_updateSubtaskInline(cr, st, status: next));
-                    }
-                  },
-                  items: const [
-                    MenuItem(value: 'pending', label: 'To Do'),
-                    MenuItem(value: 'running', label: 'In Progress'),
-                    MenuItem(value: 'completed', label: 'Done'),
-                  ],
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.secondary,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      subtaskMiniStatusLabel(miniStatusValue),
-                      style: TextStyle(
-                        fontSize: 12.0,
-                        color: colors.mutedForeground,
-                        fontWeight: FontWeight.w500,
-                      ),
                     ),
                   ),
                 ),
@@ -3541,7 +3577,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final hasActiveFilters =
         _searchQuery.trim().isNotEmpty ||
         activeFilterCount > 0 ||
-        _selectedMilestoneId != null ||
+        _selectedInitiativeId != null ||
         _selectedEpicId != null;
 
     return Column(
@@ -3574,9 +3610,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 SizedBox(
                   width: 144,
                   child: Select<String>(
-                    dropdownKey: const Key('studio-board-filter-milestone'),
+                    dropdownKey: const Key('studio-board-filter-initiative'),
                     dense: true,
-                    value: _selectedMilestoneId ?? '',
+                    value: _selectedInitiativeId ?? '',
                     options: [
                       SelectOption<String>(
                         value: '',
@@ -3587,7 +3623,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           color: colors.mutedForeground,
                         ),
                       ),
-                      for (final ms in _milestones)
+                      for (final ms in _initiatives)
                         SelectOption<String>(
                           value: ms.id,
                           label: ms.title,
@@ -3600,7 +3636,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ],
                     onChanged: (v) {
                       setState(
-                        () => _selectedMilestoneId = (v == null || v.isEmpty)
+                        () => _selectedInitiativeId = (v == null || v.isEmpty)
                             ? null
                             : v,
                       );
@@ -3720,32 +3756,89 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                OutlinedButton.icon(
-                  key: const Key('studio-new-milestone-btn'),
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: widget.client == null
-                      ? null
-                      : () => unawaited(_newMilestoneDialog()),
-                  icon: const Icon(Icons.flag_outlined, size: 14),
-                  label: const Text('Initiative'),
-                ),
-                OutlinedButton.icon(
-                  key: const Key('studio-new-epic-btn'),
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: widget.client == null
-                      ? null
-                      : () => unawaited(_newEpicDialog()),
-                  icon: const Icon(Icons.layers_outlined, size: 14),
-                  label: const Text('Epic'),
-                ),
-                FilledButton.icon(
-                  key: const Key('studio-new-cr-btn'),
-                  style: AppButtonStyles.compactFilled(context),
-                  onPressed: widget.client == null
-                      ? null
-                      : () => unawaited(_newCrDialog()),
-                  icon: const Icon(Icons.add, size: 14),
-                  label: const Text('New Ticket'),
+                Container(
+                  height: AppControlSize.compact,
+                  decoration: BoxDecoration(
+                    color: widget.client == null
+                        ? colors.primary.withValues(alpha: 0.45)
+                        : colors.primary,
+                    borderRadius: AppRadii.radiusMd,
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FilledButton.icon(
+                        key: const Key('studio-new-cr-btn'),
+                        style: AppButtonStyles.compactFilled(context).copyWith(
+                          backgroundColor: const WidgetStatePropertyAll<Color>(
+                            Colors.transparent,
+                          ),
+                          shape: const WidgetStatePropertyAll<OutlinedBorder>(
+                            RoundedRectangleBorder(),
+                          ),
+                        ),
+                        onPressed: widget.client == null
+                            ? null
+                            : () => unawaited(_newCrDialog()),
+                        icon: const Icon(Icons.add, size: 14),
+                        label: const Text('New Ticket'),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 16,
+                        color: colors.primaryForeground.withValues(alpha: 0.22),
+                      ),
+                      PopupMenu<_BoardCreateAction>(
+                        key: const Key('studio-new-item-menu'),
+                        enabled: widget.client != null,
+                        tooltip: 'More create options',
+                        borderRadius: BorderRadius.zero,
+                        hoverColor: colors.primaryForeground.withValues(
+                          alpha: 0.12,
+                        ),
+                        onSelected: (action) {
+                          switch (action) {
+                            case _BoardCreateAction.ticket:
+                              unawaited(_newCrDialog());
+                            case _BoardCreateAction.epic:
+                              unawaited(_newEpicDialog());
+                            case _BoardCreateAction.initiative:
+                              unawaited(_newInitiativeDialog());
+                          }
+                        },
+                        items: const [
+                          MenuItem(
+                            itemKey: Key('studio-menu-new-ticket'),
+                            value: _BoardCreateAction.ticket,
+                            label: 'Create Ticket',
+                            icon: Icons.add,
+                          ),
+                          MenuItem(
+                            itemKey: Key('studio-menu-new-epic'),
+                            value: _BoardCreateAction.epic,
+                            label: 'Create Epic',
+                            icon: Icons.layers_outlined,
+                          ),
+                          MenuItem(
+                            itemKey: Key('studio-menu-new-initiative'),
+                            value: _BoardCreateAction.initiative,
+                            label: 'Create Initiative',
+                            icon: Icons.flag_outlined,
+                          ),
+                        ],
+                        child: SizedBox(
+                          width: 26,
+                          height: AppControlSize.compact,
+                          child: Icon(
+                            Icons.keyboard_arrow_down,
+                            size: 15,
+                            color: colors.primaryForeground,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 Container(
                   height: AppControlSize.compact,
@@ -3979,7 +4072,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     style: AppButtonStyles.compactText(context),
                     onPressed: () {
                       final hadBoardScope =
-                          _selectedMilestoneId != null ||
+                          _selectedInitiativeId != null ||
                           _selectedEpicId != null;
                       _searchCtrl.clear();
                       setState(() {
@@ -3987,7 +4080,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         _priorityFilter = null;
                         _assigneeFilter = null;
                         _repoFilter = null;
-                        _selectedMilestoneId = null;
+                        _selectedInitiativeId = null;
                         _selectedEpicId = null;
                       });
                       if (hadBoardScope) unawaited(_load());

@@ -43,7 +43,7 @@ pub use board_store::{
     NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode,
-    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioInitiative, StudioInitiativePatch, StudioInitiativeStatus, StudioIssuePriority,
     StudioRequirementBlocker, StudioRequirementBlockerKind, StudioRequirementBlockerStatus,
     StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
     StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketCommit,

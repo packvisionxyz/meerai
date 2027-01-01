@@ -32,8 +32,10 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
     this.newTabButtonKey,
     this.closePaneButtonKey,
     this.chipKeyBuilder,
+    this.addKeyBuilder,
+    this.addTooltipBuilder,
+    this.addActionBuilder,
     this.closeKeyBuilder,
-    this.quickActions = const [],
     this.moreMenu,
     this.bridge,
     this.terminalKeys,
@@ -62,8 +64,10 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
   final Key? newTabButtonKey;
   final Key? closePaneButtonKey;
   final Key? Function(DrawerTabInstance<K> tab)? chipKeyBuilder;
+  final Key? Function(DrawerTabInstance<K> tab)? addKeyBuilder;
+  final String? Function(DrawerTabInstance<K> tab)? addTooltipBuilder;
+  final VoidCallback? Function(DrawerTabInstance<K> tab)? addActionBuilder;
   final Key? Function(DrawerTabInstance<K> tab)? closeKeyBuilder;
-  final List<Widget> quickActions;
   final Widget? moreMenu;
   final MeeraiRustBridge? bridge;
   final Map<String, GlobalKey>? terminalKeys;
@@ -202,6 +206,9 @@ class _TabbedDrawerShellState<K extends Enum>
                   title: tab.title,
                   icon: widget.iconForKind(tab.kind),
                   chipKey: widget.chipKeyBuilder?.call(tab),
+                  addKey: widget.addKeyBuilder?.call(tab),
+                  addTooltip: widget.addTooltipBuilder?.call(tab),
+                  onAdd: widget.addActionBuilder?.call(tab),
                   closeKey: widget.closeKeyBuilder?.call(tab),
                 ),
             ],
@@ -210,7 +217,6 @@ class _TabbedDrawerShellState<K extends Enum>
             onCloseTab: (id) => unawaited(_handleCloseTab(id)),
             onNewTab: widget.onNewLauncherTab,
             newTabButtonKey: widget.newTabButtonKey,
-            quickActions: widget.quickActions,
             moreMenu: widget.moreMenu,
             onClosePane: widget.onClosePane,
             closePaneButtonKey: widget.closePaneButtonKey,

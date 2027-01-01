@@ -636,8 +636,8 @@ fn default_prompts_for(id: &str) -> Vec<StudioStarterPromptSpec> {
             ),
             prompt(
                 "checklist",
-                "Break down fullstack milestones across workers",
-                "Break down fullstack milestones across API, frontend, backend, and QA workers",
+                "Break down fullstack initiatives across workers",
+                "Break down fullstack initiatives across API, frontend, backend, and QA workers",
             ),
             prompt(
                 "palette",
@@ -760,8 +760,8 @@ fn default_prompts_for(id: &str) -> Vec<StudioStarterPromptSpec> {
             ),
             prompt(
                 "checklist",
-                "Break down next milestone across workers",
-                "Break down the next milestone across specialist workers",
+                "Break down next initiative across workers",
+                "Break down the next initiative across specialist workers",
             ),
             prompt(
                 "palette",

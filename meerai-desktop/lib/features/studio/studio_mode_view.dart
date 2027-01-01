@@ -1392,6 +1392,11 @@ class _StudioModeViewState extends State<StudioModeView> {
                   chatTabContent: _controller.activeTab != 'chat'
                       ? _buildStudioChatPane(project)
                       : null,
+                  onNewChat: _controller.client != null
+                      ? () => unawaited(
+                          _createSidebarSession(_controller.activeTab),
+                        )
+                      : null,
                   onSelectTab: (id) {
                     _drawerCtrl.selectTab(id);
                     if (mounted) setState(() {});

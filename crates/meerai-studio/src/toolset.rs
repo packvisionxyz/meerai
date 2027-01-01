@@ -11,7 +11,7 @@ use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode,
-    StudioIssuePriority, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity,
+    StudioInitiativePatch, StudioInitiativeStatus, StudioIssuePriority, StudioReviewSeverity,
     StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
     StudioTicketOrigin,
 };
@@ -401,18 +401,18 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_list_board",
-                "List Board Initiatives (milestones), Epics, change requests, and subtask summaries.",
+                "List Board Initiatives, Epics, change requests, and subtask summaries.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "epic_id": {"type": "string"}
                     }
                 }),
             ),
             tool_def(
-                "studio_create_milestone",
-                "Create an Initiative (milestone) with optional goals, non_goals, constraints, and target_date.",
+                "studio_create_initiative",
+                "Create an Initiative with optional goals, non_goals, constraints, and target_date.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -428,12 +428,12 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
-                "studio_update_milestone",
-                "Update an Initiative (milestone) title, description, goals, non_goals, constraints, status, order, or target date.",
+                "studio_update_initiative",
+                "Update an Initiative title, description, goals, non_goals, constraints, status, order, or target date.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "title": {"type": "string"},
                         "description": {"type": "string"},
                         "goals": {"type": "array", "items": {"type": "string"}},
@@ -443,28 +443,39 @@ impl StudioToolset {
                         "sort_order": {"type": "integer"},
                         "target_date": {"type": "string"}
                     },
-                    "required": ["milestone_id"]
+                    "required": ["initiative_id"]
+                }),
+            ),
+            tool_def(
+                "studio_delete_initiative",
+                "Delete an Initiative from the project Board, clearing initiative_id on its Epics and tickets.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "initiative_id": {"type": "string"}
+                    },
+                    "required": ["initiative_id"]
                 }),
             ),
             tool_def(
                 "studio_list_epics",
-                "List Epics on the project Board, optionally filtered by milestone_id (Initiative).",
+                "List Epics on the project Board, optionally filtered by initiative_id.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "milestone_id": {"type": "string"}
+                        "initiative_id": {"type": "string"}
                     }
                 }),
             ),
             tool_def(
                 "studio_create_epic",
-                "Create an Epic on the project Board under an optional Initiative (milestone_id).",
+                "Create an Epic on the project Board under an optional Initiative (initiative_id).",
                 json!({
                     "type": "object",
                     "properties": {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "acceptance_goals": {"type": "array", "items": {"type": "string"}},
                         "sort_order": {"type": "integer"}
@@ -479,7 +490,7 @@ impl StudioToolset {
                     "type": "object",
                     "properties": {
                         "epic_id": {"type": "string"},
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "status": {"type": "string", "enum": ["planned", "active", "completed", "archived"]},
@@ -507,23 +518,23 @@ impl StudioToolset {
                 json!({
                     "type": "object",
                     "properties": {
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "brief": {"type": "string"},
                         "constraints": {"type": "array", "items": {"type": "string"}}
                     },
-                    "required": ["milestone_id", "brief"]
+                    "required": ["initiative_id", "brief"]
                 }),
             ),
             tool_def(
                 "studio_update_change_request",
-                "Update a change request title, brief, milestone, status, priority, assignee, criteria, depends_on blockers, owned_paths, or append missing requirement_blockers (agents cannot resolve operator blockers).",
+                "Update a change request title, brief, initiative, status, priority, assignee, criteria, depends_on blockers, owned_paths, or append missing requirement_blockers (agents cannot resolve operator blockers).",
                 json!({
                     "type": "object",
                     "properties": {
                         "change_request_id": {"type": "string"},
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "epic_id": {"type": "string"},
                         "repo_alias": {"type": "string"},
                         "status": {"type": "string"},
@@ -628,7 +639,7 @@ impl StudioToolset {
                     "properties": {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
-                        "milestone_id": {"type": "string"},
+                        "initiative_id": {"type": "string"},
                         "epic_id": {"type": "string"},
                         "repo_alias": {"type": "string"},
                         "source_review_id": {"type": "string"},
@@ -1513,8 +1524,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_submit_cr_review"
         | "studio_checkpoint_create"
         | "studio_checkpoint_restore"
-        | "studio_create_milestone"
-        | "studio_update_milestone"
+        | "studio_create_initiative"
+        | "studio_update_initiative"
         | "studio_create_epic"
         | "studio_update_epic"
         | "studio_handoff_to_pm"
@@ -1539,6 +1550,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_control_change_request"
         | "studio_cancel_change_request"
         | "studio_delete_change_request"
+        | "studio_delete_initiative"
         | "studio_delete_epic"
         | "studio_control_subtask"
         | "studio_delete_subtask"
@@ -2732,8 +2744,8 @@ impl Toolset for StudioToolset {
                     .map_err(|e| e.to_string())
                 }
                 "studio_list_board" => {
-                    let milestone_id = parsed
-                        .get("milestone_id")
+                    let initiative_id = parsed
+                        .get("initiative_id")
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
@@ -2742,17 +2754,17 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
-                    let milestones = self
+                    let initiatives = self
                         .engine
-                        .list_milestones(&self.project_id)
+                        .list_initiatives(&self.project_id)
                         .map_err(|e| e.to_string())?;
                     let epics = self
                         .engine
-                        .list_epics(&self.project_id, milestone_id)
+                        .list_epics(&self.project_id, initiative_id)
                         .map_err(|e| e.to_string())?;
                     let crs = self
                         .engine
-                        .list_change_requests_filtered(&self.project_id, milestone_id, epic_id, None)
+                        .list_change_requests_filtered(&self.project_id, initiative_id, epic_id, None)
                         .map_err(|e| e.to_string())?;
                     let mut cr_items = Vec::with_capacity(crs.len());
                     for cr in crs {
@@ -2767,12 +2779,12 @@ impl Toolset for StudioToolset {
                         }));
                     }
                     Ok(json!({
-                        "milestones": milestones,
+                        "initiatives": initiatives,
                         "epics": epics,
                         "changeRequests": cr_items,
                     }))
                 }
-                "studio_create_milestone" => {
+                "studio_create_initiative" => {
                     let title = parsed
                         .get("title")
                         .and_then(Value::as_str)
@@ -2794,7 +2806,7 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .map(String::from);
                     self.engine
-                        .create_milestone_with_details(
+                        .create_initiative_with_details(
                             &self.project_id,
                             title,
                             description,
@@ -2804,25 +2816,25 @@ impl Toolset for StudioToolset {
                             sort_order,
                             target_date,
                         )
-                        .map(|ms| json!({ "milestone": ms }))
+                        .map(|ms| json!({ "initiative": ms }))
                         .map_err(|e| e.to_string())
                 }
-                "studio_update_milestone" => {
-                    let milestone_id = parsed
-                        .get("milestone_id")
+                "studio_update_initiative" => {
+                    let initiative_id = parsed
+                        .get("initiative_id")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    if milestone_id.is_empty() {
-                        Err("milestone_id is required".to_string())
+                    if initiative_id.is_empty() {
+                        Err("initiative_id is required".to_string())
                     } else {
                         let status = match parsed.get("status").and_then(Value::as_str) {
                             Some(raw) => Some(
-                                StudioMilestoneStatus::parse(raw).map_err(|e| e.to_string())?,
+                                StudioInitiativeStatus::parse(raw).map_err(|e| e.to_string())?,
                             ),
                             None => None,
                         };
-                        let patch = StudioMilestonePatch {
+                        let patch = StudioInitiativePatch {
                             title: parsed.get("title").and_then(Value::as_str).map(String::from),
                             description: parsed
                                 .get("description")
@@ -2839,19 +2851,41 @@ impl Toolset for StudioToolset {
                                 .map(|s| Some(s.to_string())),
                         };
                         self.engine
-                            .update_milestone(&self.project_id, milestone_id, patch)
-                            .map(|ms| json!({ "milestone": ms }))
+                            .update_initiative(&self.project_id, initiative_id, patch)
+                            .map(|ms| json!({ "initiative": ms }))
                             .map_err(|e| e.to_string())
                     }
                 }
+                "studio_delete_initiative" => {
+                    let initiative_id = parsed
+                        .get("initiative_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if initiative_id.is_empty() {
+                        Err("initiative_id is required".to_string())
+                    } else {
+                        match self
+                            .engine
+                            .delete_initiative(&self.project_id, initiative_id)
+                        {
+                            Ok(true) => Ok(json!({
+                                "initiativeId": initiative_id,
+                                "deleted": true
+                            })),
+                            Ok(false) => Err(format!("initiative '{initiative_id}' not found")),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
                 "studio_list_epics" => {
-                    let milestone_id = parsed
-                        .get("milestone_id")
+                    let initiative_id = parsed
+                        .get("initiative_id")
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty());
                     self.engine
-                        .list_epics(&self.project_id, milestone_id)
+                        .list_epics(&self.project_id, initiative_id)
                         .map(|epics| json!({ "epics": epics }))
                         .map_err(|e| e.to_string())
                 }
@@ -2862,8 +2896,8 @@ impl Toolset for StudioToolset {
                         .unwrap_or("")
                         .trim();
                     let brief = parsed.get("brief").and_then(Value::as_str).unwrap_or("");
-                    let milestone_id = parsed
-                        .get("milestone_id")
+                    let initiative_id = parsed
+                        .get("initiative_id")
                         .and_then(Value::as_str)
                         .map(String::from);
                     let priority = match parsed.get("priority").and_then(Value::as_str) {
@@ -2878,7 +2912,7 @@ impl Toolset for StudioToolset {
                     self.engine
                         .create_epic(
                             &self.project_id,
-                            milestone_id,
+                            initiative_id,
                             title,
                             brief,
                             priority,
@@ -2906,7 +2940,7 @@ impl Toolset for StudioToolset {
                             None => None,
                         };
                         let patch = StudioEpicPatch {
-                            milestone_id: parsed.get("milestone_id").and_then(Value::as_str).map(|s| {
+                            initiative_id: parsed.get("initiative_id").and_then(Value::as_str).map(|s| {
                                 let t = s.trim();
                                 (!t.is_empty()).then(|| t.to_string())
                             }),
@@ -2932,22 +2966,23 @@ impl Toolset for StudioToolset {
                     if epic_id.is_empty() {
                         Err("epic_id is required".to_string())
                     } else {
-                        self.engine
-                            .delete_epic(&self.project_id, epic_id)
-                            .map(|deleted| json!({ "deleted": deleted }))
-                            .map_err(|e| e.to_string())
+                        match self.engine.delete_epic(&self.project_id, epic_id) {
+                            Ok(true) => Ok(json!({ "epicId": epic_id, "deleted": true })),
+                            Ok(false) => Err(format!("epic '{epic_id}' not found")),
+                            Err(e) => Err(e.to_string()),
+                        }
                     }
                 }
                 "studio_handoff_to_pm" => {
-                    let milestone_id = parsed
-                        .get("milestone_id")
+                    let initiative_id = parsed
+                        .get("initiative_id")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
                     let brief = parsed.get("brief").and_then(Value::as_str).unwrap_or("");
                     let constraints = string_array_arg(&parsed, "constraints");
                     self.engine
-                        .handoff_initiative_to_pm(&self.project_id, milestone_id, brief, constraints)
+                        .handoff_initiative_to_pm(&self.project_id, initiative_id, brief, constraints)
                         .map_err(|e| e.to_string())
                 }
                 "studio_update_change_request" => {
@@ -3037,8 +3072,8 @@ impl Toolset for StudioToolset {
                             _ => None,
                         };
                         let patch = StudioChangeRequestPatch {
-                            milestone_id: parsed
-                                .get("milestone_id")
+                            initiative_id: parsed
+                                .get("initiative_id")
                                 .and_then(Value::as_str)
                                 .map(|s| Some(s.to_string())),
                             epic_id: parsed
@@ -3271,7 +3306,7 @@ impl Toolset for StudioToolset {
                                 .map_err(|e| e.to_string()),
                             "resume" => self
                                 .engine
-                                .retry_cr_subtask(
+                                .resume_cr_subtask(
                                     &self.project_id,
                                     &cr_id,
                                     subtask_id,
@@ -3392,8 +3427,8 @@ impl Toolset for StudioToolset {
                     if title.is_empty() || brief.is_empty() {
                         Err("title and brief are required".to_string())
                     } else {
-                        let milestone_id = parsed
-                            .get("milestone_id")
+                        let initiative_id = parsed
+                            .get("initiative_id")
                             .and_then(Value::as_str)
                             .map(String::from);
                         let epic_id = parsed
@@ -3500,7 +3535,7 @@ impl Toolset for StudioToolset {
                             .store_create_change_request(NewStudioChangeRequest {
                                 id: cr_id.clone(),
                                 project_id: self.project_id.clone(),
-                                milestone_id,
+                                initiative_id,
                                 epic_id,
                                 repo_alias,
                                 source_review_id,
@@ -7543,10 +7578,16 @@ mod tests {
         );
         assert!(acp_err.is_err());
 
+        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+        assert!(!ro.contain("studio_delete_initiative"));
+        assert!(!ro.contain("studio_delete_epic"));
+
         let director = StudioToolset::new(engine.clone(), &proj.id)
             .with_role_id("director")
             .with_tool_profile(StudioSessionToolProfile::Coordinator);
-        assert!(director.contain("studio_create_milestone"));
+        assert!(director.contain("studio_create_initiative"));
+        assert!(director.contain("studio_delete_initiative"));
+        assert!(director.contain("studio_delete_epic"));
         assert!(director.contain("studio_handoff_to_pm"));
         assert!(!director.contain("studio_execute_change_request"));
         assert!(!director.contain("studio_orchestrate_todo"));
@@ -7560,12 +7601,14 @@ mod tests {
         assert!(!pm.contain("studio_migrate_project"));
         assert!(!pm.contain("studio_generate_media"));
         assert!(pm.contain("studio_create_epic"));
+        assert!(pm.contain("studio_delete_initiative"));
+        assert!(pm.contain("studio_delete_epic"));
         assert!(pm.contain("studio_plan_change_request"));
         assert!(pm.contain("studio_execute_change_request"));
 
-        let ms_out = director
+        let init_out = director
             .invoke(
-                "studio_create_milestone",
+                "studio_create_initiative",
                 &json!({
                     "title": "MVP Slice",
                     "description": "Playable core loop",
@@ -7577,14 +7620,17 @@ mod tests {
             )
             .await
             .unwrap();
-        let ToolOutput::Text(ms_raw) = ms_out else {
-            panic!("expected milestone text output");
+        let ToolOutput::Text(init_raw) = init_out else {
+            panic!("expected initiative text output");
         };
-        let ms_val: Value = serde_json::from_str(&ms_raw).unwrap();
-        let ms_id = ms_val["milestone"]["id"].as_str().unwrap().to_string();
-        assert_eq!(ms_val["milestone"]["goals"][0], "60 fps");
-        assert_eq!(ms_val["milestone"]["non_goals"][0], "multiplayer");
-        assert_eq!(ms_val["milestone"]["constraints"][0], "no external server");
+        let init_val: Value = serde_json::from_str(&init_raw).unwrap();
+        let init_id = init_val["initiative"]["id"].as_str().unwrap().to_string();
+        assert_eq!(init_val["initiative"]["goals"][0], "60 fps");
+        assert_eq!(init_val["initiative"]["non_goals"][0], "multiplayer");
+        assert_eq!(
+            init_val["initiative"]["constraints"][0],
+            "no external server"
+        );
 
         let epic_out = pm
             .invoke(
@@ -7592,7 +7638,7 @@ mod tests {
                 &json!({
                     "title": "Combat Loop",
                     "brief": "Attack, hitstop, dodge",
-                    "milestone_id": ms_id,
+                    "initiative_id": init_id,
                     "priority": "high",
                     "acceptance_goals": ["responsive dodge"]
                 })
@@ -7624,7 +7670,7 @@ mod tests {
         };
         let cr_val: Value = serde_json::from_str(&cr_raw).unwrap();
         assert_eq!(cr_val["changeRequest"]["epic_id"], epic_id);
-        assert_eq!(cr_val["changeRequest"]["milestone_id"], ms_id);
+        assert_eq!(cr_val["changeRequest"]["initiative_id"], init_id);
 
         let board_out = pm.invoke("studio_list_board", "{}").await.unwrap();
         let ToolOutput::Text(board_raw) = board_out else {
@@ -7632,6 +7678,65 @@ mod tests {
         };
         let board_val: Value = serde_json::from_str(&board_raw).unwrap();
         assert_eq!(board_val["epics"].as_array().unwrap().len(), 1);
+
+        let delete_out = pm
+            .invoke(
+                "studio_delete_epic",
+                &json!({ "epic_id": epic_id }).to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(delete_raw) = delete_out else {
+            panic!("expected delete epic text output");
+        };
+        let delete_val: Value = serde_json::from_str(&delete_raw).unwrap();
+        assert_eq!(delete_val, json!({ "epicId": epic_id, "deleted": true }));
+
+        let board_after_out = pm.invoke("studio_list_board", "{}").await.unwrap();
+        let ToolOutput::Text(board_after_raw) = board_after_out else {
+            panic!("expected board text output after delete");
+        };
+        let board_after_val: Value = serde_json::from_str(&board_after_raw).unwrap();
+        assert!(board_after_val["epics"].as_array().unwrap().is_empty());
+        let crs_after = board_after_val["changeRequests"].as_array().unwrap();
+        assert_eq!(crs_after.len(), 1);
+        assert_eq!(crs_after[0]["changeRequest"]["epic_id"], Value::Null);
+
+        let delete_missing = pm
+            .invoke(
+                "studio_delete_epic",
+                &json!({ "epic_id": epic_id }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(delete_missing, ToolOutput::Fail(ref msg) if msg.contains("not found")));
+
+        let delete_init_out = director
+            .invoke(
+                "studio_delete_initiative",
+                &json!({ "initiative_id": init_id }).to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Text(delete_init_raw) = delete_init_out else {
+            panic!("expected delete initiative text output");
+        };
+        let delete_init_val: Value = serde_json::from_str(&delete_init_raw).unwrap();
+        assert_eq!(
+            delete_init_val,
+            json!({ "initiativeId": init_id, "deleted": true })
+        );
+
+        let delete_init_missing = director
+            .invoke(
+                "studio_delete_initiative",
+                &json!({ "initiative_id": init_id }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(delete_init_missing, ToolOutput::Fail(ref msg) if msg.contains("not found"))
+        );
 
         let blocked = director
             .invoke(

@@ -129,7 +129,7 @@ pub const CONTENT_INSTRUCTIONS: &str = "Research, draft, and edit workspace docu
 
 pub const STUDIO_DIRECTOR_INSTRUCTIONS: &str = "Non-coding Studio Director. Lead overview, research, \
                                                 CONSTITUTION.md, and Initiatives \
-                                                (studio_create_milestone). Hand off Initiatives \
+                                                (studio_create_initiative). Hand off Initiatives \
                                                 via studio_handoff_to_pm. Never edit code, \
                                                 scaffold, or run CRs.";
 

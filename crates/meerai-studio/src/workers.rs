@@ -3101,6 +3101,30 @@ impl StudioEngine {
             .and_then(|detail| detail.usage.est_cost_usd);
         let _ = self.registry().close_and_wait_session(&session_id).await;
 
+        let latest_job = self.store().studio().get_job(job_id)?;
+        let Some(latest_job) = latest_job else {
+            return Ok(());
+        };
+        if latest_job.status == StudioJobStatus::Cancelled {
+            push_log(
+                &mut job_logs,
+                "decision",
+                format!("Stopped subtask job {job_id}"),
+            );
+            if let Ok(val) = serde_json::to_value(&job_logs) {
+                params["logs"] = val;
+            }
+            let _ = self.store().studio().update_job(
+                job_id,
+                StudioGenerationJobPatch {
+                    params_json: Some(params.to_string()),
+                    cost_usd: Some(final_cost),
+                    ..Default::default()
+                },
+            );
+            return Ok(());
+        }
+
         let now = meerai_core::env::now_millis() as i64;
         if let Some(err) = final_error {
             push_log(&mut job_logs, "error", err.clone());
@@ -3126,41 +3150,25 @@ impl StudioEngine {
             if let (Some(cr_id), Some(subtask_id)) =
                 (cr_id_opt.as_deref(), subtask_id_opt.as_deref())
             {
-                self.advance_cr_dag_after_subtask(
-                    project_id,
-                    cr_id,
-                    subtask_id,
-                    crate::board_store::StudioSubtaskStatus::Failed,
-                    Some(err),
-                    worktree_opt.as_deref(),
-                );
+                let still_active = self
+                    .get_cr_subtask(project_id, subtask_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|st| {
+                        st.status == crate::board_store::StudioSubtaskStatus::Running
+                            && st.job_id.as_deref() == Some(job_id)
+                    });
+                if still_active {
+                    self.advance_cr_dag_after_subtask(
+                        project_id,
+                        cr_id,
+                        subtask_id,
+                        crate::board_store::StudioSubtaskStatus::Failed,
+                        Some(err),
+                        worktree_opt.as_deref(),
+                    );
+                }
             }
-            return Ok(());
-        }
-
-        let latest_status = self
-            .store()
-            .studio()
-            .get_job(job_id)?
-            .map(|j| j.status)
-            .unwrap_or(StudioJobStatus::Running);
-        if latest_status == StudioJobStatus::Cancelled {
-            push_log(
-                &mut job_logs,
-                "decision",
-                format!("Cancelled subtask job {job_id}"),
-            );
-            if let Ok(val) = serde_json::to_value(&job_logs) {
-                params["logs"] = val;
-            }
-            let _ = self.store().studio().update_job(
-                job_id,
-                StudioGenerationJobPatch {
-                    params_json: Some(params.to_string()),
-                    cost_usd: Some(final_cost),
-                    ..Default::default()
-                },
-            );
             return Ok(());
         }
 
@@ -3221,14 +3229,24 @@ impl StudioEngine {
                     )
                     .await;
             }
-            self.advance_cr_dag_after_subtask(
-                project_id,
-                cr_id,
-                subtask_id,
-                crate::board_store::StudioSubtaskStatus::Completed,
-                Some(subtask_note),
-                params.get("worktreePath").and_then(|v| v.as_str()),
-            );
+            let still_active = self
+                .get_cr_subtask(project_id, subtask_id)
+                .ok()
+                .flatten()
+                .is_some_and(|st| {
+                    st.status == crate::board_store::StudioSubtaskStatus::Running
+                        && st.job_id.as_deref() == Some(job_id)
+                });
+            if still_active {
+                self.advance_cr_dag_after_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    crate::board_store::StudioSubtaskStatus::Completed,
+                    Some(subtask_note),
+                    params.get("worktreePath").and_then(|v| v.as_str()),
+                );
+            }
         }
         let _ = self.reindex_project(project_id);
         Ok(())
@@ -4642,7 +4660,7 @@ impl StudioEngine {
         }
     }
 
-    fn finish_job_failed(
+    pub(crate) fn finish_job_failed(
         &self,
         project_id: &str,
         job_id: &str,
@@ -4650,6 +4668,11 @@ impl StudioEngine {
         mut params: serde_json::Value,
         message: String,
     ) {
+        match self.store().studio().get_job(job_id) {
+            Ok(None) => return,
+            Ok(Some(j)) if j.status == StudioJobStatus::Cancelled => return,
+            _ => {}
+        }
         let now = meerai_core::env::now_millis() as i64;
         let subtask_id_opt = params
             .get("subtaskId")

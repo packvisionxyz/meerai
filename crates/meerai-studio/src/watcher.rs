@@ -260,9 +260,9 @@ impl StudioEngine {
                             .await;
                     }
                     if plan_changed {
-                        engine.emit(StudioEvent::MilestoneUpdated {
+                        engine.emit(StudioEvent::InitiativeUpdated {
                             project_id: pid.clone(),
-                            milestone_id: String::new(),
+                            initiative_id: String::new(),
                             status: "reloaded".to_string(),
                         });
                         engine.emit(StudioEvent::EpicUpdated {

@@ -154,9 +154,9 @@ pub enum StudioEvent {
         change_request_id: String,
         status: String,
     },
-    MilestoneUpdated {
+    InitiativeUpdated {
         project_id: String,
-        milestone_id: String,
+        initiative_id: String,
         status: String,
     },
     EpicUpdated {

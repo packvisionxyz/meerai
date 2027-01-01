@@ -90,6 +90,7 @@ class StudioDrawerPanel extends StatefulWidget {
     required this.onClose,
     this.terminalKeys,
     this.chatTabContent,
+    this.onNewChat,
     this.showChatTab = true,
   });
 
@@ -123,6 +124,7 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback onClose;
   final Map<String, GlobalKey>? terminalKeys;
   final Widget? chatTabContent;
+  final VoidCallback? onNewChat;
   final bool showChatTab;
 
   @override
@@ -248,6 +250,10 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
             icon: Icons.chat_bubble_outline,
             title: 'Chat',
             subtitle: 'Talk to Director, Product Manager, or specialist workers about this view.',
+            trailingActionKey: const Key('studio-launcher-new-chat'),
+            trailingActionIcon: Icons.add,
+            trailingActionTooltip: 'New chat',
+            onTrailingAction: widget.onNewChat,
             onTap: () => widget.onOpenKind(StudioDrawerTab.chat),
           ),
         DrawerLauncherAction(
@@ -476,76 +482,16 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         terminalFallbackBuilder: _buildTerminalBridgeFallback,
         chipKeyBuilder: (tab) =>
             Key('studio-drawer-tab-${tab.kind.name}-${tab.id}'),
+        addKeyBuilder: (tab) => tab.kind == StudioDrawerTab.chat
+            ? Key('studio-drawer-tab-new-chat-${tab.id}')
+            : null,
+        addTooltipBuilder: (tab) =>
+            tab.kind == StudioDrawerTab.chat ? 'New chat' : null,
+        addActionBuilder: (tab) =>
+            tab.kind == StudioDrawerTab.chat ? widget.onNewChat : null,
         closeKeyBuilder: (tab) => Key('close-studio-drawer-tab-${tab.id}'),
         launcherBuilder: (_) => _buildLauncher(),
         tabContentBuilder: _buildTabContent,
-        quickActions: [
-          if (widget.showChatTab)
-            DrawerTabIconButton(
-              buttonKey: const Key('studio-drawer-tab-chat'),
-              tooltip: 'Chat',
-              icon: Icons.chat_bubble_outline,
-              iconSize: 14.5,
-              active: active?.kind == StudioDrawerTab.chat,
-              onPressed: () => widget.onOpenKind(StudioDrawerTab.chat),
-            ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-review'),
-            tooltip: 'Review',
-            icon: Icons.inbox_outlined,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.review,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.review),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-files'),
-            tooltip: 'Files',
-            icon: Icons.folder_outlined,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.files,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.files),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-changes'),
-            tooltip: 'Changes',
-            icon: Icons.difference_outlined,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.changes,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.changes),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-workers'),
-            tooltip: 'Workers & Models',
-            icon: Icons.groups_outlined,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.workers,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.workers),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-runs'),
-            tooltip: 'Worker Runs',
-            icon: Icons.play_circle_outline,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.runs,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.runs),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-project'),
-            tooltip: 'Project',
-            icon: Icons.workspaces_outlined,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.project,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.project),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('studio-drawer-tab-terminal'),
-            tooltip: 'Terminal',
-            icon: Icons.terminal,
-            iconSize: 14.5,
-            active: active?.kind == StudioDrawerTab.terminal,
-            onPressed: () => widget.onOpenKind(StudioDrawerTab.terminal),
-          ),
-        ],
         moreMenu: PopupMenu<_StudioMoreChoice>(
           key: const Key('studio-drawer-more-tools'),
           tooltip: 'Open tool',

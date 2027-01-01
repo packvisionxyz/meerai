@@ -21,7 +21,7 @@ class _FakeStudioBoardApiClient extends StudioApiClient {
   ) async => StudioBoardColumnInfo.defaultColumns;
 
   @override
-  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+  Future<List<StudioInitiativeInfo>> listInitiatives(String projectId) async =>
       const [];
 
   @override
@@ -31,7 +31,7 @@ class _FakeStudioBoardApiClient extends StudioApiClient {
   @override
   Future<List<StudioChangeRequestInfo>> listChangeRequests(
     String projectId, {
-    String? milestoneId,
+    String? initiativeId,
     String? epicId,
     String? status,
   }) async => _changeRequests;

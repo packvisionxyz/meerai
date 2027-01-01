@@ -8,7 +8,7 @@ use meerai_protocol::studio::{
     ComputedRectDto, ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
     CopyStudioProvidersResponse, CreateStudioBoardColumnRequest, CreateStudioChangeRequestRequest,
     CreateStudioCrFromReviewRequest, CreateStudioCrSubtaskRequest, CreateStudioEpicRequest,
-    CreateStudioMilestoneRequest, CreateStudioProjectLinkRequest, CreateStudioProjectRequest,
+    CreateStudioInitiativeRequest, CreateStudioProjectLinkRequest, CreateStudioProjectRequest,
     CreateStudioReviewRequest, CreateStudioThreadRequest, DecideStudioPermissionRequest,
     DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
     ExecuteStudioCrRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
@@ -39,16 +39,15 @@ use meerai_protocol::studio::{
     StudioGitChangesResponse, StudioGitCommitRequest, StudioGitCommitResponse,
     StudioGitDefaultsResponse, StudioGitStageRequest, StudioGraphResponse,
     StudioHistoryDocumentResponse, StudioHistorySearchHitDto, StudioHistorySearchResponse,
-    StudioIndexSummaryDto, StudioJobActivityDto, StudioJobDto, StudioJobsResponse,
-    StudioLogRetentionDto, StudioManifestResponse, StudioMcpAuthStatusDto,
-    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
-    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
+    StudioIndexSummaryDto, StudioInitiativeDto, StudioInitiativesResponse, StudioJobActivityDto,
+    StudioJobDto, StudioJobsResponse, StudioLogRetentionDto, StudioManifestResponse,
+    StudioMcpAuthStatusDto, StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest,
+    StudioMcpOAuthStartDto, StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
     StudioMediaProvidersResponse, StudioMigrationActionDto, StudioMigrationItemDto,
-    StudioMigrationReportDto, StudioMilestoneDto, StudioMilestonesResponse,
-    StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto,
-    StudioNeedsReviewResponse, StudioNetworkPolicyDto, StudioPacksResponse,
-    StudioPermissionRequestDto, StudioPermissionRequestsResponse, StudioPlaytestLogsResponse,
-    StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
+    StudioMigrationReportDto, StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto,
+    StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse, StudioNetworkPolicyDto,
+    StudioPacksResponse, StudioPermissionRequestDto, StudioPermissionRequestsResponse,
+    StudioPlaytestLogsResponse, StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
     StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
     StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
     StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
@@ -60,8 +59,8 @@ use meerai_protocol::studio::{
     TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
     UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
     UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
-    UpdateStudioEpicRequest, UpdateStudioLogRetentionRequest, UpdateStudioManifestRequest,
-    UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest, UpdateStudioModulesRequest,
+    UpdateStudioEpicRequest, UpdateStudioInitiativeRequest, UpdateStudioLogRetentionRequest,
+    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest,
     UpdateStudioNetworkPolicyRequest, UpdateStudioProjectDefaultsRequest,
     UpdateStudioReviewStatusRequest, UpdateStudioRoleInstructionsRequest,
     UpdateStudioThreadRequest, UpdateStudioWorkerRequest, UploadSnapshotRequest,
@@ -79,9 +78,9 @@ use meerai_studio::{
     SaveStudioMediaProviderInput, Scene3dNode, Scene3dSpec, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioError, StudioEvent,
-    StudioExecutionMode, StudioGitAuthor, StudioIssuePriority, StudioMigrateOptions,
-    StudioMigrationAction, StudioMigrationItemKind, StudioMigrationReport, StudioMilestone,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioReview, StudioReviewComment,
+    StudioExecutionMode, StudioGitAuthor, StudioInitiative, StudioInitiativePatch,
+    StudioInitiativeStatus, StudioIssuePriority, StudioMigrateOptions, StudioMigrationAction,
+    StudioMigrationItemKind, StudioMigrationReport, StudioReview, StudioReviewComment,
     StudioReviewSeverity, StudioReviewStatus, StudioSubtaskStatus, StudioTemplateCategory,
     StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput, WcagTarget,
     detect_default_git_author,
@@ -949,25 +948,23 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/milestones")
-                .or_else(|| extract_segment(path, "/api/studio/projects/", "/initiatives"))
-            {
-                return match mount.engine.list_milestones(id) {
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/initiatives") {
+                return match mount.engine.list_initiatives(id) {
                     Ok(items) => json_response(
                         StatusCode::OK,
-                        &StudioMilestonesResponse {
-                            milestones: items.into_iter().map(map_milestone).collect(),
+                        &StudioInitiativesResponse {
+                            initiatives: items.into_iter().map(map_initiative).collect(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/epics") {
-                let milestone_id = query
-                    .get("milestoneId")
-                    .or_else(|| query.get("milestone_id"))
+                let initiative_id = query
+                    .get("initiativeId")
+                    .or_else(|| query.get("initiative_id"))
                     .map(String::as_str);
-                return match mount.engine.list_epics(id, milestone_id) {
+                return match mount.engine.list_epics(id, initiative_id) {
                     Ok(items) => json_response(
                         StatusCode::OK,
                         &StudioEpicsResponse {
@@ -1098,9 +1095,9 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/change-requests") {
-                let milestone_id = query
-                    .get("milestoneId")
-                    .or_else(|| query.get("milestone_id"))
+                let initiative_id = query
+                    .get("initiativeId")
+                    .or_else(|| query.get("initiative_id"))
                     .map(String::as_str);
                 let epic_id = query
                     .get("epicId")
@@ -1123,7 +1120,7 @@ async fn dispatch_get(
                 };
                 return match mount.engine.list_change_requests_filtered(
                     id,
-                    milestone_id,
+                    initiative_id,
                     epic_id,
                     status,
                 ) {
@@ -3519,14 +3516,13 @@ async fn dispatch_post(
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/milestones")
-                .or_else(|| extract_segment(path, "/api/studio/projects/", "/initiatives"))
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/initiatives")
             {
-                let body: CreateStudioMilestoneRequest = match parse_json(req).await {
+                let body: CreateStudioInitiativeRequest = match parse_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.create_milestone_with_details(
+                return match mount.engine.create_initiative_with_details(
                     project_id,
                     &body.title,
                     &body.description,
@@ -3536,7 +3532,7 @@ async fn dispatch_post(
                     body.sort_order,
                     body.target_date,
                 ) {
-                    Ok(ms) => json_response(StatusCode::CREATED, &map_milestone(ms)),
+                    Ok(ms) => json_response(StatusCode::CREATED, &map_initiative(ms)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3560,7 +3556,7 @@ async fn dispatch_post(
                 };
                 return match mount.engine.create_epic(
                     project_id,
-                    body.milestone_id,
+                    body.initiative_id,
                     &body.title,
                     &body.brief,
                     priority,
@@ -3637,7 +3633,7 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.retry_cr_subtask(
+                return match mount.engine.resume_cr_subtask(
                     project_id,
                     cr_id,
                     subtask_id,
@@ -3777,7 +3773,7 @@ async fn dispatch_post(
                 return match mount.engine.create_change_request_from_review(
                     project_id,
                     review_id,
-                    body.milestone_id,
+                    body.initiative_id,
                 ) {
                     Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
                     Err(err) => studio_err_response(err),
@@ -4094,7 +4090,7 @@ async fn dispatch_post(
                 };
                 return match mount.engine.create_change_request_in_repo(
                     project_id,
-                    body.milestone_id,
+                    body.initiative_id,
                     body.repo_alias,
                     &body.title,
                     &body.brief,
@@ -4982,10 +4978,8 @@ async fn dispatch_delete(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "")
-        .or_else(|| extract_project_pair(path, "/initiatives/", ""))
-    {
-        return match mount.engine.delete_milestone(project_id, milestone_id) {
+    if let Some((project_id, initiative_id)) = extract_project_pair(path, "/initiatives/", "") {
+        return match mount.engine.delete_initiative(project_id, initiative_id) {
             Ok(deleted) => {
                 json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
             }
@@ -5056,15 +5050,13 @@ async fn dispatch_patch(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "")
-        .or_else(|| extract_project_pair(path, "/initiatives/", ""))
-    {
-        let body: UpdateStudioMilestoneRequest = match parse_json(req).await {
+    if let Some((project_id, initiative_id)) = extract_project_pair(path, "/initiatives/", "") {
+        let body: UpdateStudioInitiativeRequest = match parse_json(req).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
         let status = match body.status.as_deref() {
-            Some(raw) => match StudioMilestoneStatus::parse(raw) {
+            Some(raw) => match StudioInitiativeStatus::parse(raw) {
                 Ok(s) => Some(s),
                 Err(err) => {
                     return json_error(
@@ -5076,10 +5068,10 @@ async fn dispatch_patch(
             },
             None => None,
         };
-        return match mount.engine.update_milestone(
+        return match mount.engine.update_initiative(
             project_id,
-            milestone_id,
-            StudioMilestonePatch {
+            initiative_id,
+            StudioInitiativePatch {
                 title: body.title,
                 description: body.description,
                 goals: body.goals,
@@ -5090,7 +5082,7 @@ async fn dispatch_patch(
                 target_date: body.target_date.map(Some),
             },
         ) {
-            Ok(ms) => json_response(StatusCode::OK, &map_milestone(ms)),
+            Ok(ms) => json_response(StatusCode::OK, &map_initiative(ms)),
             Err(err) => studio_err_response(err),
         };
     }
@@ -5129,7 +5121,7 @@ async fn dispatch_patch(
             project_id,
             epic_id,
             StudioEpicPatch {
-                milestone_id: body.milestone_id.map(|m| {
+                initiative_id: body.initiative_id.map(|m| {
                     let t = m.trim().to_string();
                     (!t.is_empty()).then_some(t)
                 }),
@@ -5262,7 +5254,7 @@ async fn dispatch_patch(
             project_id,
             cr_id,
             StudioChangeRequestPatch {
-                milestone_id: body.milestone_id.map(|m| {
+                initiative_id: body.initiative_id.map(|m| {
                     let t = m.trim().to_string();
                     (!t.is_empty()).then_some(t)
                 }),
@@ -5580,13 +5572,13 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     change_request_id,
                                     status,
                                 },
-                                StudioEvent::MilestoneUpdated {
+                                StudioEvent::InitiativeUpdated {
                                     project_id,
-                                    milestone_id,
+                                    initiative_id,
                                     status,
-                                } => StudioSseEvent::MilestoneUpdated {
+                                } => StudioSseEvent::InitiativeUpdated {
                                     project_id,
-                                    milestone_id,
+                                    initiative_id,
                                     status,
                                 },
                                 StudioEvent::EpicUpdated {
@@ -5675,8 +5667,8 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
         .unwrap_or_else(|_| internal_error("failed to build studio SSE stream"))
 }
 
-fn map_milestone(ms: StudioMilestone) -> StudioMilestoneDto {
-    StudioMilestoneDto {
+fn map_initiative(ms: StudioInitiative) -> StudioInitiativeDto {
+    StudioInitiativeDto {
         id: ms.id,
         project_id: ms.project_id,
         title: ms.title,
@@ -5696,7 +5688,7 @@ fn map_epic(epic: StudioEpic) -> StudioEpicDto {
     StudioEpicDto {
         id: epic.id,
         project_id: epic.project_id,
-        milestone_id: epic.milestone_id,
+        initiative_id: epic.initiative_id,
         title: epic.title,
         brief: epic.brief,
         status: epic.status.as_str().to_string(),
@@ -5863,7 +5855,7 @@ fn map_change_request_with_subtasks(
         id: cr.id,
         project_id: cr.project_id,
         issue_key: cr.issue_key,
-        milestone_id: cr.milestone_id,
+        initiative_id: cr.initiative_id,
         epic_id: cr.epic_id,
         repo_alias: cr.repo_alias,
         source_review_id: cr.source_review_id,

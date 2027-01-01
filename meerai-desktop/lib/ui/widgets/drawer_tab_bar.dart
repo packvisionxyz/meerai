@@ -14,6 +14,9 @@ class DrawerTabSpec {
     required this.icon,
     this.tooltip,
     this.chipKey,
+    this.addKey,
+    this.addTooltip,
+    this.onAdd,
     this.closeKey,
   });
 
@@ -22,6 +25,9 @@ class DrawerTabSpec {
   final IconData icon;
   final String? tooltip;
   final Key? chipKey;
+  final Key? addKey;
+  final String? addTooltip;
+  final VoidCallback? onAdd;
   final Key? closeKey;
 }
 
@@ -35,7 +41,6 @@ class DrawerTabBar extends StatelessWidget {
     required this.onCloseTab,
     this.onNewTab,
     this.newTabButtonKey,
-    this.quickActions = const [],
     this.moreMenu,
     required this.onClosePane,
     this.closePaneButtonKey,
@@ -48,7 +53,6 @@ class DrawerTabBar extends StatelessWidget {
   final ValueChanged<String> onCloseTab;
   final VoidCallback? onNewTab;
   final Key? newTabButtonKey;
-  final List<Widget> quickActions;
   final Widget? moreMenu;
   final VoidCallback onClosePane;
   final Key? closePaneButtonKey;
@@ -56,104 +60,71 @@ class DrawerTabBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final showUtilityDivider = moreMenu != null || quickActions.isNotEmpty;
     return Container(
       key: barKey,
       color: Colors.transparent,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            key: const Key('drawer-quick-actions-row'),
-            height: 32,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: quickActions.isEmpty
-                        ? const SizedBox.shrink()
-                        : SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                for (
-                                  var i = 0;
-                                  i < quickActions.length;
-                                  i++
-                                ) ...[
-                                  if (i > 0) const SizedBox(width: 2),
-                                  quickActions[i],
-                                ],
-                              ],
-                            ),
-                          ),
-                  ),
-                  if (moreMenu != null) ...[
-                    const SizedBox(width: 4),
-                    moreMenu!,
-                  ],
-                  if (showUtilityDivider)
-                    Container(
-                      width: 1,
-                      height: 14,
-                      color: colors.hairline,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                    ),
-                  DrawerTabIconButton(
-                    buttonKey: closePaneButtonKey,
-                    tooltip: 'Hide pane',
-                    icon: Icons.close,
-                    iconSize: 14.5,
-                    active: false,
-                    onPressed: onClosePane,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          SizedBox(
-            key: const Key('drawer-tab-strip-row'),
-            height: 34,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
-              child: Row(
-                children: [
-                  Flexible(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final tab in tabs)
-                            DrawerTabChip(
-                              tab: tab,
-                              selected: tab.id == activeTabId,
-                              onSelect: () => onSelectTab(tab.id),
-                              onClose: () => onCloseTab(tab.id),
-                            ),
-                        ],
+      child: SizedBox(
+        key: const Key('drawer-tab-strip-row'),
+        height: 36,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final tab in tabs)
+                              DrawerTabChip(
+                                tab: tab,
+                                selected: tab.id == activeTabId,
+                                onSelect: () => onSelectTab(tab.id),
+                                onClose: () => onCloseTab(tab.id),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (onNewTab != null) ...[
-                    const SizedBox(width: 2),
-                    DrawerTabIconButton(
-                      buttonKey: newTabButtonKey,
-                      tooltip: 'New tab',
-                      icon: Icons.add,
-                      iconSize: 15,
-                      active: false,
-                      onPressed: onNewTab!,
-                    ),
+                    if (onNewTab != null) ...[
+                      const SizedBox(width: 2),
+                      DrawerTabIconButton(
+                        buttonKey: newTabButtonKey,
+                        tooltip: 'New tab',
+                        icon: Icons.add,
+                        iconSize: 15,
+                        active: false,
+                        onPressed: onNewTab!,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
+              if (moreMenu != null) ...[
+                const SizedBox(width: 4),
+                moreMenu!,
+                Container(
+                  width: 1,
+                  height: 14,
+                  color: colors.hairline,
+                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+              ],
+              DrawerTabIconButton(
+                buttonKey: closePaneButtonKey,
+                tooltip: 'Hide pane',
+                icon: Icons.close,
+                iconSize: 14.5,
+                active: false,
+                onPressed: onClosePane,
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -256,6 +227,7 @@ class DrawerTabChip extends StatefulWidget {
 class _DrawerTabChipState extends State<DrawerTabChip> {
   bool _hovered = false;
   bool _focused = false;
+  bool _addHovered = false;
   bool _closeHovered = false;
 
   @override
@@ -274,7 +246,8 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
     final fg = selected || _hovered
         ? colors.foreground
         : colors.mutedForeground;
-    final showClose = _hovered || _closeHovered || _focused;
+    final showHoverActions =
+        _hovered || _addHovered || _closeHovered || _focused;
 
     return Padding(
       padding: const EdgeInsets.only(right: 4),
@@ -340,9 +313,58 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
                               ),
                             ),
                             const SizedBox(width: 4),
+                            if (tab.onAdd != null) ...[
+                              AnimatedOpacity(
+                                duration: const Duration(milliseconds: 120),
+                                opacity: showHoverActions ? 1.0 : 0.0,
+                                child: Tooltip(
+                                  message: tab.addTooltip ?? 'New ${tab.title}',
+                                  waitDuration: const Duration(
+                                    milliseconds: 500,
+                                  ),
+                                  child: MouseRegion(
+                                    onEnter: (_) =>
+                                        setState(() => _addHovered = true),
+                                    onExit: (_) =>
+                                        setState(() => _addHovered = false),
+                                    child: InkWell(
+                                      key: tab.addKey,
+                                      borderRadius: AppRadii.radiusSm,
+                                      hoverColor: Colors.transparent,
+                                      onTap: tab.onAdd,
+                                      child: AnimatedContainer(
+                                        duration: const Duration(
+                                          milliseconds: 120,
+                                        ),
+                                        curve: Curves.easeOut,
+                                        width: 18,
+                                        height: 18,
+                                        decoration: BoxDecoration(
+                                          color: _addHovered
+                                              ? colors.accent
+                                              : Colors.transparent,
+                                          borderRadius: AppRadii.radiusSm,
+                                        ),
+                                        child: Icon(
+                                          Icons.add,
+                                          size: 12.5,
+                                          color: _addHovered || selected
+                                              ? colors.foreground.withValues(
+                                                  alpha: 0.85,
+                                                )
+                                              : colors.mutedForeground
+                                                    .withValues(alpha: 0.8),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                            ],
                             AnimatedOpacity(
                               duration: const Duration(milliseconds: 120),
-                              opacity: showClose ? 1.0 : 0.0,
+                              opacity: showHoverActions ? 1.0 : 0.0,
                               child: Tooltip(
                                 message: 'Close ${tab.title}',
                                 waitDuration: const Duration(milliseconds: 500),
@@ -407,6 +429,10 @@ class DrawerLauncherAction {
     required this.title,
     required this.subtitle,
     this.badge,
+    this.trailingActionKey,
+    this.trailingActionIcon,
+    this.trailingActionTooltip,
+    this.onTrailingAction,
     required this.onTap,
   });
 
@@ -415,6 +441,10 @@ class DrawerLauncherAction {
   final String title;
   final String subtitle;
   final String? badge;
+  final Key? trailingActionKey;
+  final IconData? trailingActionIcon;
+  final String? trailingActionTooltip;
+  final VoidCallback? onTrailingAction;
   final VoidCallback onTap;
 }
 
@@ -525,6 +555,10 @@ class _DrawerLauncherState extends State<DrawerLauncher> {
                     title: action.title,
                     subtitle: action.subtitle,
                     badge: action.badge,
+                    trailingActionKey: action.trailingActionKey,
+                    trailingActionIcon: action.trailingActionIcon,
+                    trailingActionTooltip: action.trailingActionTooltip,
+                    onTrailingAction: action.onTrailingAction,
                     onTap: action.onTap,
                   ),
                 for (final section in filteredSections) ...[
@@ -599,7 +633,7 @@ class _DrawerLauncherState extends State<DrawerLauncher> {
   }
 }
 
-class DrawerLauncherTile extends StatelessWidget {
+class DrawerLauncherTile extends StatefulWidget {
   const DrawerLauncherTile({
     super.key,
     this.tileKey,
@@ -607,6 +641,10 @@ class DrawerLauncherTile extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.badge,
+    this.trailingActionKey,
+    this.trailingActionIcon,
+    this.trailingActionTooltip,
+    this.onTrailingAction,
     required this.onTap,
   });
 
@@ -615,30 +653,46 @@ class DrawerLauncherTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final String? badge;
+  final Key? trailingActionKey;
+  final IconData? trailingActionIcon;
+  final String? trailingActionTooltip;
+  final VoidCallback? onTrailingAction;
   final VoidCallback onTap;
+
+  @override
+  State<DrawerLauncherTile> createState() => _DrawerLauncherTileState();
+}
+
+class _DrawerLauncherTileState extends State<DrawerLauncherTile> {
+  bool _hovered = false;
+  bool _actionHovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final showTrailingAction = _hovered || _actionHovered || _focused;
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: KeyedSubtree(
-        key: tileKey,
+        key: widget.tileKey,
         child: TapSurface(
           borderRadius: AppRadii.radiusMd,
-          onTap: onTap,
+          onHoverChanged: (hovered) => setState(() => _hovered = hovered),
+          onFocusChanged: (focused) => setState(() => _focused = focused),
+          onTap: widget.onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Row(
               children: [
-                Icon(icon, size: 15.5, color: colors.mutedForeground),
+                Icon(widget.icon, size: 15.5, color: colors.mutedForeground),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        title,
+                        widget.title,
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w500,
@@ -646,7 +700,7 @@ class DrawerLauncherTile extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        subtitle,
+                        widget.subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -657,7 +711,51 @@ class DrawerLauncherTile extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (badge != null && badge!.isNotEmpty) ...[
+                if (widget.onTrailingAction != null) ...[
+                  const SizedBox(width: 8),
+                  AnimatedOpacity(
+                    duration: const Duration(milliseconds: 120),
+                    opacity: showTrailingAction ? 1.0 : 0.0,
+                    child: Tooltip(
+                      message: widget.trailingActionTooltip ?? 'New',
+                      waitDuration: const Duration(milliseconds: 400),
+                      child: MouseRegion(
+                        onEnter: (_) => setState(() => _actionHovered = true),
+                        onExit: (_) => setState(() => _actionHovered = false),
+                        child: Material(
+                          color: Colors.transparent,
+                          borderRadius: AppRadii.radiusSm,
+                          child: InkWell(
+                            key: widget.trailingActionKey,
+                            borderRadius: AppRadii.radiusSm,
+                            hoverColor: Colors.transparent,
+                            onTap: widget.onTrailingAction,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              curve: Curves.easeOut,
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                color: _actionHovered
+                                    ? colors.accent
+                                    : Colors.transparent,
+                                borderRadius: AppRadii.radiusSm,
+                              ),
+                              child: Icon(
+                                widget.trailingActionIcon ?? Icons.add,
+                                size: 15,
+                                color: _actionHovered
+                                    ? colors.foreground
+                                    : colors.mutedForeground,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.badge != null && widget.badge!.isNotEmpty) ...[
                   const SizedBox(width: 8),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -669,7 +767,7 @@ class DrawerLauncherTile extends StatelessWidget {
                       borderRadius: AppRadii.radiusFull,
                     ),
                     child: Text(
-                      badge!,
+                      widget.badge!,
                       style: AppTypography.monoStyle(
                         12.0,
                         color: colors.mutedForeground,

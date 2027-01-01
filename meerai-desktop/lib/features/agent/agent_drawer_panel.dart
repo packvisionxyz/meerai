@@ -378,32 +378,6 @@ class _AgentDrawerPanelState extends State<AgentDrawerPanel> {
         closeKeyBuilder: (tab) => Key('close-drawer-tab-${tab.id}'),
         launcherBuilder: (_) => _buildLauncher(),
         tabContentBuilder: _buildTabContent,
-        quickActions: [
-          DrawerTabIconButton(
-            buttonKey: const Key('agent-drawer-tab-files'),
-            tooltip: 'Files',
-            icon: Icons.folder_outlined,
-            iconSize: 14.5,
-            active: active?.kind == AgentDrawerTab.files,
-            onPressed: () => widget.onOpenKind(AgentDrawerTab.files),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('agent-drawer-tab-artifact'),
-            tooltip: 'Artifacts',
-            icon: Icons.article_outlined,
-            iconSize: 14.5,
-            active: active?.kind == AgentDrawerTab.artifact,
-            onPressed: () => widget.onOpenKind(AgentDrawerTab.artifact),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('agent-drawer-tab-terminal'),
-            tooltip: 'Terminal',
-            icon: Icons.terminal,
-            iconSize: 14.5,
-            active: active?.kind == AgentDrawerTab.terminal,
-            onPressed: () => widget.onOpenKind(AgentDrawerTab.terminal),
-          ),
-        ],
         moreMenu: PopupMenu<_MoreToolChoice>(
           key: const Key('agent-drawer-more-tools'),
           tooltip: 'Open tool',

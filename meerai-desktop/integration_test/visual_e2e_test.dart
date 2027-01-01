@@ -1092,7 +1092,9 @@ void main() {
       '03_agent_right_diff_dark.png',
     );
 
-    await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
+    await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
+    await _settle(tester, 200);
+    await tester.tap(find.byKey(const Key('launcher-open-terminal')));
     await _settle(tester, 600);
     await _capture(
       tester,

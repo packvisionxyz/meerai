@@ -5,11 +5,11 @@ use meerai_store::StudioGenerationJob;
 use serde::{Deserialize, Serialize};
 
 use crate::board_store::{
-    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioEpic, NewStudioMilestone,
+    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioEpic, NewStudioInitiative,
     StudioAttentionReason, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
-    StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode, StudioIssuePriority,
-    StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewStatus,
+    StudioEpic, StudioEpicPatch, StudioEpicStatus, StudioExecutionMode, StudioInitiative,
+    StudioInitiativePatch, StudioInitiativeStatus, StudioIssuePriority, StudioReviewStatus,
     StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
 };
 use crate::engine::{StudioEngine, StudioEvent};
@@ -213,6 +213,55 @@ pub struct StudioCrDiff {
     pub files: Vec<CheckpointDiffEntry>,
     pub patch: Option<String>,
     pub patch_truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubtaskLaunchKind {
+    Start,
+    Resume,
+    Retry,
+}
+
+impl SubtaskLaunchKind {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Resume => "resume",
+            Self::Retry => "retry",
+        }
+    }
+
+    fn guidance_header(self) -> &'static str {
+        match self {
+            Self::Start => "Guidance:",
+            Self::Resume => "Resume guidance:",
+            Self::Retry => "Retry guidance:",
+        }
+    }
+
+    fn log_prefix(self) -> &'static str {
+        match self {
+            Self::Start => "Started",
+            Self::Resume => "Resuming",
+            Self::Retry => "Retrying",
+        }
+    }
+
+    fn history_kind(self) -> &'static str {
+        match self {
+            Self::Start => "subtask_started",
+            Self::Resume => "subtask_resumed",
+            Self::Retry => "subtask_retried",
+        }
+    }
+
+    fn history_prefix(self) -> &'static str {
+        match self {
+            Self::Start => "Started",
+            Self::Resume => "Resumed",
+            Self::Retry => "Retried",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -822,27 +871,27 @@ impl StudioEngine {
         project_dir
     }
 
-    pub fn list_milestones(&self, project_id: &str) -> Result<Vec<StudioMilestone>, StudioError> {
+    pub fn list_initiatives(&self, project_id: &str) -> Result<Vec<StudioInitiative>, StudioError> {
         let _ = self.get_project(project_id)?;
-        self.store_list_milestones(project_id)
+        self.store_list_initiatives(project_id)
     }
 
-    pub fn create_milestone(
+    pub fn create_initiative(
         &self,
         project_id: &str,
         title: &str,
         description: &str,
         sort_order: i64,
         target_date: Option<String>,
-    ) -> Result<StudioMilestone, StudioError> {
+    ) -> Result<StudioInitiative, StudioError> {
         let _ = self.get_project(project_id)?;
         let title = title.trim();
         if title.is_empty() {
             return Err(StudioError::InvalidInput(
-                "milestone title must not be empty".to_string(),
+                "initiative title must not be empty".to_string(),
             ));
         }
-        let milestone = self.store_create_milestone(NewStudioMilestone {
+        let initiative = self.store_create_initiative(NewStudioInitiative {
             id: new_prefixed_id("sms")?,
             project_id: project_id.to_string(),
             title: title.to_string(),
@@ -850,23 +899,23 @@ impl StudioEngine {
             goals: Vec::new(),
             non_goals: Vec::new(),
             constraints: Vec::new(),
-            status: StudioMilestoneStatus::Planned,
+            status: StudioInitiativeStatus::Planned,
             sort_order,
             target_date: target_date.and_then(|d| {
                 let t = d.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
         })?;
-        self.emit(StudioEvent::MilestoneUpdated {
+        self.emit(StudioEvent::InitiativeUpdated {
             project_id: project_id.to_string(),
-            milestone_id: milestone.id.clone(),
-            status: milestone.status.as_str().to_string(),
+            initiative_id: initiative.id.clone(),
+            status: initiative.status.as_str().to_string(),
         });
-        Ok(milestone)
+        Ok(initiative)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn create_milestone_with_details(
+    pub fn create_initiative_with_details(
         &self,
         project_id: &str,
         title: &str,
@@ -876,7 +925,7 @@ impl StudioEngine {
         constraints: Vec<String>,
         sort_order: i64,
         target_date: Option<String>,
-    ) -> Result<StudioMilestone, StudioError> {
+    ) -> Result<StudioInitiative, StudioError> {
         let _ = self.get_project(project_id)?;
         let title = title.trim();
         if title.is_empty() {
@@ -884,7 +933,7 @@ impl StudioEngine {
                 "initiative title must not be empty".to_string(),
             ));
         }
-        let milestone = self.store_create_milestone(NewStudioMilestone {
+        let initiative = self.store_create_initiative(NewStudioInitiative {
             id: new_prefixed_id("sms")?,
             project_id: project_id.to_string(),
             title: title.to_string(),
@@ -892,28 +941,28 @@ impl StudioEngine {
             goals,
             non_goals,
             constraints,
-            status: StudioMilestoneStatus::Planned,
+            status: StudioInitiativeStatus::Planned,
             sort_order,
             target_date: target_date.and_then(|d| {
                 let t = d.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
         })?;
-        self.emit(StudioEvent::MilestoneUpdated {
+        self.emit(StudioEvent::InitiativeUpdated {
             project_id: project_id.to_string(),
-            milestone_id: milestone.id.clone(),
-            status: milestone.status.as_str().to_string(),
+            initiative_id: initiative.id.clone(),
+            status: initiative.status.as_str().to_string(),
         });
-        Ok(milestone)
+        Ok(initiative)
     }
 
     pub fn list_epics(
         &self,
         project_id: &str,
-        milestone_id: Option<&str>,
+        initiative_id: Option<&str>,
     ) -> Result<Vec<StudioEpic>, StudioError> {
         let _ = self.get_project(project_id)?;
-        self.store_list_epics(project_id, milestone_id)
+        self.store_list_epics(project_id, initiative_id)
     }
 
     pub fn get_epic(
@@ -929,7 +978,7 @@ impl StudioEngine {
     pub fn create_epic(
         &self,
         project_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
         title: &str,
         brief: &str,
         priority: Option<StudioIssuePriority>,
@@ -943,14 +992,14 @@ impl StudioEngine {
                 "epic title must not be empty".to_string(),
             ));
         }
-        let milestone_id = milestone_id.and_then(|m| {
+        let initiative_id = initiative_id.and_then(|m| {
             let t = m.trim().to_string();
             (!t.is_empty()).then_some(t)
         });
         let epic = self.store_create_epic(NewStudioEpic {
             id: new_prefixed_id("sep")?,
             project_id: project_id.to_string(),
-            milestone_id,
+            initiative_id,
             title: title.to_string(),
             brief: brief.trim().to_string(),
             status: StudioEpicStatus::Planned,
@@ -997,35 +1046,35 @@ impl StudioEngine {
         Ok(deleted)
     }
 
-    pub fn update_milestone(
+    pub fn update_initiative(
         &self,
         project_id: &str,
-        milestone_id: &str,
-        patch: StudioMilestonePatch,
-    ) -> Result<StudioMilestone, StudioError> {
+        initiative_id: &str,
+        patch: StudioInitiativePatch,
+    ) -> Result<StudioInitiative, StudioError> {
         let _ = self.get_project(project_id)?;
         let updated = self
-            .store_update_milestone(project_id, milestone_id, patch)?
-            .ok_or_else(|| StudioError::NotFound(format!("milestone '{milestone_id}'")))?;
-        self.emit(StudioEvent::MilestoneUpdated {
+            .store_update_initiative(project_id, initiative_id, patch)?
+            .ok_or_else(|| StudioError::NotFound(format!("initiative '{initiative_id}'")))?;
+        self.emit(StudioEvent::InitiativeUpdated {
             project_id: project_id.to_string(),
-            milestone_id: updated.id.clone(),
+            initiative_id: updated.id.clone(),
             status: updated.status.as_str().to_string(),
         });
         Ok(updated)
     }
 
-    pub fn delete_milestone(
+    pub fn delete_initiative(
         &self,
         project_id: &str,
-        milestone_id: &str,
+        initiative_id: &str,
     ) -> Result<bool, StudioError> {
         let _ = self.get_project(project_id)?;
-        let deleted = self.store_delete_milestone(project_id, milestone_id)?;
+        let deleted = self.store_delete_initiative(project_id, initiative_id)?;
         if deleted {
-            self.emit(StudioEvent::MilestoneUpdated {
+            self.emit(StudioEvent::InitiativeUpdated {
                 project_id: project_id.to_string(),
-                milestone_id: milestone_id.to_string(),
+                initiative_id: initiative_id.to_string(),
                 status: "deleted".to_string(),
             });
         }
@@ -1035,23 +1084,23 @@ impl StudioEngine {
     pub fn list_change_requests(
         &self,
         project_id: &str,
-        milestone_id: Option<&str>,
+        initiative_id: Option<&str>,
         status: Option<StudioChangeRequestStatus>,
     ) -> Result<Vec<StudioChangeRequest>, StudioError> {
-        self.list_change_requests_filtered(project_id, milestone_id, None, status)
+        self.list_change_requests_filtered(project_id, initiative_id, None, status)
     }
 
     pub fn list_change_requests_filtered(
         &self,
         project_id: &str,
-        milestone_id: Option<&str>,
+        initiative_id: Option<&str>,
         epic_id: Option<&str>,
         status: Option<StudioChangeRequestStatus>,
     ) -> Result<Vec<StudioChangeRequest>, StudioError> {
         let _ = self.get_project(project_id)?;
         let mut items = self.store_list_change_requests(project_id, status)?;
-        if let Some(mid) = milestone_id.map(str::trim).filter(|s| !s.is_empty()) {
-            items.retain(|cr| cr.milestone_id.as_deref() == Some(mid));
+        if let Some(mid) = initiative_id.map(str::trim).filter(|s| !s.is_empty()) {
+            items.retain(|cr| cr.initiative_id.as_deref() == Some(mid));
         }
         if let Some(eid) = epic_id.map(str::trim).filter(|s| !s.is_empty()) {
             items.retain(|cr| cr.epic_id.as_deref() == Some(eid));
@@ -1132,7 +1181,7 @@ impl StudioEngine {
     pub fn create_change_request(
         &self,
         project_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
         title: &str,
         brief: &str,
         acceptance_criteria: Vec<String>,
@@ -1140,7 +1189,7 @@ impl StudioEngine {
     ) -> Result<StudioChangeRequest, StudioError> {
         self.create_change_request_with_meta(
             project_id,
-            milestone_id,
+            initiative_id,
             title,
             brief,
             acceptance_criteria,
@@ -1157,7 +1206,7 @@ impl StudioEngine {
     pub fn create_change_request_with_meta(
         &self,
         project_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
         title: &str,
         brief: &str,
         acceptance_criteria: Vec<String>,
@@ -1170,7 +1219,7 @@ impl StudioEngine {
     ) -> Result<StudioChangeRequest, StudioError> {
         self.create_change_request_in_repo(
             project_id,
-            milestone_id,
+            initiative_id,
             None,
             title,
             brief,
@@ -1197,7 +1246,7 @@ impl StudioEngine {
     pub fn create_change_request_in_repo(
         &self,
         project_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
         repo_alias: Option<String>,
         title: &str,
         brief: &str,
@@ -1211,7 +1260,7 @@ impl StudioEngine {
     ) -> Result<StudioChangeRequest, StudioError> {
         self.create_change_request_internal(
             project_id,
-            milestone_id,
+            initiative_id,
             repo_alias,
             None,
             title,
@@ -1230,7 +1279,7 @@ impl StudioEngine {
     fn create_change_request_internal(
         &self,
         project_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
         repo_alias: Option<String>,
         source_review_id: Option<String>,
         title: &str,
@@ -1250,14 +1299,14 @@ impl StudioEngine {
                 "change request title must not be empty".to_string(),
             ));
         }
-        if let Some(mid) = milestone_id
+        if let Some(mid) = initiative_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
             let _ = self
-                .store_get_milestone(project_id, mid)?
-                .ok_or_else(|| StudioError::NotFound(format!("milestone '{mid}'")))?;
+                .store_get_initiative(project_id, mid)?
+                .ok_or_else(|| StudioError::NotFound(format!("initiative '{mid}'")))?;
         }
         let normalized_repo =
             crate::board_store::normalize_optional_repo_alias(repo_alias.as_deref())?;
@@ -1276,7 +1325,7 @@ impl StudioEngine {
         let cr = self.store_create_change_request(NewStudioChangeRequest {
             id: new_prefixed_id("scr")?,
             project_id: project_id.to_string(),
-            milestone_id: milestone_id.and_then(|m| {
+            initiative_id: initiative_id.and_then(|m| {
                 let t = m.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
@@ -1427,8 +1476,29 @@ impl StudioEngine {
         subtask_id: &str,
         mut patch: StudioCrSubtaskPatch,
     ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
-        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        let existing = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        let status_changed = patch.status.is_some();
         if let Some(status) = patch.status {
+            if existing.status == StudioSubtaskStatus::Running
+                && status != StudioSubtaskStatus::Running
+            {
+                return Err(StudioError::Conflict(
+                    "pause or stop the running subtask before changing its status".to_string(),
+                ));
+            }
+            if status == StudioSubtaskStatus::Running
+                && existing.status != StudioSubtaskStatus::Running
+            {
+                return Err(StudioError::Conflict(
+                    "use start or resume to run a subtask".to_string(),
+                ));
+            }
             patch.completed_at_ms = Some(if status == StudioSubtaskStatus::Completed {
                 Some(meerai_core::env::now_millis() as i64)
             } else {
@@ -1438,14 +1508,74 @@ impl StudioEngine {
         let st = self
             .update_cr_subtask(project_id, subtask_id, patch)?
             .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
-        self.emit(StudioEvent::ChangeRequestUpdated {
-            project_id: project_id.to_string(),
-            change_request_id: cr.id.clone(),
-            status: cr.status.as_str().to_string(),
-        });
-        let updated_cr = self
+        let mut updated_cr = self
             .store_get_change_request(project_id, cr_id)?
             .unwrap_or(cr);
+        let mut started_review = false;
+        let mut started_queue = false;
+        if status_changed {
+            let latest_subtasks = self.list_cr_subtasks(project_id, cr_id)?;
+            let any_running = latest_subtasks
+                .iter()
+                .any(|s| s.status == StudioSubtaskStatus::Running);
+            let all_non_review_done = !latest_subtasks.is_empty()
+                && latest_subtasks
+                    .iter()
+                    .filter(|s| s.kind != StudioSubtaskKind::Review)
+                    .all(|s| s.status == StudioSubtaskStatus::Completed);
+            if updated_cr.status == StudioChangeRequestStatus::InProgress && !any_running {
+                let target_status = if all_non_review_done {
+                    StudioChangeRequestStatus::InReview
+                } else {
+                    StudioChangeRequestStatus::Paused
+                };
+                updated_cr = self
+                    .store_update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(target_status),
+                            column_id: Some(None),
+                            attention_reason: all_non_review_done.then_some(None),
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap_or(updated_cr);
+                started_review = all_non_review_done;
+                started_queue = true;
+            } else if updated_cr.status == StudioChangeRequestStatus::InReview
+                && !any_running
+                && !all_non_review_done
+                && st.kind != StudioSubtaskKind::Review
+            {
+                updated_cr = self
+                    .store_update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::Paused),
+                            column_id: Some(None),
+                            last_review_verdict: Some(None),
+                            last_review_summary: Some(None),
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap_or(updated_cr);
+                started_review = true;
+                started_queue = true;
+            }
+        }
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: updated_cr.id.clone(),
+            status: updated_cr.status.as_str().to_string(),
+        });
+        if started_review {
+            self.try_start_next_pending_review(project_id);
+        }
+        if started_queue {
+            self.try_start_next_queued_cr(project_id);
+        }
         Ok((updated_cr, st))
     }
 
@@ -1757,6 +1887,51 @@ impl StudioEngine {
                 patch.status = Some(StudioChangeRequestStatus::Planned);
             }
         }
+        let mut halted_active = false;
+        if let Some(next_status) = patch.status {
+            let moving_away_from_active = (prev.status == StudioChangeRequestStatus::InProgress
+                && matches!(
+                    next_status,
+                    StudioChangeRequestStatus::Planned
+                        | StudioChangeRequestStatus::Queued
+                        | StudioChangeRequestStatus::Paused
+                        | StudioChangeRequestStatus::InReview
+                ))
+                || (prev.status == StudioChangeRequestStatus::InReview
+                    && matches!(
+                        next_status,
+                        StudioChangeRequestStatus::Planned
+                            | StudioChangeRequestStatus::Queued
+                            | StudioChangeRequestStatus::Paused
+                    ));
+            if moving_away_from_active {
+                let jobs = self.list_cr_jobs(project_id, cr_id)?;
+                for job in jobs {
+                    if matches!(
+                        job.status,
+                        meerai_store::StudioJobStatus::Queued
+                            | meerai_store::StudioJobStatus::Running
+                    ) {
+                        let _ = self.cancel_job(project_id, &job.id);
+                        halted_active = true;
+                    }
+                }
+                let subtasks = self.list_cr_subtasks(project_id, cr_id)?;
+                for st in subtasks {
+                    if st.status == StudioSubtaskStatus::Running {
+                        let _ = self.update_cr_subtask(
+                            project_id,
+                            &st.id,
+                            StudioCrSubtaskPatch {
+                                status: Some(StudioSubtaskStatus::Paused),
+                                ..Default::default()
+                            },
+                        );
+                        halted_active = true;
+                    }
+                }
+            }
+        }
         let updated = self
             .store_update_change_request(project_id, cr_id, patch)?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
@@ -1781,7 +1956,10 @@ impl StudioEngine {
             change_request_id: updated.id.clone(),
             status: updated.status.as_str().to_string(),
         });
-        if prev.status == StudioChangeRequestStatus::InProgress
+        if halted_active {
+            self.try_start_next_pending_review(project_id);
+            self.try_start_next_queued_cr(project_id);
+        } else if prev.status == StudioChangeRequestStatus::InProgress
             && matches!(
                 updated.status,
                 StudioChangeRequestStatus::InReview
@@ -2319,6 +2497,7 @@ impl StudioEngine {
                                     && matches!(
                                         s.status,
                                         StudioSubtaskStatus::Failed
+                                            | StudioSubtaskStatus::Paused
                                             | StudioSubtaskStatus::Cancelled
                                     ))
                             })
@@ -3068,7 +3247,7 @@ impl StudioEngine {
                     project_id,
                     &st.id,
                     StudioCrSubtaskPatch {
-                        status: Some(StudioSubtaskStatus::Cancelled),
+                        status: Some(StudioSubtaskStatus::Paused),
                         ..Default::default()
                     },
                 );
@@ -3261,7 +3440,9 @@ impl StudioEngine {
                 s.kind == StudioSubtaskKind::Review
                     && matches!(
                         s.status,
-                        StudioSubtaskStatus::Failed | StudioSubtaskStatus::Cancelled
+                        StudioSubtaskStatus::Failed
+                            | StudioSubtaskStatus::Paused
+                            | StudioSubtaskStatus::Cancelled
                     )
             });
         if only_review_remaining {
@@ -3371,6 +3552,7 @@ impl StudioEngine {
                     && matches!(
                         s.status,
                         StudioSubtaskStatus::Failed
+                            | StudioSubtaskStatus::Paused
                             | StudioSubtaskStatus::Cancelled
                             | StudioSubtaskStatus::Pending
                     )
@@ -3522,7 +3704,9 @@ impl StudioEngine {
                 if !gated_ids.contains(&st.id)
                     && matches!(
                         st.status,
-                        StudioSubtaskStatus::Cancelled | StudioSubtaskStatus::Failed
+                        StudioSubtaskStatus::Paused
+                            | StudioSubtaskStatus::Cancelled
+                            | StudioSubtaskStatus::Failed
                     )
                 {
                     let _ = self.update_cr_subtask(
@@ -3556,7 +3740,9 @@ impl StudioEngine {
             for st in &subtasks {
                 if matches!(
                     st.status,
-                    StudioSubtaskStatus::Cancelled | StudioSubtaskStatus::Failed
+                    StudioSubtaskStatus::Paused
+                        | StudioSubtaskStatus::Cancelled
+                        | StudioSubtaskStatus::Failed
                 ) {
                     let _ = self.update_cr_subtask(
                         project_id,
@@ -3701,20 +3887,20 @@ impl StudioEngine {
     pub fn handoff_initiative_to_pm(
         &self,
         project_id: &str,
-        milestone_id: &str,
+        initiative_id: &str,
         brief: &str,
         constraints: Vec<String>,
     ) -> Result<serde_json::Value, StudioError> {
         let _ = self.get_project(project_id)?;
-        let milestone_id = milestone_id.trim();
-        if milestone_id.is_empty() {
+        let initiative_id = initiative_id.trim();
+        if initiative_id.is_empty() {
             return Err(StudioError::InvalidInput(
-                "milestone_id is required".to_string(),
+                "initiative_id is required".to_string(),
             ));
         }
         let mut ms = self
-            .store_get_milestone(project_id, milestone_id)?
-            .ok_or_else(|| StudioError::NotFound(format!("initiative '{milestone_id}'")))?;
+            .store_get_initiative(project_id, initiative_id)?
+            .ok_or_else(|| StudioError::NotFound(format!("initiative '{initiative_id}'")))?;
         if !constraints.is_empty() {
             let mut merged = ms.constraints.clone();
             for item in constraints {
@@ -3724,10 +3910,10 @@ impl StudioEngine {
                 }
             }
             if merged.len() != ms.constraints.len() {
-                ms = self.update_milestone(
+                ms = self.update_initiative(
                     project_id,
-                    milestone_id,
-                    StudioMilestonePatch {
+                    initiative_id,
+                    StudioInitiativePatch {
                         constraints: Some(merged),
                         ..Default::default()
                     },
@@ -3779,7 +3965,7 @@ impl StudioEngine {
         }
         Ok(serde_json::json!({
             "threadId": thread.id,
-            "milestoneId": ms.id,
+            "initiativeId": ms.id,
             "title": title,
             "status": "dispatched",
         }))
@@ -3796,6 +3982,66 @@ impl StudioEngine {
         self.retry_cr_subtask_internal(project_id, cr_id, subtask_id, guidance, fresh_session, true)
     }
 
+    pub fn resume_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        guidance: Option<&str>,
+        fresh_session: bool,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot resume a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        match subtask.status {
+            StudioSubtaskStatus::Paused
+            | StudioSubtaskStatus::Cancelled
+            | StudioSubtaskStatus::Failed => {}
+            StudioSubtaskStatus::Pending => {
+                return Err(StudioError::Conflict(format!(
+                    "subtask '{}' is pending; use start instead",
+                    subtask.id
+                )));
+            }
+            StudioSubtaskStatus::Running => {
+                return Err(StudioError::Conflict(
+                    "subtask is already running".to_string(),
+                ));
+            }
+            StudioSubtaskStatus::Completed => {
+                return Err(StudioError::Conflict(
+                    "subtask is already completed".to_string(),
+                ));
+            }
+            other => {
+                return Err(StudioError::Conflict(format!(
+                    "subtask '{}' cannot be resumed while {}",
+                    subtask.id,
+                    other.as_str()
+                )));
+            }
+        }
+        self.launch_cr_subtask_internal(
+            project_id,
+            cr_id,
+            subtask_id,
+            SubtaskLaunchKind::Resume,
+            guidance,
+            fresh_session,
+            true,
+        )
+    }
+
     pub(crate) fn retry_cr_subtask_internal(
         &self,
         project_id: &str,
@@ -3805,12 +4051,35 @@ impl StudioEngine {
         fresh_session: bool,
         clear_rate_limit_retries: bool,
     ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        self.launch_cr_subtask_internal(
+            project_id,
+            cr_id,
+            subtask_id,
+            SubtaskLaunchKind::Retry,
+            guidance,
+            fresh_session,
+            clear_rate_limit_retries,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_cr_subtask_internal(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        kind: SubtaskLaunchKind,
+        guidance: Option<&str>,
+        fresh_session: bool,
+        clear_rate_limit_retries: bool,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
         let _ = self.get_project(project_id)?;
         let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         if cr.status == StudioChangeRequestStatus::Applied {
-            return Err(StudioError::Conflict(
-                "cannot retry a subtask on an already applied change request".to_string(),
-            ));
+            return Err(StudioError::Conflict(format!(
+                "cannot {} a subtask on an already applied change request",
+                kind.verb()
+            )));
         }
         let subtask = subtasks
             .iter()
@@ -3904,6 +4173,7 @@ impl StudioEngine {
                 cr_id,
                 StudioChangeRequestPatch {
                     status: Some(target_cr_status),
+                    attention_reason: Some(None),
                     column_id: Some(None),
                     execution_mode: Some(effective_mode),
                     base_checkpoint_id: Some(Some(base_cp_id)),
@@ -3939,7 +4209,11 @@ impl StudioEngine {
             self.clear_subtask_rate_limit_attempts(&subtask.id);
         }
         let dispatch_prompt = match guidance.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(note) => format!("{}\n\nRetry guidance:\n{note}", subtask.prompt_text),
+            Some(note) => format!(
+                "{}\n\n{}\n{note}",
+                subtask.prompt_text,
+                kind.guidance_header()
+            ),
             None => subtask.prompt_text.clone(),
         };
         let job = self.dispatch_cr_subtask_job_with_resume(
@@ -3975,18 +4249,22 @@ impl StudioEngine {
             "decision",
             "operator",
             format!(
-                "Retrying subtask '{}' ({})",
-                updated_subtask.title, updated_subtask.role_id
+                "{} subtask '{}' ({})",
+                kind.log_prefix(),
+                updated_subtask.title,
+                updated_subtask.role_id
             ),
         );
         let _ = self.store_append_cr_history(
             project_id,
             cr_id,
             "operator",
-            "subtask_retried",
+            kind.history_kind(),
             format!(
-                "Retried subtask \"{}\" ({})",
-                updated_subtask.title, updated_subtask.role_id
+                "{} subtask \"{}\" ({})",
+                kind.history_prefix(),
+                updated_subtask.title,
+                updated_subtask.role_id
             ),
         );
         self.emit(StudioEvent::ChangeRequestUpdated {
@@ -4024,7 +4302,15 @@ impl StudioEngine {
                 subtask.status.as_str()
             )));
         }
-        self.retry_cr_subtask_internal(project_id, cr_id, subtask_id, guidance, true, true)
+        self.launch_cr_subtask_internal(
+            project_id,
+            cr_id,
+            subtask_id,
+            SubtaskLaunchKind::Start,
+            guidance,
+            true,
+            true,
+        )
     }
 
     pub fn stop_cr_subtask(
@@ -4048,8 +4334,22 @@ impl StudioEngine {
             .ok_or_else(|| {
                 StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
             })?;
-        if subtask.status != StudioSubtaskStatus::Running {
-            return Err(StudioError::Conflict("subtask is not running".to_string()));
+        if pause {
+            if subtask.status != StudioSubtaskStatus::Running {
+                return Err(StudioError::Conflict("subtask is not running".to_string()));
+            }
+        } else if !matches!(
+            subtask.status,
+            StudioSubtaskStatus::Running
+                | StudioSubtaskStatus::Paused
+                | StudioSubtaskStatus::WaitingApproval
+                | StudioSubtaskStatus::WaitingQuestion
+        ) {
+            return Err(StudioError::Conflict(format!(
+                "subtask '{}' cannot be stopped while {}",
+                subtask.id,
+                subtask.status.as_str()
+            )));
         }
         let jobs = self.list_cr_jobs(project_id, cr_id)?;
         for job in Self::jobs_for_subtask(&jobs, &subtask) {
@@ -4060,12 +4360,17 @@ impl StudioEngine {
                 let _ = self.cancel_job(project_id, &job.id);
             }
         }
+        let target_status = if pause {
+            StudioSubtaskStatus::Paused
+        } else {
+            StudioSubtaskStatus::Cancelled
+        };
         let updated_subtask = self
             .update_cr_subtask(
                 project_id,
                 &subtask.id,
                 StudioCrSubtaskPatch {
-                    status: Some(StudioSubtaskStatus::Cancelled),
+                    status: Some(target_status),
                     ..Default::default()
                 },
             )?
@@ -4131,8 +4436,10 @@ impl StudioEngine {
             change_request_id: cr_id.to_string(),
             status: updated_cr.status.as_str().to_string(),
         });
-        if should_pause_cr {
+        if should_pause_cr || subtask.kind == StudioSubtaskKind::Review {
             self.try_start_next_pending_review(project_id);
+        }
+        if should_pause_cr {
             self.try_start_next_queued_cr(project_id);
         }
         Ok((updated_cr, updated_subtask))
@@ -4197,18 +4504,35 @@ impl StudioEngine {
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
-        let remaining_running = self
-            .list_cr_subtasks(project_id, cr_id)?
-            .into_iter()
+        let latest_subtasks = self.list_cr_subtasks(project_id, cr_id)?;
+        let remaining_running = latest_subtasks
+            .iter()
             .any(|s| s.status == StudioSubtaskStatus::Running);
-        let should_pause_cr =
-            cr.status == StudioChangeRequestStatus::InProgress && !remaining_running;
-        let updated_cr = if should_pause_cr {
+        let all_pending = latest_subtasks
+            .iter()
+            .all(|s| s.status == StudioSubtaskStatus::Pending);
+        let next_cr_status = if !remaining_running
+            && matches!(
+                cr.status,
+                StudioChangeRequestStatus::InProgress | StudioChangeRequestStatus::Paused
+            ) {
+            if all_pending && cr.worktree_path.is_none() && cr.base_checkpoint_id.is_none() {
+                Some(StudioChangeRequestStatus::Planned)
+            } else if cr.status == StudioChangeRequestStatus::InProgress {
+                Some(StudioChangeRequestStatus::Paused)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let paused_or_planned = next_cr_status.is_some();
+        let updated_cr = if let Some(target_status) = next_cr_status {
             self.store_update_change_request(
                 project_id,
                 cr_id,
                 StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::Paused),
+                    status: Some(target_status),
                     column_id: Some(None),
                     ..Default::default()
                 },
@@ -4242,7 +4566,7 @@ impl StudioEngine {
             change_request_id: cr_id.to_string(),
             status: updated_cr.status.as_str().to_string(),
         });
-        if should_pause_cr {
+        if paused_or_planned {
             self.try_start_next_pending_review(project_id);
             self.try_start_next_queued_cr(project_id);
         }
@@ -4500,6 +4824,7 @@ impl StudioEngine {
                 st.status,
                 StudioSubtaskStatus::Pending
                     | StudioSubtaskStatus::Running
+                    | StudioSubtaskStatus::Paused
                     | StudioSubtaskStatus::WaitingApproval
                     | StudioSubtaskStatus::WaitingQuestion
             ) {
@@ -4583,7 +4908,7 @@ impl StudioEngine {
         &self,
         project_id: &str,
         review_id: &str,
-        milestone_id: Option<String>,
+        initiative_id: Option<String>,
     ) -> Result<StudioChangeRequest, StudioError> {
         let project = self.get_project(project_id)?;
         let review = self
@@ -4605,7 +4930,7 @@ impl StudioEngine {
         let _ = project;
         self.create_change_request_internal(
             project_id,
-            milestone_id,
+            initiative_id,
             None,
             Some(review.id.clone()),
             &title,
@@ -4709,7 +5034,9 @@ impl StudioEngine {
             s.kind != StudioSubtaskKind::Review
                 && matches!(
                     s.status,
-                    StudioSubtaskStatus::Completed | StudioSubtaskStatus::Running
+                    StudioSubtaskStatus::Completed
+                        | StudioSubtaskStatus::Running
+                        | StudioSubtaskStatus::Paused
                 )
         });
         if effective_mode == StudioExecutionMode::CheckpointDirect {
@@ -5023,7 +5350,7 @@ impl StudioEngine {
                     project_id,
                     &st.id,
                     StudioCrSubtaskPatch {
-                        status: Some(StudioSubtaskStatus::Cancelled),
+                        status: Some(StudioSubtaskStatus::Paused),
                         ..Default::default()
                     },
                 );
@@ -5120,7 +5447,7 @@ impl StudioEngine {
                     project_id,
                     &st.id,
                     StudioCrSubtaskPatch {
-                        status: Some(StudioSubtaskStatus::Cancelled),
+                        status: Some(StudioSubtaskStatus::Paused),
                         ..Default::default()
                     },
                 );
@@ -5247,7 +5574,9 @@ impl StudioEngine {
             .filter(|s| {
                 matches!(
                     s.status,
-                    StudioSubtaskStatus::Failed | StudioSubtaskStatus::Cancelled
+                    StudioSubtaskStatus::Failed
+                        | StudioSubtaskStatus::Paused
+                        | StudioSubtaskStatus::Cancelled
                 )
             })
             .cloned();
@@ -7160,18 +7489,77 @@ mod tests {
         let wt_path = PathBuf::from(started_cr.worktree_path.clone().unwrap());
         assert!(wt_path.is_dir());
 
-        let (paused_cr, stopped_st) = engine
+        let (paused_cr, paused_st) = engine
             .stop_cr_subtask(&proj.id, &cr.id, &st.id, true)
             .unwrap();
         assert_eq!(paused_cr.status, StudioChangeRequestStatus::Paused);
-        assert_eq!(stopped_st.status, StudioSubtaskStatus::Cancelled);
-        assert_eq!(stopped_st.job_id.as_deref(), Some(first_job_id.as_str()));
+        assert_eq!(paused_st.status, StudioSubtaskStatus::Paused);
+        assert_eq!(paused_st.job_id.as_deref(), Some(first_job_id.as_str()));
+
+        let err = engine
+            .patch_cr_subtask(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Running),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, StudioError::Conflict(_)));
 
         let (resumed_cr, resumed_st) = engine
-            .retry_cr_subtask(&proj.id, &cr.id, &st.id, Some("Keep going"), false)
+            .resume_cr_subtask(&proj.id, &cr.id, &st.id, Some("Keep going"), false)
             .unwrap();
         assert_eq!(resumed_cr.status, StudioChangeRequestStatus::InProgress);
         assert_eq!(resumed_st.status, StudioSubtaskStatus::Running);
+        let resumed_job_id = resumed_st.job_id.clone().unwrap();
+
+        let err = engine
+            .patch_cr_subtask(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Completed),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(err, StudioError::Conflict(_)));
+
+        let (_, stopped_st) = engine
+            .stop_cr_subtask(&proj.id, &cr.id, &st.id, false)
+            .unwrap();
+        assert_eq!(stopped_st.status, StudioSubtaskStatus::Cancelled);
+        assert_eq!(stopped_st.job_id.as_deref(), Some(resumed_job_id.as_str()));
+
+        let (restarted_cr, restarted_st) = engine
+            .resume_cr_subtask(&proj.id, &cr.id, &st.id, Some("Resume stopped"), false)
+            .unwrap();
+        assert_eq!(restarted_cr.status, StudioChangeRequestStatus::InProgress);
+        assert_eq!(restarted_st.status, StudioSubtaskStatus::Running);
+
+        let moved_cr = engine
+            .update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Planned),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(moved_cr.status, StudioChangeRequestStatus::Planned);
+        assert_eq!(
+            engine
+                .get_cr_subtask(&proj.id, &st.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            StudioSubtaskStatus::Paused
+        );
 
         engine.append_cr_log_for_task(
             &proj.id,
@@ -7179,11 +7567,51 @@ mod tests {
             "info",
             "gameplay-coder",
             "subtask log line",
-            resumed_st.job_id.clone(),
+            restarted_st.job_id.clone(),
             Some(st.id.clone()),
         );
+        let paused_job_id = engine
+            .get_cr_subtask(&proj.id, &st.id)
+            .unwrap()
+            .unwrap()
+            .job_id
+            .unwrap();
+        let paused_job = engine
+            .store()
+            .studio()
+            .get_job(&paused_job_id)
+            .unwrap()
+            .unwrap();
+        let paused_params: serde_json::Value =
+            serde_json::from_str(&paused_job.params_json).unwrap();
+        engine.finish_job_failed(
+            &proj.id,
+            &paused_job_id,
+            "gameplay-coder",
+            paused_params,
+            "turn aborted (User)".to_string(),
+        );
+        assert_eq!(
+            engine
+                .store()
+                .studio()
+                .get_job(&paused_job_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            meerai_store::StudioJobStatus::Cancelled
+        );
+        assert_eq!(
+            engine
+                .get_cr_subtask(&proj.id, &st.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            StudioSubtaskStatus::Paused
+        );
+
         let (reset_cr, reset_st) = engine.reset_cr_subtask(&proj.id, &cr.id, &st.id).unwrap();
-        assert_eq!(reset_cr.status, StudioChangeRequestStatus::Paused);
+        assert_eq!(reset_cr.status, StudioChangeRequestStatus::Planned);
         assert_eq!(reset_st.status, StudioSubtaskStatus::Pending);
         assert!(reset_st.job_id.is_none());
         assert!(reset_st.handoff_note.is_none());

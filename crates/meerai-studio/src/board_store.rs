@@ -182,7 +182,7 @@ macro_rules! board_enum {
     };
 }
 
-board_enum!(StudioMilestoneStatus {
+board_enum!(StudioInitiativeStatus {
     Planned => "planned",
     Active => "active",
     Completed => "completed",
@@ -327,6 +327,7 @@ impl StudioExecutionMode {
 board_enum!(StudioSubtaskStatus {
     Pending => "pending",
     Running => "running",
+    Paused => "paused",
     WaitingApproval => "waiting_approval",
     WaitingQuestion => "waiting_question",
     Completed => "completed",
@@ -417,7 +418,7 @@ board_enum!(StudioAuthorKind {
 });
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioMilestone {
+pub struct StudioInitiative {
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -428,7 +429,7 @@ pub struct StudioMilestone {
     pub non_goals: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
-    pub status: StudioMilestoneStatus,
+    pub status: StudioInitiativeStatus,
     pub sort_order: i64,
     pub target_date: Option<String>,
     pub created_at_ms: i64,
@@ -436,7 +437,7 @@ pub struct StudioMilestone {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewStudioMilestone {
+pub struct NewStudioInitiative {
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -444,19 +445,19 @@ pub struct NewStudioMilestone {
     pub goals: Vec<String>,
     pub non_goals: Vec<String>,
     pub constraints: Vec<String>,
-    pub status: StudioMilestoneStatus,
+    pub status: StudioInitiativeStatus,
     pub sort_order: i64,
     pub target_date: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StudioMilestonePatch {
+pub struct StudioInitiativePatch {
     pub title: Option<String>,
     pub description: Option<String>,
     pub goals: Option<Vec<String>>,
     pub non_goals: Option<Vec<String>>,
     pub constraints: Option<Vec<String>>,
-    pub status: Option<StudioMilestoneStatus>,
+    pub status: Option<StudioInitiativeStatus>,
     pub sort_order: Option<i64>,
     pub target_date: Option<Option<String>>,
 }
@@ -465,7 +466,7 @@ pub struct StudioMilestonePatch {
 pub struct StudioEpic {
     pub id: String,
     pub project_id: String,
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub status: StudioEpicStatus,
@@ -481,7 +482,7 @@ pub struct StudioEpic {
 pub struct NewStudioEpic {
     pub id: String,
     pub project_id: String,
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub status: StudioEpicStatus,
@@ -492,7 +493,7 @@ pub struct NewStudioEpic {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudioEpicPatch {
-    pub milestone_id: Option<Option<String>>,
+    pub initiative_id: Option<Option<String>>,
     pub title: Option<String>,
     pub brief: Option<String>,
     pub status: Option<StudioEpicStatus>,
@@ -515,7 +516,7 @@ pub struct StudioChangeRequest {
     pub id: String,
     pub project_id: String,
     pub issue_key: String,
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -578,7 +579,7 @@ impl StudioChangeRequest {
 pub struct NewStudioChangeRequest {
     pub id: String,
     pub project_id: String,
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     pub epic_id: Option<String>,
     pub repo_alias: Option<String>,
     pub source_review_id: Option<String>,
@@ -603,7 +604,7 @@ pub struct NewStudioChangeRequest {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StudioChangeRequestPatch {
-    pub milestone_id: Option<Option<String>>,
+    pub initiative_id: Option<Option<String>>,
     pub epic_id: Option<Option<String>>,
     pub repo_alias: Option<Option<String>>,
     pub title: Option<String>,
@@ -745,8 +746,8 @@ struct PlanFile {
     repo_issue_numbers: BTreeMap<String, u32>,
     #[serde(default)]
     columns: Vec<StudioBoardColumn>,
-    #[serde(default, alias = "initiatives")]
-    milestones: Vec<StoredMilestone>,
+    #[serde(default)]
+    initiatives: Vec<StoredInitiative>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     epics: Vec<StoredEpic>,
     #[serde(default)]
@@ -760,7 +761,7 @@ impl Default for PlanFile {
             next_issue_number: DEFAULT_FIRST_ISSUE_NUMBER,
             repo_issue_numbers: BTreeMap::new(),
             columns: Vec::new(),
-            milestones: Vec::new(),
+            initiatives: Vec::new(),
             epics: Vec::new(),
             change_requests: Vec::new(),
         }
@@ -769,7 +770,7 @@ impl Default for PlanFile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredMilestone {
+struct StoredInitiative {
     id: String,
     title: String,
     #[serde(default)]
@@ -780,8 +781,8 @@ struct StoredMilestone {
     non_goals: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     constraints: Vec<String>,
-    #[serde(default = "default_milestone_status")]
-    status: StudioMilestoneStatus,
+    #[serde(default = "default_initiative_status")]
+    status: StudioInitiativeStatus,
     #[serde(default)]
     sort_order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -797,7 +798,7 @@ struct StoredMilestone {
 struct StoredEpic {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    milestone_id: Option<String>,
+    initiative_id: Option<String>,
     title: String,
     #[serde(default)]
     brief: String,
@@ -819,8 +820,8 @@ fn default_epic_status() -> StudioEpicStatus {
     StudioEpicStatus::Planned
 }
 
-fn default_milestone_status() -> StudioMilestoneStatus {
-    StudioMilestoneStatus::Planned
+fn default_initiative_status() -> StudioInitiativeStatus {
+    StudioInitiativeStatus::Planned
 }
 
 fn default_cr_status() -> StudioChangeRequestStatus {
@@ -858,7 +859,7 @@ struct StoredChangeRequest {
     #[serde(default)]
     issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    milestone_id: Option<String>,
+    initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1073,7 +1074,7 @@ fn load_plan_file(root: &Path) -> Result<PlanFile, StudioError> {
 
 fn save_plan_file(root: &Path, plan: &mut PlanFile) -> Result<(), StudioError> {
     plan.schema_version = PORTABLE_SCHEMA_VERSION;
-    plan.milestones.sort_by(|a, b| {
+    plan.initiatives.sort_by(|a, b| {
         (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
     });
     plan.epics.sort_by(|a, b| {
@@ -1167,8 +1168,8 @@ fn save_reviews_file(root: &Path, reviews: &mut ReviewsFile) -> Result<(), Studi
     write_file_atomic(&reviews_path(root), json.as_bytes())
 }
 
-fn hydrate_milestone(project_id: &str, m: StoredMilestone) -> StudioMilestone {
-    StudioMilestone {
+fn hydrate_initiative(project_id: &str, m: StoredInitiative) -> StudioInitiative {
+    StudioInitiative {
         id: m.id,
         project_id: project_id.to_string(),
         title: m.title,
@@ -1188,7 +1189,7 @@ fn hydrate_epic(project_id: &str, e: StoredEpic) -> StudioEpic {
     StudioEpic {
         id: e.id,
         project_id: project_id.to_string(),
-        milestone_id: e.milestone_id,
+        initiative_id: e.initiative_id,
         title: e.title,
         brief: e.brief,
         status: e.status,
@@ -1221,7 +1222,7 @@ fn hydrate_cr(
         id: cr.id,
         project_id: project_id.to_string(),
         issue_key,
-        milestone_id: cr.milestone_id,
+        initiative_id: cr.initiative_id,
         epic_id: cr.epic_id,
         repo_alias: cr.repo_alias,
         source_review_id: cr.source_review_id,
@@ -1519,33 +1520,33 @@ impl StudioEngine {
         })
     }
 
-    pub(crate) fn store_list_milestones(
+    pub(crate) fn store_list_initiatives(
         &self,
         project_id: &str,
-    ) -> Result<Vec<StudioMilestone>, StudioError> {
+    ) -> Result<Vec<StudioInitiative>, StudioError> {
         let root = self.project_root_for_board(project_id)?;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            plan.milestones.sort_by(|a, b| {
+            plan.initiatives.sort_by(|a, b| {
                 (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
             });
             Ok(plan
-                .milestones
+                .initiatives
                 .into_iter()
-                .map(|m| hydrate_milestone(project_id, m))
+                .map(|m| hydrate_initiative(project_id, m))
                 .collect())
         })
     }
 
-    pub(crate) fn store_create_milestone(
+    pub(crate) fn store_create_initiative(
         &self,
-        input: NewStudioMilestone,
-    ) -> Result<StudioMilestone, StudioError> {
+        input: NewStudioInitiative,
+    ) -> Result<StudioInitiative, StudioError> {
         let root = self.project_root_for_board(&input.project_id)?;
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            let stored = StoredMilestone {
+            let stored = StoredInitiative {
                 id: input.id,
                 title: input.title,
                 description: input.description,
@@ -1558,40 +1559,40 @@ impl StudioEngine {
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-            let out = hydrate_milestone(&input.project_id, stored.clone());
-            plan.milestones.push(stored);
+            let out = hydrate_initiative(&input.project_id, stored.clone());
+            plan.initiatives.push(stored);
             save_plan_file(&root, &mut plan)?;
             Ok(out)
         })
     }
 
-    pub(crate) fn store_get_milestone(
+    pub(crate) fn store_get_initiative(
         &self,
         project_id: &str,
         id: &str,
-    ) -> Result<Option<StudioMilestone>, StudioError> {
+    ) -> Result<Option<StudioInitiative>, StudioError> {
         let root = self.project_root_for_board(project_id)?;
         self.with_board_lock(|| {
             let plan = load_plan_file(&root)?;
             Ok(plan
-                .milestones
+                .initiatives
                 .into_iter()
                 .find(|m| m.id == id)
-                .map(|m| hydrate_milestone(project_id, m)))
+                .map(|m| hydrate_initiative(project_id, m)))
         })
     }
 
-    pub(crate) fn store_update_milestone(
+    pub(crate) fn store_update_initiative(
         &self,
         project_id: &str,
         id: &str,
-        patch: StudioMilestonePatch,
-    ) -> Result<Option<StudioMilestone>, StudioError> {
+        patch: StudioInitiativePatch,
+    ) -> Result<Option<StudioInitiative>, StudioError> {
         let root = self.project_root_for_board(project_id)?;
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            let Some(m) = plan.milestones.iter_mut().find(|m| m.id == id) else {
+            let Some(m) = plan.initiatives.iter_mut().find(|m| m.id == id) else {
                 return Ok(None);
             };
             if let Some(title) = patch.title {
@@ -1619,13 +1620,13 @@ impl StudioEngine {
                 m.target_date = target_date;
             }
             m.updated_at_ms = now;
-            let out = hydrate_milestone(project_id, m.clone());
+            let out = hydrate_initiative(project_id, m.clone());
             save_plan_file(&root, &mut plan)?;
             Ok(Some(out))
         })
     }
 
-    pub(crate) fn store_delete_milestone(
+    pub(crate) fn store_delete_initiative(
         &self,
         project_id: &str,
         id: &str,
@@ -1633,19 +1634,19 @@ impl StudioEngine {
         let root = self.project_root_for_board(project_id)?;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            let before = plan.milestones.len();
-            plan.milestones.retain(|m| m.id != id);
-            if plan.milestones.len() == before {
+            let before = plan.initiatives.len();
+            plan.initiatives.retain(|m| m.id != id);
+            if plan.initiatives.len() == before {
                 return Ok(false);
             }
             for epic in &mut plan.epics {
-                if epic.milestone_id.as_deref() == Some(id) {
-                    epic.milestone_id = None;
+                if epic.initiative_id.as_deref() == Some(id) {
+                    epic.initiative_id = None;
                 }
             }
             for cr in &mut plan.change_requests {
-                if cr.milestone_id.as_deref() == Some(id) {
-                    cr.milestone_id = None;
+                if cr.initiative_id.as_deref() == Some(id) {
+                    cr.initiative_id = None;
                 }
             }
             save_plan_file(&root, &mut plan)?;
@@ -1656,10 +1657,10 @@ impl StudioEngine {
     pub(crate) fn store_list_epics(
         &self,
         project_id: &str,
-        milestone_id: Option<&str>,
+        initiative_id: Option<&str>,
     ) -> Result<Vec<StudioEpic>, StudioError> {
         let root = self.project_root_for_board(project_id)?;
-        let filter = milestone_id.map(str::trim).filter(|s| !s.is_empty());
+        let filter = initiative_id.map(str::trim).filter(|s| !s.is_empty());
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             plan.epics.sort_by(|a, b| {
@@ -1668,7 +1669,7 @@ impl StudioEngine {
             Ok(plan
                 .epics
                 .into_iter()
-                .filter(|e| filter.is_none_or(|mid| e.milestone_id.as_deref() == Some(mid)))
+                .filter(|e| filter.is_none_or(|mid| e.initiative_id.as_deref() == Some(mid)))
                 .map(|e| hydrate_epic(project_id, e))
                 .collect())
         })
@@ -1698,14 +1699,14 @@ impl StudioEngine {
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            if let Some(ref mid) = input.milestone_id
-                && !plan.milestones.iter().any(|m| m.id == *mid)
+            if let Some(ref mid) = input.initiative_id
+                && !plan.initiatives.iter().any(|m| m.id == *mid)
             {
                 return Err(StudioError::NotFound(format!("initiative '{mid}'")));
             }
             let stored = StoredEpic {
                 id: input.id,
-                milestone_id: input.milestone_id,
+                initiative_id: input.initiative_id,
                 title: input.title,
                 brief: input.brief,
                 status: input.status,
@@ -1732,16 +1733,16 @@ impl StudioEngine {
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
-            if let Some(Some(ref mid)) = patch.milestone_id
-                && !plan.milestones.iter().any(|m| m.id == *mid)
+            if let Some(Some(ref mid)) = patch.initiative_id
+                && !plan.initiatives.iter().any(|m| m.id == *mid)
             {
                 return Err(StudioError::NotFound(format!("initiative '{mid}'")));
             }
             let Some(e) = plan.epics.iter_mut().find(|e| e.id == id) else {
                 return Ok(None);
             };
-            if let Some(milestone_id) = patch.milestone_id {
-                e.milestone_id = milestone_id;
+            if let Some(initiative_id) = patch.initiative_id {
+                e.initiative_id = initiative_id;
             }
             if let Some(title) = patch.title {
                 e.title = title;
@@ -1916,18 +1917,18 @@ impl StudioEngine {
                     .then_some(StudioChangeRequestStatus::InProgress),
                 live_execution_mode: None,
             };
-            let resolved_milestone_id = if let Some(ref eid) = input.epic_id {
+            let resolved_initiative_id = if let Some(ref eid) = input.epic_id {
                 let Some(epic) = plan.epics.iter().find(|e| e.id == *eid) else {
                     return Err(StudioError::NotFound(format!("epic '{eid}'")));
                 };
-                input.milestone_id.or_else(|| epic.milestone_id.clone())
+                input.initiative_id.or_else(|| epic.initiative_id.clone())
             } else {
-                input.milestone_id
+                input.initiative_id
             };
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
-                milestone_id: resolved_milestone_id,
+                initiative_id: resolved_initiative_id,
                 epic_id: input.epic_id,
                 repo_alias,
                 source_review_id: input.source_review_id,
@@ -2049,12 +2050,12 @@ impl StudioEngine {
                 }
                 None => None,
             };
-            let validated_epic_milestone = match patch.epic_id {
+            let validated_epic_initiative = match patch.epic_id {
                 Some(Some(ref eid)) => {
                     let Some(epic) = plan.epics.iter().find(|e| e.id == *eid) else {
                         return Err(StudioError::NotFound(format!("epic '{eid}'")));
                     };
-                    Some(epic.milestone_id.clone())
+                    Some(epic.initiative_id.clone())
                 }
                 _ => None,
             };
@@ -2072,20 +2073,20 @@ impl StudioEngine {
             let rt = runtime.change_requests.entry(id.to_string()).or_default();
             let is_entering_in_progress =
                 patch.status == Some(StudioChangeRequestStatus::InProgress);
-            if let Some(milestone_id) = patch.milestone_id
-                && cr.milestone_id != milestone_id
+            if let Some(initiative_id) = patch.initiative_id
+                && cr.initiative_id != initiative_id
             {
-                cr.milestone_id = milestone_id;
+                cr.initiative_id = initiative_id;
                 portable_changed = true;
             }
             if let Some(epic_id) = patch.epic_id
                 && cr.epic_id != epic_id
             {
                 cr.epic_id = epic_id;
-                if cr.milestone_id.is_none()
-                    && let Some(Some(epic_mid)) = validated_epic_milestone
+                if cr.initiative_id.is_none()
+                    && let Some(Some(epic_mid)) = validated_epic_initiative
                 {
-                    cr.milestone_id = Some(epic_mid);
+                    cr.initiative_id = Some(epic_mid);
                 }
                 portable_changed = true;
             }

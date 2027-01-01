@@ -163,10 +163,20 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     return (sessionCount: sessionCount, memCount: memCount);
   }
 
+  VoidCallback? _newChatCallback() {
+    final ws = widget.controller.currentWorkspace?.workspace;
+    final agent = widget.activeAgent;
+    if (ws == null || ws.isEmpty || agent == null) return null;
+    return () => unawaited(
+      widget.controller.createNewChat(workspace: ws, agentId: agent.id),
+    );
+  }
+
   Widget _buildLauncher(BuildContext context) {
     final total = widget.controller.totalAttentionCount;
     final hasAgent = widget.activeAgent != null;
     final counts = _agentCounts();
+    final newChat = _newChatCallback();
     final wsPath = widget.controller.currentWorkspace?.workspace ?? '';
     final agents = widget.controller.agents
         .where((a) => wsPath.isEmpty || a.workspace == wsPath)
@@ -208,6 +218,10 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
               ? 'Switch or manage threads for this agent.'
               : 'Select a workspace agent to inspect sessions.',
           badge: counts.sessionCount > 0 ? '${counts.sessionCount}' : null,
+          trailingActionKey: const Key('hub-launcher-new-chat'),
+          trailingActionIcon: Icons.add,
+          trailingActionTooltip: 'New chat',
+          onTrailingAction: newChat,
           onTap: () => widget.onOpenKind(HubDrawerTab.sessions),
         ),
         DrawerLauncherAction(
@@ -349,6 +363,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     ];
 
     final counts = _agentCounts();
+    final newChat = _newChatCallback();
     final sessionsLabel = counts.sessionCount > 0
         ? 'Sessions (${counts.sessionCount})'
         : 'Sessions';
@@ -375,67 +390,16 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
         terminalKeys: widget.terminalKeys,
         chipKeyBuilder: (tab) =>
             Key('hub-drawer-tab-${tab.kind.name}-${tab.id}'),
+        addKeyBuilder: (tab) => tab.kind == HubDrawerTab.sessions
+            ? Key('hub-drawer-tab-new-chat-${tab.id}')
+            : null,
+        addTooltipBuilder: (tab) =>
+            tab.kind == HubDrawerTab.sessions ? 'New chat' : null,
+        addActionBuilder: (tab) =>
+            tab.kind == HubDrawerTab.sessions ? newChat : null,
         closeKeyBuilder: (tab) => Key('close-hub-drawer-tab-${tab.id}'),
         launcherBuilder: _buildLauncher,
         tabContentBuilder: _buildTabContent,
-        quickActions: [
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-review'),
-            tooltip: 'Needs Review',
-            icon: Icons.inbox_outlined,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.review,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.review),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-files'),
-            tooltip: 'Files',
-            icon: Icons.folder_outlined,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.files,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.files),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-changes'),
-            tooltip: 'Changes',
-            icon: Icons.difference_outlined,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.changes,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.changes),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-sessions'),
-            tooltip: sessionsLabel,
-            icon: Icons.chat_bubble_outline,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.sessions,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.sessions),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-behaviors'),
-            tooltip: 'Behaviors',
-            icon: Icons.tune_outlined,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.behaviors,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.behaviors),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-memory'),
-            tooltip: memoryLabel,
-            icon: Icons.psychology_outlined,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.memory,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.memory),
-          ),
-          DrawerTabIconButton(
-            buttonKey: const Key('hub-drawer-tab-terminal'),
-            tooltip: 'Terminal',
-            icon: Icons.terminal,
-            iconSize: 15,
-            active: active?.kind == HubDrawerTab.terminal,
-            onPressed: () => widget.onOpenKind(HubDrawerTab.terminal),
-          ),
-        ],
         moreMenu: PopupMenu<_HubMoreChoice>(
           key: const Key('hub-drawer-more-tools'),
           tooltip: 'Open tool',

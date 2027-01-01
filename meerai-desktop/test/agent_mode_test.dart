@@ -18,6 +18,7 @@ import 'package:meerai_desktop/daemon/daemon_lock.dart';
 import 'package:meerai_desktop/features/agent/agent_mode_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
+import 'package:meerai_desktop/ui/widgets/drawer_tab_bar.dart';
 
 import 'daemon_controller_test.dart';
 
@@ -398,7 +399,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
-      expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
+      final filesTabChip = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key as ValueKey<String>).value.startsWith(
+              'agent-drawer-tab-files-',
+            ),
+      );
+      expect(filesTabChip, findsOneWidget);
 
       await tester.tap(find.byKey(const Key('agent-open-diff-button')));
       await tester.pump();
@@ -413,16 +421,8 @@ void main() {
       );
       expect(drawerTabBar.color, Colors.transparent);
       expect(drawerTabBar.decoration, isNull);
-      expect(find.byKey(const Key('drawer-quick-actions-row')), findsOneWidget);
+      expect(find.byKey(const Key('drawer-quick-actions-row')), findsNothing);
       expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
-      final quickRect = tester.getRect(
-        find.byKey(const Key('drawer-quick-actions-row')),
-      );
-      final stripRect = tester.getRect(
-        find.byKey(const Key('drawer-tab-strip-row')),
-      );
-      expect(stripRect.top, greaterThanOrEqualTo(quickRect.bottom));
-      expect(stripRect.width, equals(quickRect.width));
       expect(find.byKey(const Key('diff-file-README.md')), findsOneWidget);
       await tester.tap(find.byKey(const Key('diff-file-src/main.rs')));
       await tester.pump();
@@ -464,13 +464,20 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
+      await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(
-        find.byKey(const Key('agent-drawer-tab-artifact')),
-        findsOneWidget,
+      await tester.tap(find.byKey(const Key('launcher-open-artifact')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final artifactTabChip = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key as ValueKey<String>).value.startsWith(
+              'agent-drawer-tab-artifact-',
+            ),
       );
+      expect(artifactTabChip, findsOneWidget);
 
       await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
       await tester.pump();
@@ -485,7 +492,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('Context window'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
+      await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('launcher-open-terminal')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.text('Terminal'), findsAtLeastNWidgets(1));
@@ -507,10 +517,14 @@ void main() {
         '',
       );
 
-      await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
+      await tester.ensureVisible(artifactTabChip);
+      await tester.pump();
+      await tester.tap(artifactTabChip);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
+      await tester.ensureVisible(terminalTabChip);
+      await tester.pump();
+      await tester.tap(terminalTabChip);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byKey(terminalKey), findsOneWidget);
@@ -525,7 +539,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
-      expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
+      expect(filesTabChip, findsOneWidget);
 
       await tester.tap(find.byKey(const Key('agent-open-diff-button')));
       await tester.pump();
@@ -703,6 +717,108 @@ void main() {
       packvisionGroupYBefore,
     );
   });
+
+  testWidgets(
+    'DrawerTabBar and DrawerLauncher omit quick actions and reveal hover add actions',
+    (tester) async {
+      var tabAddCalls = 0;
+      var tileTapCalls = 0;
+      var tileAddCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: Column(
+              children: [
+                DrawerTabBar(
+                  tabs: [
+                    DrawerTabSpec(
+                      id: 'chat-1',
+                      title: 'Chat',
+                      icon: Icons.chat_bubble_outline,
+                      chipKey: const Key('test-chat-chip'),
+                      addKey: const Key('test-chat-chip-add'),
+                      addTooltip: 'New chat',
+                      onAdd: () => tabAddCalls++,
+                      closeKey: const Key('test-chat-chip-close'),
+                    ),
+                  ],
+                  activeTabId: 'chat-1',
+                  onSelectTab: (_) {},
+                  onCloseTab: (_) {},
+                  onClosePane: () {},
+                ),
+                Expanded(
+                  child: DrawerLauncher(
+                    searchHint: 'Search…',
+                    actions: [
+                      DrawerLauncherAction(
+                        tileKey: const Key('test-chat-tile'),
+                        icon: Icons.chat_bubble_outline,
+                        title: 'Chat',
+                        subtitle: 'Start or open a chat.',
+                        trailingActionKey: const Key('test-chat-tile-add'),
+                        trailingActionIcon: Icons.add,
+                        trailingActionTooltip: 'New chat',
+                        onTrailingAction: () => tileAddCalls++,
+                        onTap: () => tileTapCalls++,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('drawer-quick-actions-row')), findsNothing);
+      expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
+
+      double opacityOf(Key key) => tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: find.byKey(key),
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity;
+
+      expect(opacityOf(const Key('test-chat-chip-add')), 0.0);
+      expect(opacityOf(const Key('test-chat-tile-add')), 0.0);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+
+      await mouse.moveTo(
+        tester.getCenter(find.byKey(const Key('test-chat-chip'))),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(opacityOf(const Key('test-chat-chip-add')), 1.0);
+
+      await tester.tap(find.byKey(const Key('test-chat-chip-add')));
+      await tester.pump();
+      expect(tabAddCalls, 1);
+
+      await mouse.moveTo(
+        tester.getCenter(find.byKey(const Key('test-chat-tile'))),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(opacityOf(const Key('test-chat-tile-add')), 1.0);
+
+      await tester.tap(find.byKey(const Key('test-chat-tile-add')));
+      await tester.pump();
+      expect(tileAddCalls, 1);
+      expect(tileTapCalls, 0);
+    },
+  );
 }
 
 class _MultiCwdAgentApiClient extends FakeAgentApiClient {

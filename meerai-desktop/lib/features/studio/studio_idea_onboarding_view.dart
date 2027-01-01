@@ -364,7 +364,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
         } catch (_) {
           await client.updateConstitution(project.id, content: constitution);
         }
-        await client.createMilestone(
+        await client.createInitiative(
           project.id,
           title: 'Foundation',
           description: 'Align constitution, architecture, and core assets.',
@@ -375,7 +375,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
           'dev' => 'Working Slice',
           _ => 'First Deliverable',
         };
-        await client.createMilestone(
+        await client.createInitiative(
           project.id,
           title: sliceTitle,
           description: 'Build and verify the first end-to-end slice.',
@@ -475,7 +475,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
         _ => 'a concrete architecture plan aligned with the enabled modules',
       },
     };
-    return 'New project pitch: "$pitch"\n\n$envCheck\n\nReview the constitution and milestones, propose $planFocus, and outline the first Change Requests we should execute.';
+    return 'New project pitch: "$pitch"\n\n$envCheck\n\nReview the constitution and initiatives, propose $planFocus, and outline the first Change Requests we should execute.';
   }
 
   Future<void> _sendKickoffPrompt(
@@ -522,7 +522,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                           ),
                         ),
                         Text(
-                          'Describe what you want to craft. Studio sets up your team, constitution, and milestones.',
+                          'Describe what you want to craft. Studio sets up your team, constitution, and initiatives.',
                           style: TextStyle(fontSize: 13.5),
                         ),
                       ],
@@ -734,7 +734,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                         onChanged: (v) =>
                             setState(() => _kickoffInterview = v ?? true),
                         title: const Text(
-                          'Draft initial Constitution & starter Milestones (Kickoff)',
+                          'Draft initial Constitution & starter Initiatives (Kickoff)',
                           style: TextStyle(fontSize: 13.5),
                         ),
                       ),

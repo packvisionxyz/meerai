@@ -116,13 +116,6 @@ const List<ChatSlashCommand> _studioSlashCommands = [
     group: 'Board',
   ),
   ChatSlashCommand(
-    name: '/milestone',
-    args: '[name|clear]',
-    description: 'Alias for /initiative',
-    takesArg: true,
-    group: 'Board',
-  ),
-  ChatSlashCommand(
     name: '/skill',
     args: '<id> [prompt]',
     description: 'Apply a project skill to this session',
@@ -170,7 +163,7 @@ class StudioChatView extends StatefulWidget {
     this.initialThreads,
     this.initialSkills,
     this.initialFiles,
-    this.initialMilestones,
+    this.initialInitiatives,
     this.activeContextLabel,
     this.pendingContextPrompt,
     this.pendingContextRoleId,
@@ -205,7 +198,7 @@ class StudioChatView extends StatefulWidget {
   final List<StudioThreadInfo>? initialThreads;
   final List<StudioSkillInfo>? initialSkills;
   final List<String>? initialFiles;
-  final List<StudioMilestoneInfo>? initialMilestones;
+  final List<StudioInitiativeInfo>? initialInitiatives;
   final String? activeContextLabel;
   final String? pendingContextPrompt;
   final String? pendingContextRoleId;
@@ -227,8 +220,8 @@ class _StudioChatViewState extends State<StudioChatView> {
   List<StudioThreadInfo> _threads = const [];
   List<StudioSkillInfo> _skills = const [];
   List<String> _mentionFiles = const [];
-  List<StudioMilestoneInfo> _milestones = const [];
-  String? _selectedMilestoneId;
+  List<StudioInitiativeInfo> _initiatives = const [];
+  String? _selectedInitiativeId;
   final ChatAutocompleteController _autocomplete = ChatAutocompleteController();
   late final ComposerDraftBinding _draftBinding;
   String? _activeThreadId;
@@ -292,10 +285,10 @@ class _StudioChatViewState extends State<StudioChatView> {
       .where((t) => studioThreadMatchesScope(t, widget.surfaceScope))
       .toList(growable: false);
 
-  StudioMilestoneInfo? get _selectedMilestone {
-    final id = _selectedMilestoneId;
+  StudioInitiativeInfo? get _selectedInitiative {
+    final id = _selectedInitiativeId;
     if (id == null) return null;
-    for (final ms in _milestones) {
+    for (final ms in _initiatives) {
       if (ms.id == id) return ms;
     }
     return null;
@@ -309,7 +302,7 @@ class _StudioChatViewState extends State<StudioChatView> {
     _threads = widget.initialThreads ?? const [];
     _skills = widget.initialSkills ?? const [];
     _mentionFiles = widget.initialFiles ?? const [];
-    _milestones = widget.initialMilestones ?? const [];
+    _initiatives = widget.initialInitiatives ?? const [];
     _selectedRole = _defaultRoleForScope(widget.surfaceScope);
     if (widget.activeThreadId != null) {
       _activeThreadId = widget.activeThreadId;
@@ -409,8 +402,8 @@ class _StudioChatViewState extends State<StudioChatView> {
         _threads = const [];
         _skills = widget.initialSkills ?? const [];
         _mentionFiles = widget.initialFiles ?? const [];
-        _milestones = widget.initialMilestones ?? const [];
-        _selectedMilestoneId = null;
+        _initiatives = widget.initialInitiatives ?? const [];
+        _selectedInitiativeId = null;
         _autocomplete.clear();
         _loadingThread = true;
         _error = null;
@@ -521,14 +514,14 @@ class _StudioChatViewState extends State<StudioChatView> {
             icon: Icons.smart_toy_outlined,
           ),
       ],
-      '/milestone': [
+      '/initiative': [
         const AutocompleteItem(
           title: 'clear',
-          subtitle: 'Clear milestone scope',
+          subtitle: 'Clear initiative scope',
           insertText: 'clear',
           icon: Icons.close,
         ),
-        for (final ms in _milestones)
+        for (final ms in _initiatives)
           AutocompleteItem(
             title: ms.title,
             subtitle: ms.status,
@@ -537,10 +530,10 @@ class _StudioChatViewState extends State<StudioChatView> {
           ),
       ],
       '/plan': [
-        for (final ms in _milestones)
+        for (final ms in _initiatives)
           AutocompleteItem(
             title: ms.title,
-            subtitle: 'Plan change requests for this milestone',
+            subtitle: 'Plan change requests for this initiative',
             insertText: '${ms.title} ',
             icon: Icons.flag_outlined,
           ),
@@ -598,7 +591,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       safe(() => client.listThreads(reqProjectId)),
       safe(client.fetchProvidersCatalog),
       safe(() => client.listProjectSkills(reqProjectId)),
-      safe(() => client.listMilestones(reqProjectId)),
+      safe(() => client.listInitiatives(reqProjectId)),
       safe(() => client.listAssets(reqProjectId)),
       safe(() => client.listProjectFiles(reqProjectId)),
     ]);
@@ -610,7 +603,7 @@ class _StudioChatViewState extends State<StudioChatView> {
     final threads = results[1] as List<StudioThreadInfo>?;
     final catalog = results[2] as ProvidersCatalog?;
     final skills = results[3] as List<StudioSkillInfo>?;
-    final milestones = results[4] as List<StudioMilestoneInfo>?;
+    final initiatives = results[4] as List<StudioInitiativeInfo>?;
     final assets = results[5] as List<StudioAssetInfo>?;
     final listing = results[6] as StudioDirListing?;
 
@@ -638,7 +631,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       }
       if (catalog != null) _providersCatalog = catalog;
       if (skills != null) _skills = skills;
-      if (milestones != null) _milestones = milestones;
+      if (initiatives != null) _initiatives = initiatives;
       _mentionFiles = sortedFiles;
     });
     if (threads != null) {
@@ -1014,10 +1007,10 @@ class _StudioChatViewState extends State<StudioChatView> {
           );
           return;
         }
-        final ms = _selectedMilestone;
+        final ms = _selectedInitiative;
         final planPrompt = ms != null
-            ? 'As Product Manager, plan change requests and subtasks for milestone "${ms.title}" (id: ${ms.id}): $arg'
-            : 'As Product Manager, plan milestones, change requests, and subtasks for the board: $arg';
+            ? 'As Product Manager, plan change requests and subtasks for initiative "${ms.title}" (id: ${ms.id}): $arg'
+            : 'As Product Manager, plan initiatives, change requests, and subtasks for the board: $arg';
         await _sendDirectPrompt(
           planPrompt,
           display: raw,
@@ -1031,7 +1024,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         }
         final switched = await _ensureProductManagerRole();
         if (!switched || !mounted) return;
-        final ms = _selectedMilestone;
+        final ms = _selectedInitiative;
         final epicPrompt =
             'As Product Manager, create an Epic${ms != null ? ' under Initiative "${ms.title}" (id: ${ms.id})' : ''} with brief and acceptance goals, then stop for review: $arg';
         _clearIfUnchanged(submittedText);
@@ -1048,41 +1041,40 @@ class _StudioChatViewState extends State<StudioChatView> {
         }
         final switched = await _ensureProductManagerRole();
         if (!switched || !mounted) return;
-        final ms = _selectedMilestone;
+        final ms = _selectedInitiative;
         final crPrompt =
             'As Product Manager, create a Change Request${ms != null ? ' in Initiative "${ms.title}" (id: ${ms.id})' : ''} with acceptance criteria and subtasks for: $arg';
         _clearIfUnchanged(submittedText);
         await _sendDirectPrompt(crPrompt, display: raw, roleId: _selectedRole);
         return;
       case '/initiative':
-      case '/milestone':
         final lower = arg.toLowerCase();
         if (arg.isEmpty || lower == 'clear' || lower == 'none') {
           _clearIfUnchanged(submittedText);
           setState(() {
-            _selectedMilestoneId = null;
-            _notice = 'Cleared milestone scope.';
+            _selectedInitiativeId = null;
+            _notice = 'Cleared initiative scope.';
           });
           return;
         }
-        StudioMilestoneInfo? match;
-        for (final ms in _milestones) {
+        StudioInitiativeInfo? match;
+        for (final ms in _initiatives) {
           if (ms.id == arg || ms.title.toLowerCase() == lower) {
             match = ms;
             break;
           }
         }
-        match ??= _milestones
+        match ??= _initiatives
             .where((ms) => ms.title.toLowerCase().contains(lower))
             .firstOrNull;
         if (match == null) {
-          setState(() => _error = 'Unknown milestone "$arg".');
+          setState(() => _error = 'Unknown initiative "$arg".');
           return;
         }
         _clearIfUnchanged(submittedText);
         setState(() {
-          _selectedMilestoneId = match!.id;
-          _notice = 'Scoped chat to milestone "${match.title}".';
+          _selectedInitiativeId = match!.id;
+          _notice = 'Scoped chat to initiative "${match.title}".';
         });
         return;
       case '/skill':
@@ -1267,11 +1259,11 @@ class _StudioChatViewState extends State<StudioChatView> {
           ? parsed.cleanedPrompt
           : text;
       final ctxLabel = _visibleContextLabel;
-      final milestone = _selectedMilestone;
+      final initiative = _selectedInitiative;
       final prefixParts = <String>[
         if (ctxLabel != null) '[Context: $ctxLabel]',
-        if (milestone != null)
-          '[Milestone: ${milestone.title} (id: ${milestone.id})]',
+        if (initiative != null)
+          '[Initiative: ${initiative.title} (id: ${initiative.id})]',
       ];
       final promptToSend = prefixParts.isNotEmpty
           ? '${prefixParts.join('\n')}\n\n$rawPrompt'
@@ -1586,13 +1578,13 @@ class _StudioChatViewState extends State<StudioChatView> {
       'product-manager' => const [
         StarterPrompt(
           icon: Icons.flag_outlined,
-          title: 'Scope MVP milestone',
-          prompt: 'Review CONSTITUTION.md and current files, then create an MVP milestone with ordered Change Requests and acceptance criteria on the Board.',
+          title: 'Scope MVP initiative',
+          prompt: 'Review CONSTITUTION.md and current files, then create an MVP initiative with ordered Change Requests and acceptance criteria on the Board.',
         ),
         StarterPrompt(
           icon: Icons.low_priority_outlined,
           title: 'Prioritize backlog',
-          prompt: 'Inspect the current Board milestones and Change Requests, flag gaps or blockers, and propose a prioritized execution order.',
+          prompt: 'Inspect the current Board initiatives and Change Requests, flag gaps or blockers, and propose a prioritized execution order.',
         ),
         StarterPrompt(
           icon: Icons.playlist_add_outlined,
@@ -2374,10 +2366,10 @@ class _StudioChatViewState extends State<StudioChatView> {
                         ),
                       ),
                     ],
-                    if (_selectedMilestone != null) ...[
+                    if (_selectedInitiative != null) ...[
                       const SizedBox(width: 8),
                       Container(
-                        key: const Key('studio-chat-milestone-chip'),
+                        key: const Key('studio-chat-initiative-chip'),
                         padding: const EdgeInsets.only(
                           left: 7,
                           top: 2,
@@ -2400,7 +2392,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                             ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 180),
                               child: Text(
-                                _selectedMilestone!.title,
+                                _selectedInitiative!.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -2411,11 +2403,11 @@ class _StudioChatViewState extends State<StudioChatView> {
                             ),
                             const SizedBox(width: 2),
                             TapSurface(
-                              key: const Key('studio-chat-milestone-dismiss'),
+                              key: const Key('studio-chat-initiative-dismiss'),
                               borderRadius: AppRadii.radiusMd,
-                              tooltip: 'Clear milestone scope',
+                              tooltip: 'Clear initiative scope',
                               onTap: () =>
-                                  setState(() => _selectedMilestoneId = null),
+                                  setState(() => _selectedInitiativeId = null),
                               child: Padding(
                                 padding: const EdgeInsets.all(2),
                                 child: Icon(
@@ -2453,12 +2445,12 @@ class _StudioChatViewState extends State<StudioChatView> {
             key: const Key('studio-chat-command-picker'),
             menuWidth: 270,
             borderRadius: AppRadii.radiusSm,
-            tooltip: 'Commands & milestones',
+            tooltip: 'Commands & initiatives',
             onSelected: (action) {
               if (action.startsWith('ms:')) {
                 final msId = action.substring(3);
                 setState(() {
-                  _selectedMilestoneId = _selectedMilestoneId == msId
+                  _selectedInitiativeId = _selectedInitiativeId == msId
                       ? null
                       : msId;
                 });
@@ -2516,7 +2508,7 @@ class _StudioChatViewState extends State<StudioChatView> {
             items: [
               const MenuItem<String>(
                 value: 'plan',
-                label: 'Plan Board / Milestones',
+                label: 'Plan Board / Initiatives',
                 subtitle: 'Ask Product Manager to plan tickets',
                 icon: Icons.auto_awesome_outlined,
               ),
@@ -2526,15 +2518,15 @@ class _StudioChatViewState extends State<StudioChatView> {
                 subtitle: 'Create a ticket & subtasks with Product Manager',
                 icon: Icons.playlist_add_outlined,
               ),
-              for (var i = 0; i < _milestones.length; i++)
+              for (var i = 0; i < _initiatives.length; i++)
                 MenuItem<String>(
-                  value: 'ms:${_milestones[i].id}',
-                  label: _milestones[i].title,
-                  subtitle: _selectedMilestoneId == _milestones[i].id
-                      ? 'Active milestone (click to clear)'
-                      : 'Scope chat to milestone',
+                  value: 'ms:${_initiatives[i].id}',
+                  label: _initiatives[i].title,
+                  subtitle: _selectedInitiativeId == _initiatives[i].id
+                      ? 'Active initiative (click to clear)'
+                      : 'Scope chat to initiative',
                   icon: Icons.flag_outlined,
-                  selected: _selectedMilestoneId == _milestones[i].id,
+                  selected: _selectedInitiativeId == _initiatives[i].id,
                   dividerBefore: i == 0,
                 ),
               const MenuItem<String>(

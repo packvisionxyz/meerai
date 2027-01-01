@@ -77,7 +77,7 @@ pub(crate) struct HistoryDecisionEntry {
 pub(crate) struct TicketSummaryInput<'a> {
     pub(crate) cr: &'a StudioChangeRequest,
     pub(crate) subtasks: &'a [StudioCrSubtask],
-    pub(crate) milestone_title: Option<&'a str>,
+    pub(crate) initiative_title: Option<&'a str>,
     pub(crate) role_models: &'a [(String, String)],
     pub(crate) decisions_and_errors: &'a [HistoryDecisionEntry],
 }
@@ -227,7 +227,7 @@ pub(crate) fn render_ticket_history_summary(input: &TicketSummaryInput<'_>) -> S
     };
     let status = cr.status.as_str();
     let redacted_title = redact_and_cap_chars(cr.title.trim(), 240);
-    let milestone = input.milestone_title.unwrap_or("none");
+    let initiative = input.initiative_title.unwrap_or("none");
     let repo = cr.repo_alias.as_deref().unwrap_or("primary");
 
     let mut roles_set = BTreeSet::new();
@@ -257,7 +257,7 @@ pub(crate) fn render_ticket_history_summary(input: &TicketSummaryInput<'_>) -> S
     let _ = writeln!(out, "key: {}", yaml_scalar(key));
     let _ = writeln!(out, "title: {}", yaml_scalar(&redacted_title));
     let _ = writeln!(out, "status: {}", yaml_scalar(status));
-    let _ = writeln!(out, "milestone: {}", yaml_scalar(milestone));
+    let _ = writeln!(out, "initiative: {}", yaml_scalar(initiative));
     let _ = writeln!(out, "repo: {}", yaml_scalar(repo));
     let _ = writeln!(
         out,
@@ -603,8 +603,8 @@ impl StudioEngine {
             cr.issue_key.as_str()
         };
         let issue_key = sanitize_history_issue_key(key_raw)?;
-        let milestone_title = cr.milestone_id.as_deref().and_then(|mid| {
-            self.list_milestones(project_id)
+        let initiative_title = cr.initiative_id.as_deref().and_then(|mid| {
+            self.list_initiatives(project_id)
                 .ok()
                 .and_then(|ms| ms.into_iter().find(|m| m.id == mid))
                 .map(|m| m.title)
@@ -633,7 +633,7 @@ impl StudioEngine {
         let content = render_ticket_history_summary(&TicketSummaryInput {
             cr: &cr,
             subtasks: &subtasks,
-            milestone_title: milestone_title.as_deref(),
+            initiative_title: initiative_title.as_deref(),
             role_models: &role_models,
             decisions_and_errors: &decisions_and_errors,
         });
@@ -1025,7 +1025,7 @@ mod tests {
             id: "cr_test_1".to_string(),
             project_id: "proj_1".to_string(),
             issue_key: issue_key.to_string(),
-            milestone_id: None,
+            initiative_id: None,
             epic_id: None,
             repo_alias: None,
             source_review_id: None,
@@ -1104,7 +1104,7 @@ mod tests {
         let input = TicketSummaryInput {
             cr: &cr,
             subtasks: &subtasks,
-            milestone_title: Some("Alpha"),
+            initiative_title: Some("Alpha"),
             role_models: &[("dev".to_string(), "openai/gpt-5".to_string())],
             decisions_and_errors: &decisions,
         };

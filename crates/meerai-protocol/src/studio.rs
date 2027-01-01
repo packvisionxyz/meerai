@@ -1620,9 +1620,9 @@ pub enum StudioSseEvent {
         change_request_id: String,
         status: String,
     },
-    MilestoneUpdated {
+    InitiativeUpdated {
         project_id: String,
-        milestone_id: String,
+        initiative_id: String,
         status: String,
     },
     EpicUpdated {
@@ -2398,7 +2398,7 @@ pub struct StudioSkillsResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StudioMilestoneDto {
+pub struct StudioInitiativeDto {
     pub id: String,
     pub project_id: String,
     pub title: String,
@@ -2419,14 +2419,14 @@ pub struct StudioMilestoneDto {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StudioMilestonesResponse {
+pub struct StudioInitiativesResponse {
     #[serde(default)]
-    pub milestones: Vec<StudioMilestoneDto>,
+    pub initiatives: Vec<StudioInitiativeDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CreateStudioMilestoneRequest {
+pub struct CreateStudioInitiativeRequest {
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -2444,7 +2444,7 @@ pub struct CreateStudioMilestoneRequest {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UpdateStudioMilestoneRequest {
+pub struct UpdateStudioInitiativeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2469,7 +2469,7 @@ pub struct StudioEpicDto {
     pub id: String,
     pub project_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub status: String,
@@ -2496,7 +2496,7 @@ pub struct CreateStudioEpicRequest {
     #[serde(default)]
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
     #[serde(default)]
@@ -2509,7 +2509,7 @@ pub struct CreateStudioEpicRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStudioEpicRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2655,7 +2655,7 @@ pub struct StudioChangeRequestDto {
     #[serde(default)]
     pub issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2808,7 +2808,7 @@ pub struct CreateStudioChangeRequestRequest {
     #[serde(default)]
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2835,7 +2835,7 @@ pub struct CreateStudioChangeRequestRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStudioChangeRequestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epic_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2927,7 +2927,7 @@ fn default_issue_priority_str() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct CreateStudioCrFromReviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub milestone_id: Option<String>,
+    pub initiative_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

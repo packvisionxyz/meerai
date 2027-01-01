@@ -61,7 +61,7 @@ pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Stu
 - `studio/roles/` — Custom worker role metadata (`*.yml`, no inline prompt text).\n\
 - `studio/prompts/` — Role-specific instructions (`<role>.md`) for built-in and custom roles.\n\
 - `studio/renders/` — Turntable, viewport, browser probe, and video renders (gitignored except `.gitkeep` and `studio/renders/baseline/`).\n\
-- `studio/plan.json` — Git-tracked milestones, change requests, and subtasks.\n\
+- `studio/plan.json` — Git-tracked initiatives, epics, change requests, and subtasks.\n\
 - `studio/reviews.json` — Git-tracked anchored review pins and comments.\n\
 - `.meerai/` — Created on demand; gitignored local runtime (`artifacts/`, `bin/`, `cache/`, `tmp/`, `board-runtime.json`, `checkpoints/`, `worktrees/`) and workspace extensions (`mcp.json`, `tools/`, `skills/`, `hooks.json`).\n\
 - `docs/WORKERS_GUIDE.md` — Per-worker LLM tier, optional MCP list, built-in skills, and customization steps.\n\
@@ -788,7 +788,7 @@ Repository instructions for every agent operating in this workspace (both standa
 - `studio.jsonc` — Project manifest, modules, asset roots, and budgets.\n\
 - `src/` — Application source code and tests.\n\
 - `assets/` — Project assets and generated media.\n\
-- `studio/plan.json` — Git-tracked milestones, tickets, and subtasks.\n\
+- `studio/plan.json` — Git-tracked initiatives, epics, tickets, and subtasks.\n\
 - `studio/reviews.json` — Git-tracked review pins and comments.\n\
 - `studio/renders/baseline/` — Committed visual baseline renders (other files under `studio/renders/` are transient and gitignored).\n\
 - `docs/` — Project specs, structure, and worker guides.\n\n\

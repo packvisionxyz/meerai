@@ -102,8 +102,8 @@ List<StarterPrompt> studioStarterPromptsForKind(
       ),
       StarterPrompt(
         icon: Icons.checklist_outlined,
-        title: 'Break down fullstack milestones across workers',
-        prompt: 'Break down fullstack milestones across API, frontend, backend, and QA workers',
+        title: 'Break down fullstack initiatives across workers',
+        prompt: 'Break down fullstack initiatives across API, frontend, backend, and QA workers',
       ),
       StarterPrompt(
         icon: Icons.palette_outlined,
@@ -193,8 +193,8 @@ List<StarterPrompt> studioStarterPromptsForKind(
       ),
       StarterPrompt(
         icon: Icons.checklist_outlined,
-        title: 'Break down next milestone across workers',
-        prompt: 'Break down the next milestone across specialist workers',
+        title: 'Break down next initiative across workers',
+        prompt: 'Break down the next initiative across specialist workers',
       ),
       StarterPrompt(
         icon: Icons.palette_outlined,
