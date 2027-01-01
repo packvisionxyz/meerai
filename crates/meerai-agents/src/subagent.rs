@@ -525,6 +525,10 @@ impl Toolset for ChildToolsetFilter {
         self.inner.permission_resource(fn_name, args)
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        self.inner.permission_resources(fn_name, args)
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.inner.should_spill_output(fn_name)
     }

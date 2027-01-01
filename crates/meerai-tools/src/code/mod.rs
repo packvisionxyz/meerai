@@ -268,6 +268,49 @@ pub(crate) fn alias_field(args: &str, keys: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn push_unique_path(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn fallback_paths(args: &str, list_keys: &[&str], item_keys: &[&str]) -> Vec<String> {
+    let Some(value) = serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .or_else(|| meerai_core::lenient::parse_tool_arguments(args))
+    else {
+        return Vec::new();
+    };
+    let value = meerai_core::lenient::normalize_tool_arguments(&value);
+    let Some(obj) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(p) = item_keys
+        .iter()
+        .find_map(|key| obj.get(*key).and_then(serde_json::Value::as_str))
+    {
+        push_unique_path(&mut out, p);
+    }
+    for key in list_keys {
+        if let Some(serde_json::Value::Array(items)) = obj.get(*key) {
+            for item in items {
+                if let Some(p) = item.as_str() {
+                    push_unique_path(&mut out, p);
+                } else if let Some(p) = item.as_object().and_then(|m| {
+                    item_keys
+                        .iter()
+                        .find_map(|k| m.get(*k).and_then(|v| v.as_str()))
+                }) {
+                    push_unique_path(&mut out, p);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn definition_for<T: schemars::JsonSchema>(
     name: &str,
     description: &str,
@@ -386,44 +429,101 @@ impl Toolset for CodeTools {
     }
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        let tool = bare_name(fn_name)?;
+        self.permission_resources(fn_name, args).into_iter().next()
+    }
+
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        let Some(tool) = bare_name(fn_name) else {
+            return Vec::new();
+        };
         if !self.is_allowed(tool) {
-            return None;
+            return Vec::new();
         }
+        const PATH_KEYS: &[&str] = &["path", "file", "file_path", "filename"];
         match tool {
-            "read_file" => parse_args::<read_file::ReadFileArgs>(args)
-                .ok()
-                .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+            "read_file" => {
+                if let Ok(parsed) = read_file::parse_read_args(args) {
+                    let mut out = Vec::new();
+                    if let Some(p) = parsed.path {
+                        push_unique_path(&mut out, &p);
+                    }
+                    if let Some(files) = parsed.files {
+                        for entry in files {
+                            push_unique_path(&mut out, &entry.path);
+                        }
+                    }
+                    if !out.is_empty() {
+                        return out;
+                    }
+                }
+                fallback_paths(args, &["files", "paths"], PATH_KEYS)
+            }
             "inspect_video" => parse_args::<inspect_video::InspectVideoArgs>(args)
                 .ok()
                 .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+                .or_else(|| alias_field(args, PATH_KEYS))
+                .into_iter()
+                .collect(),
             "write_file" => parse_args::<write_file::WriteFileArgs>(args)
                 .ok()
                 .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
-            "edit_file" => parse_args::<edit_file::EditFileArgs>(args)
-                .ok()
-                .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+                .or_else(|| alias_field(args, PATH_KEYS))
+                .into_iter()
+                .collect(),
+            "edit_file" => {
+                if let Ok(parsed) = parse_args::<edit_file::EditFileArgs>(args) {
+                    let mut out = Vec::new();
+                    if let Some(p) = parsed.path {
+                        push_unique_path(&mut out, &p);
+                    }
+                    if let Some(edits) = parsed.edits {
+                        for op in edits {
+                            if let Some(p) = op.path {
+                                push_unique_path(&mut out, &p);
+                            }
+                        }
+                    }
+                    if !out.is_empty() {
+                        return out;
+                    }
+                }
+                fallback_paths(args, &["edits"], PATH_KEYS)
+            }
             "list_dir" => parse_args::<list_dir::ListDirArgs>(args)
                 .ok()
                 .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path", "dir", "directory", "file_path"])),
-            "grep" => parse_args::<grep::GrepArgs>(args)
-                .ok()
-                .map(|a| a.path.unwrap_or_default())
-                .or_else(|| alias_field(args, &["path", "file", "file_path"])),
+                .or_else(|| alias_field(args, &["path", "dir", "directory", "file_path"]))
+                .into_iter()
+                .collect(),
+            "grep" => {
+                if let Ok(parsed) = parse_args::<grep::GrepArgs>(args) {
+                    let out = grep::collect_raw_paths(&parsed);
+                    return if out.is_empty() {
+                        vec![String::new()]
+                    } else {
+                        out
+                    };
+                }
+                let out = fallback_paths(args, &["paths"], &["path", "file", "file_path"]);
+                if out.is_empty() {
+                    vec![String::new()]
+                } else {
+                    out
+                }
+            }
             "glob" => parse_args::<glob::GlobArgs>(args)
                 .ok()
                 .map(|a| a.path.unwrap_or_default())
-                .or_else(|| alias_field(args, &["path", "dir", "file_path"])),
+                .or_else(|| alias_field(args, &["path", "dir", "file_path"]))
+                .into_iter()
+                .collect(),
             "shell" => parse_args::<shell::ShellArgs>(args)
                 .ok()
                 .map(|a| a.command)
-                .or_else(|| alias_field(args, &["command", "cmd"])),
-            _ => None,
+                .or_else(|| alias_field(args, &["command", "cmd"]))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -483,7 +583,7 @@ impl CodeTools {
         }
 
         match tool {
-            "read_file" => Ok(self.read_file(parse_args(args)?).await),
+            "read_file" => Ok(self.read_file(read_file::parse_read_args(args)?).await),
             "inspect_video" => Ok(self.inspect_video(parse_args(args)?).await),
             "write_file" => Ok(self.write_file(parse_args(args)?).await),
             "edit_file" => Ok(self.edit_file(parse_args(args)?).await),

@@ -79,11 +79,18 @@ fn definitions_and_effect_classes_cover_all_tools() {
         );
     }
 
-    assert_eq!(definitions[0].parameters["required"], json!(["path"]));
+    assert!(definitions[0].parameters["properties"]["path"].is_object());
+    assert!(definitions[0].parameters["properties"]["files"].is_object());
     assert!(definitions[0].parameters["properties"]["offset"].is_object());
     assert!(definitions[0].parameters["properties"]["limit"].is_object());
     assert_eq!(definitions[1].parameters["required"], json!(["path"]));
     assert!(definitions[1].parameters["properties"]["max_frames"].is_object());
+    assert!(definitions[3].parameters["properties"]["edits"].is_object());
+    assert!(definitions[4].parameters["properties"]["depth"].is_object());
+    assert!(definitions[5].parameters["properties"]["output_mode"].is_object());
+    assert!(definitions[5].parameters["properties"]["context"].is_object());
+    assert!(definitions[5].parameters["properties"]["paths"].is_object());
+    assert!(definitions[6].parameters["properties"]["patterns"].is_object());
     assert_eq!(definitions[7].parameters["required"], json!(["command"]));
     assert!(definitions[7].parameters["properties"]["timeout_ms"].is_object());
 
@@ -261,4 +268,137 @@ async fn inspect_video_and_read_file_sample_frames_via_workspace_bin() {
         .unwrap();
     assert!(matches!(read_run.output, ToolOutput::Text(ref s) if s.contains("Sampled 6 frame(s)")));
     assert_eq!(read_run.images.len(), 6);
+}
+
+#[tokio::test]
+async fn batch_tools_read_edit_grep_list_and_glob() {
+    let workspace = Workspace::new();
+    let root = workspace.root();
+    std::fs::create_dir_all(root.join("src/nested")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "line1\nalpha (lit)\nline3\nline4\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "beta1\nbeta2\nalpha (lit)\n").unwrap();
+    std::fs::write(root.join("src/nested/c.ts"), "export const v = 1;\n").unwrap();
+    std::fs::write(root.join(".env"), "SECRET=nope\n").unwrap();
+
+    let tools = workspace.tools();
+
+    assert_eq!(
+        tools.permission_resources(
+            "code-read_file",
+            r#"{"files":["src/a.rs",{"path":"src/b.rs"}]}"#,
+        ),
+        vec!["src/a.rs", "src/b.rs"]
+    );
+    assert_eq!(
+        tools.permission_resources(
+            "code-edit_file",
+            r#"{"edits":[{"path":"src/a.rs","old_string":"x","new_string":"y"},{"path":"src/b.rs","old_string":"x","new_string":"y"}]}"#,
+        ),
+        vec!["src/a.rs", "src/b.rs"]
+    );
+
+    let batch_read = tools
+        .invoke_structured(
+            "code-read_file",
+            r#"{"files":[{"path":"src/a.rs","offset":1,"limit":2},"src/b.rs"]}"#,
+        )
+        .await
+        .unwrap();
+    let ToolOutput::Text(read_text) = batch_read.output else {
+        panic!("expected batch read success");
+    };
+    assert!(read_text.contains("=== src/a.rs (lines 1-2) ==="));
+    assert!(read_text.contains("1:line1"));
+    assert!(read_text.contains("=== src/b.rs ==="));
+    assert!(read_text.contains("1:beta1"));
+
+    let refused_read = tools
+        .invoke_structured("code-read_file", r#"{"files":["src/a.rs",".env"]}"#)
+        .await
+        .unwrap();
+    assert_eq!(refused_read.observation.status, ObservationStatus::Refused);
+
+    let failed_edit = tools
+        .invoke_structured(
+            "code-edit_file",
+            r#"{"edits":[{"path":"src/a.rs","old_string":"line1","new_string":"CHANGED"},{"path":"src/b.rs","old_string":"DOES_NOT_EXIST","new_string":"NO"}]}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed_edit.observation.status, ObservationStatus::Error);
+    assert!(
+        std::fs::read_to_string(root.join("src/a.rs"))
+            .unwrap()
+            .starts_with("line1")
+    );
+
+    let ok_edit = tools
+        .invoke_structured(
+            "code-edit_file",
+            r#"{"edits":[{"path":"src/a.rs","old_string":"line1","new_string":"ONE"},{"path":"src/a.rs","old_string":"line4","new_string":"FOUR"},{"path":"src/b.rs","old_string":"beta1","new_string":"BETA1"}]}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_edit.observation.status, ObservationStatus::Success);
+    assert_eq!(ok_edit.file_changes.len(), 2);
+    assert!(
+        std::fs::read_to_string(root.join("src/a.rs"))
+            .unwrap()
+            .contains("ONE")
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/a.rs"))
+            .unwrap()
+            .contains("FOUR")
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/b.rs"))
+            .unwrap()
+            .contains("BETA1")
+    );
+
+    let grep_ctx = tools
+        .invoke_structured(
+            "code-grep",
+            r#"{"pattern":"alpha (lit)","fixed_strings":true,"context":1,"exclude":"*b.rs","paths":["src"]}"#,
+        )
+        .await
+        .unwrap();
+    let ToolOutput::Text(ctx_text) = grep_ctx.output else {
+        panic!("expected grep context success");
+    };
+    assert!(ctx_text.contains("src/a.rs-1-ONE"));
+    assert!(ctx_text.contains("src/a.rs:2:alpha (lit)"));
+    assert!(ctx_text.contains("src/a.rs-3-line3"));
+    assert!(!ctx_text.contains("src/b.rs"));
+
+    let grep_files = tools
+        .invoke_structured(
+            "code-grep",
+            r#"{"pattern":"alpha","output_mode":"files_only"}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(grep_files.observation.stdout, "src/a.rs\nsrc/b.rs");
+
+    let grep_count = tools
+        .invoke_structured("code-grep", r#"{"pattern":"alpha","output_mode":"count"}"#)
+        .await
+        .unwrap();
+    assert_eq!(grep_count.observation.stdout, "src/a.rs:1\nsrc/b.rs:1");
+
+    let listed = tools
+        .invoke_structured("code-list_dir", r#"{"path":"src","depth":2}"#)
+        .await
+        .unwrap();
+    assert!(listed.observation.stdout.contains("f nested/c.ts"));
+
+    let globbed = tools
+        .invoke_structured(
+            "code-glob",
+            r#"{"patterns":["**/*.rs","**/*.ts"],"exclude":"**/b.rs"}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(globbed.observation.stdout, "src/a.rs\nsrc/nested/c.ts");
 }

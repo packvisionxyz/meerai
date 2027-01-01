@@ -282,6 +282,12 @@ pub trait Toolset: Send + Sync {
         None
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        self.permission_resource(fn_name, args)
+            .into_iter()
+            .collect()
+    }
+
     fn should_spill_output(&self, _fn_name: &str) -> bool {
         true
     }

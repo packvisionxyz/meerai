@@ -220,31 +220,43 @@ impl MultiTurnAgent {
             return None;
         }
 
-        let raw = serde_json::from_str::<serde_json::Value>(args)
-            .ok()
-            .and_then(|value| value.get("path")?.as_str().map(str::to_string))?;
-        let resolved = resolve_lexical_subpath(&root, &raw)?;
-        let directory = nearest_agents_dir(&root, &resolved).await?;
-        if self.injected_instruction_dirs.contains(&directory) {
+        let raw_paths = crate::tool_args::tool_all_paths(args);
+        if raw_paths.is_empty() {
             return None;
         }
-        let text = tokio::fs::read_to_string(directory.join("AGENTS.md"))
-            .await
-            .ok()?;
-        if text.trim().is_empty() {
-            return None;
-        }
+        let mut injected = Vec::new();
+        for raw in raw_paths {
+            if self.injected_instruction_dirs.len() >= MAX_SCOPED_INSTRUCTION_FILES {
+                break;
+            }
+            let Some(resolved) = resolve_lexical_subpath(&root, &raw) else {
+                continue;
+            };
+            let Some(directory) = nearest_agents_dir(&root, &resolved).await else {
+                continue;
+            };
+            if self.injected_instruction_dirs.contains(&directory) {
+                continue;
+            }
+            let Ok(text) = tokio::fs::read_to_string(directory.join("AGENTS.md")).await else {
+                continue;
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
 
-        let relative = directory
-            .strip_prefix(&root)
-            .unwrap_or(&directory)
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        let source = format!("{relative}/AGENTS.md");
-        let body = crate::screen::screen_untrusted_text(&source, &capped_instructions(text));
-        let content = format!("Project instructions from {source}:\n\n{body}");
-        self.injected_instruction_dirs.insert(directory);
-        self.chat_history.push(ChatMessage::user(content.clone()));
-        Some(content)
+            let relative = directory
+                .strip_prefix(&root)
+                .unwrap_or(&directory)
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let source = format!("{relative}/AGENTS.md");
+            let body = crate::screen::screen_untrusted_text(&source, &capped_instructions(text));
+            let content = format!("Project instructions from {source}:\n\n{body}");
+            self.injected_instruction_dirs.insert(directory);
+            self.chat_history.push(ChatMessage::user(content.clone()));
+            injected.push(content);
+        }
+        (!injected.is_empty()).then(|| injected.join("\n\n"))
     }
 }

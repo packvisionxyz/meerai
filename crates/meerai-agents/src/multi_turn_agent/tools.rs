@@ -667,7 +667,7 @@ impl OutsideGrants {
 #[derive(Debug)]
 enum Authorization {
     Allowed,
-    AllowedOnce(OutsideRoot),
+    AllowedOnce(Vec<OutsideRoot>),
     Refused(String),
     Cancelled,
 }
@@ -947,10 +947,10 @@ impl CallPlan {
         )
     }
 
-    fn oneshot_outside(&self) -> Option<&OutsideRoot> {
+    fn oneshot_outside(&self) -> &[OutsideRoot] {
         match &self.authorization {
-            Authorization::AllowedOnce(root) => Some(root),
-            _ => None,
+            Authorization::AllowedOnce(roots) => roots.as_slice(),
+            _ => &[],
         }
     }
 }
@@ -1021,30 +1021,45 @@ impl MultiTurnAgent {
             .await;
 
             let authorization = if self.harness.is_some() {
-                let spec = self
-                    .tools
-                    .iter()
-                    .find(|tool| tool.contain(&tc.fn_name))
-                    .and_then(|tool| tool.permission_spec(&tc.fn_name));
-                let resource = self
-                    .tools
-                    .iter()
-                    .find(|tool| tool.contain(&tc.fn_name))
-                    .and_then(|tool| tool.permission_resource(&tc.fn_name, &args_str));
-                let check = permission_check(&tc.fn_name, &args_str, effect, spec, resource);
-                self.authorize(
-                    &check,
-                    &args_str,
-                    &item_id,
-                    turn_id,
-                    StepChannel {
-                        event_tx,
-                        cancel,
-                        inbox: inbox.as_deref_mut(),
-                    },
-                    clock,
-                )
-                .await
+                let tool = self.tools.iter().find(|tool| tool.contain(&tc.fn_name));
+                let spec = tool.and_then(|tool| tool.permission_spec(&tc.fn_name));
+                let resources = tool
+                    .map(|tool| tool.permission_resources(&tc.fn_name, &args_str))
+                    .unwrap_or_default();
+                if resources.len() > 1 {
+                    self.authorize_batch(
+                        &tc.fn_name,
+                        &args_str,
+                        effect,
+                        spec,
+                        &resources,
+                        &item_id,
+                        turn_id,
+                        StepChannel {
+                            event_tx,
+                            cancel,
+                            inbox: inbox.as_deref_mut(),
+                        },
+                        clock,
+                    )
+                    .await
+                } else {
+                    let resource = resources.into_iter().next();
+                    let check = permission_check(&tc.fn_name, &args_str, effect, spec, resource);
+                    self.authorize(
+                        &check,
+                        &args_str,
+                        &item_id,
+                        turn_id,
+                        StepChannel {
+                            event_tx,
+                            cancel,
+                            inbox: inbox.as_deref_mut(),
+                        },
+                        clock,
+                    )
+                    .await
+                }
             } else {
                 Authorization::Allowed
             };
@@ -1188,9 +1203,9 @@ impl MultiTurnAgent {
                     if let Some(tracker) = ctx.turn_activity.as_mut() {
                         tracker.enter(TurnPhase::RunningTools, Some(fn_name.clone()), event_tx);
                     }
-                    let temp_outside = plans[cursor].oneshot_outside().cloned();
-                    if let Some(ref root) = temp_outside {
-                        outside_grants.sync_to(tools, std::slice::from_ref(root));
+                    let temp_outside = plans[cursor].oneshot_outside().to_vec();
+                    if !temp_outside.is_empty() {
+                        outside_grants.sync_to(tools, &temp_outside);
                     }
                     let result = {
                         run_with_bridge(
@@ -1243,7 +1258,7 @@ impl MultiTurnAgent {
                         }
                         other => other,
                     };
-                    if temp_outside.is_some() {
+                    if !temp_outside.is_empty() {
                         outside_grants.sync_to(tools, &[]);
                     }
                     halted =
@@ -1277,7 +1292,7 @@ impl MultiTurnAgent {
             }
             let temp_reads: Vec<OutsideRoot> = plans[cursor..end]
                 .iter()
-                .filter_map(|plan| plan.oneshot_outside().cloned())
+                .flat_map(|plan| plan.oneshot_outside().iter().cloned())
                 .collect();
             if !temp_reads.is_empty() {
                 outside_grants.sync_to(tools, &temp_reads);
@@ -1568,17 +1583,19 @@ impl MultiTurnAgent {
             if self.post_edit_diagnostics
                 && matches!(status, ItemStatus::Succeeded)
                 && POST_EDIT_DIAGNOSTIC_TOOLS.contains(&tool_call.fn_name.as_str())
-                && let Some(path) = crate::tool_args::tool_write_path(&args_str)
-                && should_collect_post_edit_diagnostics(
-                    self.post_edit_diagnostics,
-                    status,
-                    &tool_call.fn_name,
-                    Some(&path),
-                    self.diagnostics_allowed(&path),
-                )
-                && let Some(text) = collect_post_edit_diagnostics(&self.tools, &path).await
             {
-                batch_notes.push(format!("diagnostics for {path}:\n{text}"));
+                for path in crate::tool_args::tool_write_paths(&args_str) {
+                    if should_collect_post_edit_diagnostics(
+                        self.post_edit_diagnostics,
+                        status,
+                        &tool_call.fn_name,
+                        Some(&path),
+                        self.diagnostics_allowed(&path),
+                    ) && let Some(text) = collect_post_edit_diagnostics(&self.tools, &path).await
+                    {
+                        batch_notes.push(format!("diagnostics for {path}:\n{text}"));
+                    }
+                }
             }
 
             let response = ToolResponse::from_tool_call(&tool_call, model_text.clone())
@@ -2210,10 +2227,10 @@ impl MultiTurnAgent {
         match decision {
             Decision::Allow => {
                 match outside.filter(|path| !self.outside_grants.is_granted(check.action, path)) {
-                    Some(path) => Authorization::AllowedOnce(OutsideRoot::for_action(
+                    Some(path) => Authorization::AllowedOnce(vec![OutsideRoot::for_action(
                         check.action,
                         path.to_path_buf(),
-                    )),
+                    )]),
                     None => Authorization::Allowed,
                 }
             }
@@ -2286,10 +2303,10 @@ impl MultiTurnAgent {
                                 self.outside_grants.sync_to(&self.tools, &[]);
                                 Authorization::Allowed
                             } else {
-                                Authorization::AllowedOnce(OutsideRoot::for_action(
+                                Authorization::AllowedOnce(vec![OutsideRoot::for_action(
                                     check.action,
                                     path.to_path_buf(),
-                                ))
+                                )])
                             }
                         } else {
                             Authorization::Allowed
@@ -2309,6 +2326,332 @@ impl MultiTurnAgent {
                         Authorization::Cancelled
                     }
                 }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn authorize_batch(
+        &mut self,
+        fn_name: &str,
+        args: &str,
+        effect: EffectClass,
+        spec: Option<ToolPermissionSpec>,
+        raw_resources: &[String],
+        item_id: &ItemId,
+        turn_id: &TurnId,
+        channel: StepChannel<'_>,
+        clock: &mut TurnClock,
+    ) -> Authorization {
+        let StepChannel {
+            event_tx,
+            cancel,
+            inbox,
+        } = channel;
+
+        let Some(harness) = self.harness.as_ref() else {
+            return Authorization::Allowed;
+        };
+        let mode = harness.policy.mode();
+        let checks_outside = spec.is_some_and(|s| {
+            matches!(
+                s.action,
+                meerai_core::PermissionAction::Read | meerai_core::PermissionAction::Edit
+            )
+        });
+
+        let mut resources: Vec<String> = Vec::with_capacity(raw_resources.len());
+        for raw in raw_resources {
+            if !resources.iter().any(|existing| existing == raw) {
+                resources.push(raw.clone());
+            }
+        }
+
+        struct BatchEntry {
+            check: PermissionCheck,
+            outside: Option<PathBuf>,
+            outside_forced: bool,
+            matched: Option<meerai_policy::Effect>,
+            decision: Decision,
+            denied_by_rule: bool,
+            denied_by_external_rule: bool,
+        }
+
+        let mut entries: Vec<BatchEntry> = Vec::with_capacity(resources.len());
+        for resource in resources {
+            let check = permission_check(fn_name, args, effect, spec, Some(resource));
+            let outside = checks_outside
+                .then(|| {
+                    outside_workspace(
+                        &harness.policy.workspace_roots_for(check.action),
+                        &check.resource,
+                    )
+                })
+                .flatten();
+            let matched = harness.policy.matched_effect(&check);
+            let ext_effect = outside
+                .as_deref()
+                .and_then(|path| harness.policy.external_directory_effect(path));
+            let mut decision = harness.policy.decide(&check);
+            let plan_denies = harness.policy.plan_denies(&check);
+            let mut denied_by_rule = !plan_denies
+                && matched == Some(meerai_policy::Effect::Deny)
+                && matches!(decision, Decision::Deny { .. });
+            let mut denied_by_external_rule = false;
+
+            if auto_approve_safe_shell(&check, &decision, matched, mode) {
+                decision = Decision::Allow;
+            }
+            if let Some(path) = outside.as_deref() {
+                if !plan_denies && ext_effect == Some(meerai_policy::Effect::Deny) {
+                    decision = Decision::Deny {
+                        reason: "denied by permission rule".to_string(),
+                    };
+                    denied_by_rule = true;
+                    denied_by_external_rule = true;
+                } else if !matches!(decision, Decision::Deny { .. })
+                    && ext_effect != Some(meerai_policy::Effect::Allow)
+                    && !self.outside_grants.is_granted(check.action, path)
+                {
+                    decision = Decision::Ask;
+                }
+            }
+            let outside_forced =
+                outside.is_some() && ext_effect != Some(meerai_policy::Effect::Allow);
+            entries.push(BatchEntry {
+                check,
+                outside,
+                outside_forced,
+                matched,
+                decision,
+                denied_by_rule,
+                denied_by_external_rule,
+            });
+        }
+
+        let pre_report = self
+            .run_hook(
+                HookEvent::PreToolUse,
+                HookArgs {
+                    turn_id: Some(turn_id),
+                    tool_name: Some(fn_name),
+                    tool_input: Some(args),
+                    ..HookArgs::default()
+                },
+                event_tx,
+            )
+            .await;
+        for entry in &mut entries {
+            entry.decision = apply_hook_decision(
+                entry.decision.clone(),
+                entry.matched,
+                mode,
+                entry.outside_forced,
+                &pre_report,
+            );
+        }
+
+        if entries
+            .iter()
+            .any(|entry| matches!(entry.decision, Decision::Ask))
+        {
+            let perm_report = self
+                .run_hook(
+                    HookEvent::PermissionRequest,
+                    HookArgs {
+                        turn_id: Some(turn_id),
+                        tool_name: Some(fn_name),
+                        tool_input: Some(args),
+                        ..HookArgs::default()
+                    },
+                    event_tx,
+                )
+                .await;
+            for entry in &mut entries {
+                if matches!(entry.decision, Decision::Ask) {
+                    entry.decision = apply_hook_decision(
+                        entry.decision.clone(),
+                        entry.matched,
+                        mode,
+                        entry.outside_forced,
+                        &perm_report,
+                    );
+                }
+            }
+        }
+
+        for entry in &entries {
+            if let Decision::Deny { reason } = &entry.decision {
+                let target = if entry.check.resource.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", entry.check.resource)
+                };
+                let message = if (entry.denied_by_rule && entry.outside.is_none())
+                    || entry.denied_by_external_rule
+                {
+                    format!(
+                        "{reason}{target}: no approval can override a deny rule for this resource; change the policy rule to allow it"
+                    )
+                } else {
+                    format!("{reason}{target}")
+                };
+                return Authorization::Refused(message);
+            }
+        }
+
+        if mode == meerai_policy::ApprovalMode::Auto
+            && !self.auto_approved_notified
+            && entries.iter().any(|entry| {
+                matches!(entry.decision, Decision::Allow)
+                    && entry.matched.is_none()
+                    && matches!(
+                        entry.check.effect,
+                        EffectClass::Execute | EffectClass::External
+                    )
+            })
+        {
+            self.auto_approved_notified = true;
+            let _ = event_tx.send(AgentEvent::AutoApproved {
+                tool: fn_name.to_string(),
+                effect,
+            });
+        }
+
+        let mut allowed_once: Vec<OutsideRoot> = Vec::new();
+        let mut ask_indices: Vec<usize> = Vec::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            match entry.decision {
+                Decision::Allow => {
+                    if let Some(path) = entry
+                        .outside
+                        .as_deref()
+                        .filter(|path| !self.outside_grants.is_granted(entry.check.action, path))
+                    {
+                        allowed_once.push(OutsideRoot::for_action(
+                            entry.check.action,
+                            path.to_path_buf(),
+                        ));
+                    }
+                }
+                Decision::Ask => ask_indices.push(idx),
+                Decision::Deny { .. } => {}
+            }
+        }
+
+        if ask_indices.is_empty() {
+            return if allowed_once.is_empty() {
+                Authorization::Allowed
+            } else {
+                Authorization::AllowedOnce(allowed_once)
+            };
+        }
+
+        let has_channel = inbox.is_some();
+        let request_id = RequestId::new();
+        let first_preview = approval_preview_for(&entries[ask_indices[0]].check);
+        let title = if ask_indices.len() == 1 {
+            first_preview.title
+        } else {
+            format!("{} ({} paths)", fn_name, ask_indices.len())
+        };
+        let mut detail_lines: Vec<String> = Vec::new();
+        for &idx in &ask_indices {
+            let entry = &entries[idx];
+            let label = if entry.check.resource.is_empty() {
+                ".".to_string()
+            } else {
+                entry.check.resource.clone()
+            };
+            if let Some(path) = entry.outside.as_deref() {
+                detail_lines.push(format!("{label}\noutside workspace: {}", path.display()));
+            } else {
+                detail_lines.push(label);
+            }
+        }
+        let preview = ApprovalPreview {
+            title,
+            detail: detail_lines.join("\n"),
+        };
+        let request = ApprovalRequest {
+            request_id: request_id.clone(),
+            turn_id: turn_id.clone(),
+            kind: ApprovalKind::ToolCall,
+            preview,
+            effect: Some(effect),
+        };
+        let _ = event_tx.send(AgentEvent::ItemDelta {
+            item_id: item_id.clone(),
+            delta: ItemDelta::StatusChanged(ItemStatus::Pending),
+        });
+        let _ = event_tx.send(AgentEvent::ApprovalRequested {
+            request: request.clone(),
+        });
+        self.log_event(
+            event_tx,
+            SessionEvent::ApprovalRequested {
+                request_id: request_id.clone(),
+                kind: request.kind,
+                preview: request.preview,
+            },
+        )
+        .await;
+
+        self.enter_activity_phase(
+            TurnPhase::WaitingApproval,
+            Some(fn_name.to_string()),
+            event_tx,
+        );
+        let outcome = self
+            .await_decision(&request_id, event_tx, cancel, inbox, clock)
+            .await;
+
+        match outcome.decision {
+            ApprovalDecision::Accept | ApprovalDecision::AcceptForSession => {
+                if let Some(scope) = outcome.scope {
+                    if let Some(harness) = &self.harness {
+                        for &idx in &ask_indices {
+                            let entry = &entries[idx];
+                            harness.policy.record_grant(meerai_policy::Grant {
+                                action: entry.check.action,
+                                resource: entry.check.resource.clone(),
+                                scope,
+                            });
+                            if let Some(path) = entry.outside.as_deref() {
+                                self.outside_grants.grant(entry.check.action, path, scope);
+                            }
+                        }
+                    }
+                    self.outside_grants.sync_to(&self.tools, &[]);
+                } else {
+                    for &idx in &ask_indices {
+                        let entry = &entries[idx];
+                        if let Some(path) = entry.outside.as_deref() {
+                            allowed_once.push(OutsideRoot::for_action(
+                                entry.check.action,
+                                path.to_path_buf(),
+                            ));
+                        }
+                    }
+                }
+                if allowed_once.is_empty() {
+                    Authorization::Allowed
+                } else {
+                    Authorization::AllowedOnce(allowed_once)
+                }
+            }
+            ApprovalDecision::Decline => {
+                let reason = if has_channel {
+                    USER_DECLINED.to_string()
+                } else {
+                    NO_APPROVAL_CHANNEL.to_string()
+                };
+                Authorization::Refused(reason)
+            }
+            ApprovalDecision::DeclineWithReason(reason) => Authorization::Refused(reason),
+            ApprovalDecision::Cancel => {
+                cancel.cancel();
+                Authorization::Cancelled
             }
         }
     }
@@ -3767,8 +4110,11 @@ fn common_tool_repair_hint(
                 .to_string(),
         );
     }
-    if (fn_name == "code-grep" && message.contains("invalid include glob:"))
-        || (fn_name == "code-glob" && message.contains("invalid glob pattern:"))
+    if (fn_name == "code-grep"
+        && (message.contains("invalid include glob:") || message.contains("invalid exclude glob:")))
+        || (fn_name == "code-glob"
+            && (message.contains("invalid glob pattern:")
+                || message.contains("invalid exclude glob:")))
     {
         return Some(
             "The glob pattern is invalid. Use a standard glob such as `\"*.ts\"`, `\"**/*.rs\"`, or `\"src/**\"`."

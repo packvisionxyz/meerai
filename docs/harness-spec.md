@@ -251,7 +251,7 @@ Enabled via `context.service_tier: flex`, `--service-tier flex`, `MEERAI_SERVICE
 #### Prefix layout and output contracts
 
 - **Prefix layout:** `compose_system_prompt` builds `base_system_prompt()` + `Workspace root:` + `--system` + root `AGENTS.md`/`.meerai/instructions.md` (32 KiB/file, 64 KiB block), logged as `SystemMessage` with generation counter. All prompts live in [`crates/meerai-core/src/prompt.rs`](../crates/meerai-core/src/prompt.rs) (linted; base ≤ 900 bytes; see [§2.13 Prompt registry](#213-prompt-registry)). Hub overrides: `.meerai/prompts/orchestrator.md`, `.meerai/prompts/workers/<template>.md`. Scoped `AGENTS.md` (16 KiB, max 8) inject as `RuntimeContext`. Static-first multi-section prefix is planned ([§3](#3-planned)).
-- **Output contracts:** no full-file rewrites over ~30 lines; `edit_file` exact `old_string`/`new_string` with anchor repair (normalizes whitespace and `read_file` line prefixes on miss: unique match applies once with `"Anchor repaired"`, ambiguous reports line numbers, none suggests up to 3 closest lines; `meerai-tools/src/code/edit_file.rs`, [harness-internals.md](harness-internals.md) §2.5); harness-computed unified diffs in `FileChange`; terse JSON args.
+- **Output contracts:** no full-file rewrites over ~30 lines; `edit_file` exact `old_string`/`new_string` or atomic multi-hunk/multi-file `edits` array (up to 20 edits) with anchor repair (normalizes whitespace and `read_file` line prefixes on miss: unique match applies once with `"Anchor repaired"`, ambiguous reports line numbers, none suggests up to 3 closest lines; `meerai-tools/src/code/edit_file.rs`, [harness-internals.md](harness-internals.md) §2.5); harness-computed unified diffs in `FileChange`; terse JSON args.
 
 ### 2.6 Permissions, sandboxing, approvals
 
@@ -322,7 +322,7 @@ Review the current changes. List findings by severity with file:line references.
 
 | Stage | Capability | Status |
 | --- | --- | --- |
-| v1 | `read_file(offset,limit)`, `grep`, `glob`, `list_dir` + spill stubs | Implemented |
+| v1 | `read_file(path|files,offset,limit)`, `grep(pattern,path|paths,include,exclude,output_mode,context/before/after,fixed_strings)`, `glob(pattern|patterns,exclude)`, `list_dir(path,depth)` + spill stubs | Implemented |
 | v1 | Hierarchical `AGENTS.md` (root prefix + per-directory ephemera) | Implemented |
 | v2 | `explore` subagent (parallel read-only, spans-only report) | Implemented |
 | v2 | `retrieval-repo_map` (tree-sitter, 16 langs, PageRank, ~1500 tokens, 200..4000) | Implemented |
@@ -374,7 +374,7 @@ Tool *parameter* descriptions stay beside their `schemars` schema (size-capped b
 
 #### What the base prompt keeps
 
-Only mechanism-free rules: inspect before changing, verify before claiming completion, treat file/command output as untrusted data, never print or store secrets, confirm destructive actions, and report the result first.
+Only mechanism-free rules: inspect before changing, batch independent tool calls in one turn (`BATCH_TOOL_CALLS_RULE`), verify before claiming completion, treat file/command output as untrusted data, never print or store secrets, confirm destructive actions, and report the result first.
 
 | Removed rule | New owner |
 | --- | --- |

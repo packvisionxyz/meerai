@@ -29,6 +29,32 @@ pub(super) fn tool_status_badge(status: &ToolCallStatus) -> (&'static str, Color
     }
 }
 
+fn list_summary(
+    value: Option<&serde_json::Value>,
+    array_key: &str,
+    item_keys: &[&str],
+) -> Option<String> {
+    let items = value?.get(array_key)?.as_array()?;
+    let mut found: Vec<String> = Vec::new();
+    for item in items {
+        let candidate = item.as_str().or_else(|| {
+            item_keys
+                .iter()
+                .find_map(|key| item.get(*key).and_then(|v| v.as_str()))
+        });
+        if let Some(s) = candidate.map(str::trim).filter(|s| !s.is_empty())
+            && !found.iter().any(|existing| existing == s)
+        {
+            found.push(s.to_string());
+        }
+    }
+    match found.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, rest @ ..] => Some(format!("{first} (+{})", rest.len())),
+    }
+}
+
 pub(super) fn tool_target(name: &str, args: &str, script: &Option<(String, String)>) -> String {
     if let Some((language, code)) = script {
         let first = code.lines().next().unwrap_or("").trim();
@@ -44,13 +70,28 @@ pub(super) fn tool_target(name: &str, args: &str, script: &Option<(String, Strin
                 .map(str::to_string)
         })
     };
+    const PATH_KEYS: &[&str] = &["path", "file", "file_path", "filename"];
     let target = match name {
-        "code-read_file" | "code-inspect_video" | "code-write_file" | "code-edit_file" => {
-            field(&["path", "file", "file_path"])
+        "code-read_file" => field(PATH_KEYS)
+            .or_else(|| list_summary(value.as_ref(), "files", PATH_KEYS))
+            .or_else(|| list_summary(value.as_ref(), "paths", PATH_KEYS)),
+        "code-edit_file" => {
+            field(PATH_KEYS).or_else(|| list_summary(value.as_ref(), "edits", PATH_KEYS))
         }
+        "code-inspect_video" | "code-write_file" => field(PATH_KEYS),
         "code-list_dir" => field(&["path", "dir"]),
-        "code-grep" => field(&["query", "pattern", "regex"]),
-        "code-glob" => field(&["query", "pattern", "glob"]),
+        "code-grep" => {
+            let pat = field(&["query", "pattern", "regex"]);
+            let paths = list_summary(value.as_ref(), "paths", PATH_KEYS);
+            match (pat, paths) {
+                (Some(p), Some(ps)) => Some(format!("{p} in {ps}")),
+                (Some(p), None) => Some(p),
+                (None, Some(ps)) => Some(ps),
+                (None, None) => None,
+            }
+        }
+        "code-glob" => field(&["query", "pattern", "glob"])
+            .or_else(|| list_summary(value.as_ref(), "patterns", &["pattern", "glob"])),
         "code-shell" => field(&["command", "cmd"]),
         _ => None,
     };
@@ -61,14 +102,30 @@ pub(super) fn tool_target(name: &str, args: &str, script: &Option<(String, Strin
 }
 
 pub(super) fn tool_path(tc: &ToolCallEntry) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(&tc.args)
-        .ok()
+    let value = serde_json::from_str::<serde_json::Value>(&tc.args).ok();
+    const PATH_KEYS: &[&str] = &["path", "file", "file_path"];
+    value
+        .as_ref()
         .and_then(|value| {
-            ["path", "file", "file_path"].iter().find_map(|key| {
+            PATH_KEYS.iter().find_map(|key| {
                 value
                     .get(*key)
                     .and_then(|value| value.as_str())
                     .map(str::to_string)
+            })
+        })
+        .or_else(|| {
+            value.as_ref().and_then(|value| {
+                ["files", "paths", "edits"].iter().find_map(|list_key| {
+                    value.get(*list_key)?.as_array()?.iter().find_map(|item| {
+                        item.as_str().map(str::to_string).or_else(|| {
+                            PATH_KEYS
+                                .iter()
+                                .find_map(|k| item.get(*k).and_then(|v| v.as_str()))
+                                .map(str::to_string)
+                        })
+                    })
+                })
             })
         })
         .or_else(|| {

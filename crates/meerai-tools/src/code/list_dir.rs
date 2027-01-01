@@ -9,18 +9,27 @@ use crate::code::{
 };
 
 const MAX_LIST_DIR_ENTRIES: usize = 500;
+const MAX_LIST_DIR_DEPTH: usize = 4;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListDirArgs {
     #[schemars(description = "Directory path, relative to the workspace root or absolute.")]
     #[serde(alias = "dir", alias = "directory", alias = "file_path")]
     pub(crate) path: String,
+
+    #[schemars(description = "Recursion depth (1-4, defaults to 1).")]
+    #[serde(
+        default,
+        alias = "max_depth",
+        deserialize_with = "meerai_core::lenient::option_usize_value"
+    )]
+    depth: Option<usize>,
 }
 
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<ListDirArgs>(
         name,
-        "List a directory with sorted entries, marking directories and file sizes. Respects .gitignore.",
+        "List directory entries with sizes, optionally recursively up to depth 4. Respects .gitignore.",
     )
 }
 
@@ -40,9 +49,12 @@ impl CodeTools {
         }
 
         let allow_sensitive = self.allow_sensitive_files();
+        let depth = args.depth.unwrap_or(1).clamp(1, MAX_LIST_DIR_DEPTH);
         let task_root = target.clone();
-        let result =
-            tokio::task::spawn_blocking(move || collect_entries(&task_root, allow_sensitive)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            collect_entries(&task_root, depth, allow_sensitive)
+        })
+        .await;
 
         match result {
             Ok(Ok(entries)) => success_run(render(entries)),
@@ -52,13 +64,17 @@ impl CodeTools {
     }
 }
 
-fn collect_entries(root: &Path, allow_sensitive: bool) -> Result<Vec<(String, bool, u64)>, String> {
+fn collect_entries(
+    root: &Path,
+    depth: usize,
+    allow_sensitive: bool,
+) -> Result<Vec<(String, bool, u64)>, String> {
     let mut entries = Vec::new();
 
     for entry in WalkBuilder::new(root)
         .require_git(false)
         .git_global(false)
-        .max_depth(Some(1))
+        .max_depth(Some(depth))
         .build()
     {
         let entry = entry.map_err(|error| format!("cannot walk {}: {error}", root.display()))?;
@@ -70,7 +86,18 @@ fn collect_entries(root: &Path, allow_sensitive: bool) -> Result<Vec<(String, bo
             continue;
         }
 
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = if depth == 1 {
+            entry.file_name().to_string_lossy().into_owned()
+        } else {
+            entry
+                .path()
+                .strip_prefix(root)
+                .unwrap_or(entry.path())
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
         let metadata = entry.metadata().ok();
         let is_dir = metadata.as_ref().is_some_and(|metadata| metadata.is_dir());
         let size = metadata

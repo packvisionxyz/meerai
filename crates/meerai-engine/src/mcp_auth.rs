@@ -447,6 +447,12 @@ impl meerai_core::Toolset for LiveMcpToolset {
             .and_then(|toolset| toolset.permission_resource(fn_name, args))
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        self.find_owner(fn_name)
+            .map(|toolset| toolset.permission_resources(fn_name, args))
+            .unwrap_or_default()
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.find_owner(fn_name)
             .is_some_and(|toolset| toolset.should_spill_output(fn_name))

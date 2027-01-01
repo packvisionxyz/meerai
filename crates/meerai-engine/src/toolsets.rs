@@ -265,6 +265,13 @@ impl Toolset for AllowlistToolset {
         self.inner.permission_resource(fn_name, args)
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        if !self.allowed(fn_name) {
+            return Vec::new();
+        }
+        self.inner.permission_resources(fn_name, args)
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.inner.should_spill_output(fn_name)
     }
@@ -393,6 +400,13 @@ impl Toolset for CapabilityToolsToolset {
         self.inner.permission_resource(fn_name, args)
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        if !self.allowed(fn_name) {
+            return Vec::new();
+        }
+        self.inner.permission_resources(fn_name, args)
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.inner.should_spill_output(fn_name)
     }
@@ -497,6 +511,13 @@ impl Toolset for DisabledToolsToolset {
             return None;
         }
         self.inner.permission_resource(fn_name, args)
+    }
+
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        if self.is_disabled(fn_name) {
+            return Vec::new();
+        }
+        self.inner.permission_resources(fn_name, args)
     }
 
     fn should_spill_output(&self, fn_name: &str) -> bool {
@@ -862,6 +883,10 @@ impl Toolset for StudioMcpShellGuardToolset {
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
         self.inner.permission_resource(fn_name, args)
+    }
+
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        self.inner.permission_resources(fn_name, args)
     }
 
     fn should_spill_output(&self, fn_name: &str) -> bool {

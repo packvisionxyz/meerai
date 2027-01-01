@@ -255,6 +255,16 @@ impl Toolset for LazyToolset {
         self.inner.permission_resource(fn_name, args)
     }
 
+    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+        if self.is_loader(fn_name) {
+            return self
+                .permission_resource(fn_name, args)
+                .into_iter()
+                .collect();
+        }
+        self.inner.permission_resources(fn_name, args)
+    }
+
     fn should_spill_output(&self, fn_name: &str) -> bool {
         self.inner.should_spill_output(fn_name)
     }

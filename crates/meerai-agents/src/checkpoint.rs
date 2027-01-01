@@ -15,24 +15,36 @@ impl Interceptor for CheckpointInterceptor {
         let Some(store) = ctx.snapshots else {
             return Vec::new();
         };
-        let Some(path) = crate::tool_args::tool_write_path(plan.args) else {
+        let paths = crate::tool_args::tool_write_paths(plan.args);
+        if paths.is_empty() {
             return Vec::new();
-        };
-        match store
-            .capture(plan.turn_id, ctx.workspace, std::path::Path::new(&path))
-            .await
-        {
-            Ok(Some(full)) => vec![SessionEvent::CheckpointCreated {
-                checkpoint_id: CheckpointId::new(),
-                turn_id: plan.turn_id.clone(),
-                paths: vec![full],
-            }],
-            Ok(None) => Vec::new(),
-            Err(error) => vec![SessionEvent::Error {
-                code: ErrorCode::Internal,
-                message: format!("checkpoint failed: {error:#}"),
-                retryable: false,
-            }],
         }
+        let mut captured = Vec::new();
+        let mut events = Vec::new();
+        for path in paths {
+            match store
+                .capture(plan.turn_id, ctx.workspace, std::path::Path::new(&path))
+                .await
+            {
+                Ok(Some(full)) => captured.push(full),
+                Ok(None) => {}
+                Err(error) => events.push(SessionEvent::Error {
+                    code: ErrorCode::Internal,
+                    message: format!("checkpoint failed for {path}: {error:#}"),
+                    retryable: false,
+                }),
+            }
+        }
+        if !captured.is_empty() {
+            events.insert(
+                0,
+                SessionEvent::CheckpointCreated {
+                    checkpoint_id: CheckpointId::new(),
+                    turn_id: plan.turn_id.clone(),
+                    paths: captured,
+                },
+            );
+        }
+        events
     }
 }
