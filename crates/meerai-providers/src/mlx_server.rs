@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,6 +24,7 @@ struct ManagedMlxProcess {
     host: String,
     port: u16,
     model: Option<String>,
+    model_dirs: Vec<PathBuf>,
     options: MlxServerOptions,
     logs: Arc<Mutex<LogBuffer>>,
 }
@@ -42,7 +43,7 @@ pub struct MlxServerManager {
 
 impl Default for MlxServerManager {
     fn default() -> Self {
-        Self::new("mlx_lm.server")
+        Self::new("mlx-serve")
     }
 }
 
@@ -54,7 +55,7 @@ impl MlxServerManager {
         }
     }
 
-    fn resolve_binary(&self) -> Option<std::path::PathBuf> {
+    fn resolve_binary(&self) -> Option<PathBuf> {
         find_binary(&self.binary)
     }
 
@@ -65,15 +66,15 @@ impl MlxServerManager {
         match managed.child.try_wait() {
             Ok(Some(status)) => {
                 let exit_note = match status.code() {
-                    Some(code) => format!("[meerai] mlx_lm.server exited with status {code}"),
-                    None => "[meerai] mlx_lm.server terminated by signal".to_string(),
+                    Some(code) => format!("[meerai] mlx-serve exited with status {code}"),
+                    None => "[meerai] mlx-serve terminated by signal".to_string(),
                 };
                 push_log_line(&managed.logs, exit_note);
                 let logs = snapshot_logs(&managed.logs);
                 let error = if status.success() {
                     None
                 } else {
-                    Some(format_exit_error_for("mlx_lm.server", status.code(), &logs))
+                    Some(format_exit_error_for("mlx-serve", status.code(), &logs))
                 };
                 state.last_logs = logs;
                 state.last_error = error;
@@ -81,7 +82,7 @@ impl MlxServerManager {
             }
             Ok(None) => {}
             Err(err) => {
-                state.last_error = Some(format!("Failed to check mlx_lm.server status: {err}"));
+                state.last_error = Some(format!("Failed to check mlx-serve status: {err}"));
                 state.managed = None;
             }
         }
@@ -167,6 +168,7 @@ impl MlxServerManager {
         base_url: &str,
         model: Option<&str>,
         hf_home: Option<&Path>,
+        model_dirs: &[PathBuf],
         options: &MlxServerOptions,
     ) -> Result<MlxServerStatus> {
         let (host, port) = mlx_loopback_bind_target(Some(base_url))?;
@@ -174,6 +176,14 @@ impl MlxServerManager {
             Some(raw) => Some(validate_mlx_model(raw)?),
             None => None,
         };
+        let mut effective_dirs: Vec<PathBuf> = Vec::new();
+        if clean_model.is_none() {
+            for dir in model_dirs {
+                if dir.is_dir() && !effective_dirs.iter().any(|existing| existing == dir) {
+                    effective_dirs.push(dir.clone());
+                }
+            }
+        }
         let clean_options = validate_mlx_server_options(options)?;
         let Some(binary_path) = self.resolve_binary() else {
             bail!(
@@ -190,9 +200,10 @@ impl MlxServerManager {
                 && managed.host == host
                 && managed.port == port
             {
-                let same_model = clean_model.is_none() || managed.model == clean_model;
+                let same_model = managed.model == clean_model;
+                let same_dirs = managed.model_dirs == effective_dirs;
                 let same_options = managed.options == clean_options;
-                if same_model && same_options {
+                if same_model && same_dirs && same_options {
                     let reachable = probe_reachable(&host, port).await;
                     return Ok(MlxServerStatus {
                         state: if reachable {
@@ -239,16 +250,26 @@ impl MlxServerManager {
 
             let mut cmd = Command::new(&binary_path);
             let mut banner = format!(
-                "[meerai] starting: {} --host {host} --port {port}",
+                "[meerai] starting: {} --serve --host {host} --port {port}",
                 binary_path.display()
             );
-            cmd.arg("--host")
+            cmd.arg("--serve")
+                .arg("--host")
                 .arg(&host)
                 .arg("--port")
                 .arg(port.to_string());
             if let Some(ref model_id) = clean_model {
                 cmd.arg("--model").arg(model_id);
                 banner.push_str(&format!(" --model {model_id}"));
+            } else {
+                for dir in &effective_dirs {
+                    cmd.arg("--model-dir").arg(dir);
+                    banner.push_str(&format!(" --model-dir {}", dir.display()));
+                }
+            }
+            if let Some(ctx_size) = clean_options.ctx_size {
+                cmd.arg("--ctx-size").arg(ctx_size.to_string());
+                banner.push_str(&format!(" --ctx-size {ctx_size}"));
             }
             if let Some(max_tokens) = clean_options.max_tokens {
                 cmd.arg("--max-tokens").arg(max_tokens.to_string());
@@ -259,27 +280,26 @@ impl MlxServerManager {
                 cmd.arg("--temp").arg(&rendered);
                 banner.push_str(&format!(" --temp {rendered}"));
             }
-            if let Some(top_p) = clean_options.top_p {
-                let rendered = format!("{top_p}");
-                cmd.arg("--top-p").arg(&rendered);
-                banner.push_str(&format!(" --top-p {rendered}"));
+            if let Some(kv_quant) = clean_options.kv_quant {
+                let arg = kv_quant.as_cli_arg();
+                cmd.arg("--kv-quant").arg(arg);
+                banner.push_str(&format!(" --kv-quant {arg}"));
             }
-            if let Some(cache_size) = clean_options.prompt_cache_size {
-                cmd.arg("--prompt-cache-size").arg(cache_size.to_string());
-                banner.push_str(&format!(" --prompt-cache-size {cache_size}"));
+            if let Some(ref cache_mem) = clean_options.prefix_cache_mem {
+                cmd.arg("--prefix-cache-mem").arg(cache_mem);
+                banner.push_str(&format!(" --prefix-cache-mem {cache_mem}"));
             }
-            if let Some(ref cache_bytes) = clean_options.prompt_cache_bytes {
-                cmd.arg("--prompt-cache-bytes").arg(cache_bytes);
-                banner.push_str(&format!(" --prompt-cache-bytes {cache_bytes}"));
+            if let Some(ref cache_disk) = clean_options.prefix_cache_disk {
+                cmd.arg("--prefix-cache-disk").arg(cache_disk);
+                banner.push_str(&format!(" --prefix-cache-disk {cache_disk}"));
             }
-            if clean_options.trust_remote_code {
-                cmd.arg("--trust-remote-code");
-                banner.push_str(" --trust-remote-code");
+            if clean_options.no_splash {
+                cmd.arg("--no-splash");
+                banner.push_str(" --no-splash");
             }
             cmd.env_remove("MEERAI_VAULT_PASSPHRASE")
                 .env_remove("MEERAI_HUB_VAULT_PASSPHRASE")
                 .env_remove("MEERAI_STUDIO_VAULT_PASSPHRASE")
-                .env("PYTHONUNBUFFERED", "1")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -312,6 +332,7 @@ impl MlxServerManager {
                 host: host.clone(),
                 port,
                 model: clean_model,
+                model_dirs: effective_dirs,
                 options: clean_options.clone(),
                 logs,
             });
@@ -325,7 +346,7 @@ impl MlxServerManager {
                     let msg = state
                         .last_error
                         .clone()
-                        .unwrap_or_else(|| "mlx_lm.server exited during startup".to_string());
+                        .unwrap_or_else(|| "mlx-serve exited during startup".to_string());
                     bail!("{msg}");
                 }
             }
@@ -352,15 +373,12 @@ impl MlxServerManager {
         if let Some(mut process) = managed {
             push_log_line(
                 &process.logs,
-                format!(
-                    "[meerai] stopping managed mlx_lm.server (pid {})",
-                    process.pid
-                ),
+                format!("[meerai] stopping managed mlx-serve (pid {})", process.pid),
             );
             terminate_child(&mut process.child).await;
             push_log_line(
                 &process.logs,
-                "[meerai] managed mlx_lm.server stopped".to_string(),
+                "[meerai] managed mlx-serve stopped".to_string(),
             );
             let logs = snapshot_logs(&process.logs);
             let mut state = self.inner.lock().await;
@@ -399,6 +417,7 @@ async fn probe_reachable(host: &str, port: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meerai_common::mlx::MlxKvQuant;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -406,7 +425,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let script_path = temp.path().join("fake-mlx-server");
+        let models_dir = temp.path().join("models");
+        std::fs::create_dir_all(&models_dir).expect("create models dir");
+        let script_path = temp.path().join("fake-mlx-serve");
         let script = r#"#!/bin/sh
 echo "started $@"
 trap 'exit 0' TERM INT
@@ -423,7 +444,13 @@ while true; do sleep 0.2; done
         let default_opts = MlxServerOptions::default();
         assert!(
             manager
-                .start("http://example.com:8080/v1/", None, None, &default_opts)
+                .start(
+                    "http://example.com:11234/v1/",
+                    None,
+                    None,
+                    &[],
+                    &default_opts,
+                )
                 .await
                 .is_err()
         );
@@ -433,6 +460,7 @@ while true; do sleep 0.2; done
                     "http://127.0.0.1:18089/v1/",
                     Some("--bad"),
                     None,
+                    &[],
                     &default_opts,
                 )
                 .await
@@ -445,31 +473,52 @@ while true; do sleep 0.2; done
         let url = format!("http://127.0.0.1:{port}/v1/");
 
         let opts = MlxServerOptions {
+            ctx_size: Some(32768),
             max_tokens: Some(4096),
             temp: Some(0.2),
-            top_p: Some(0.95),
-            prompt_cache_size: Some(8),
-            prompt_cache_bytes: Some("4GB".to_string()),
-            trust_remote_code: true,
+            kv_quant: Some(MlxKvQuant::Q8),
+            prefix_cache_mem: Some("4GB".to_string()),
+            prefix_cache_disk: Some("16GB".to_string()),
+            no_splash: true,
         };
         let started = manager
-            .start(&url, Some("mlx-community/test-model"), None, &opts)
+            .start(&url, Some("/models/test-model"), None, &[], &opts)
             .await
             .expect("start fake mlx");
         assert!(started.pid.is_some());
-        assert_eq!(started.model.as_deref(), Some("mlx-community/test-model"));
+        assert_eq!(started.model.as_deref(), Some("/models/test-model"));
         assert_eq!(started.options, opts);
         let joined_logs = started.recent_logs.join("\n");
+        assert!(joined_logs.contains("--serve"));
+        assert!(joined_logs.contains("--ctx-size 32768"));
         assert!(joined_logs.contains("--max-tokens 4096"));
-        assert!(joined_logs.contains("--prompt-cache-bytes 4GB"));
-        assert!(joined_logs.contains("--trust-remote-code"));
+        assert!(joined_logs.contains("--temp 0.2"));
+        assert!(joined_logs.contains("--kv-quant 8"));
+        assert!(joined_logs.contains("--prefix-cache-mem 4GB"));
+        assert!(joined_logs.contains("--prefix-cache-disk 16GB"));
+        assert!(joined_logs.contains("--no-splash"));
         assert!(
             started.state == MlxServerRunState::Starting
                 || started.state == MlxServerRunState::RunningManaged
         );
 
+        let folder_started = manager
+            .start(
+                &url,
+                None,
+                None,
+                std::slice::from_ref(&models_dir),
+                &default_opts,
+            )
+            .await
+            .expect("start fake mlx in folder mode");
+        assert!(folder_started.model.is_none());
+        let folder_logs = folder_started.recent_logs.join("\n");
+        assert!(folder_logs.contains("--serve"));
+        assert!(folder_logs.contains(&format!("--model-dir {}", models_dir.display())));
+
         let stopped = manager
-            .stop(&url, None, &opts)
+            .stop(&url, None, &default_opts)
             .await
             .expect("stop fake mlx");
         assert_eq!(stopped.state, MlxServerRunState::Stopped);

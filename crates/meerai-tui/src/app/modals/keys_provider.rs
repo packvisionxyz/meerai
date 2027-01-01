@@ -656,7 +656,7 @@ impl AppState {
                                 }
                                 Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
                                     self.status_notice = Some(
-                                        "mlx_lm.server is running externally; stop it in its own terminal"
+                                        "mlx-serve is running externally; stop it in its own terminal"
                                             .to_string(),
                                     );
                                 }
@@ -664,8 +664,7 @@ impl AppState {
                                     self.mlx_server_busy = true;
                                     self.pending_session_actions
                                         .push(PendingSessionAction::StartMlxServer { model: None });
-                                    self.status_notice =
-                                        Some("Starting mlx_lm.server...".to_string());
+                                    self.status_notice = Some("Starting mlx-serve...".to_string());
                                 }
                             }
                         }
@@ -1175,10 +1174,8 @@ impl AppState {
                                             model: Some(model.model_path.clone()),
                                         },
                                     );
-                                    self.status_notice = Some(format!(
-                                        "Starting mlx_lm.server with {}...",
-                                        model.id
-                                    ));
+                                    self.status_notice =
+                                        Some(format!("Starting mlx-serve with {}...", model.id));
                                 } else {
                                     let preset = meerai_common::llama_cpp::LlamaCppModelPreset {
                                         id: model.id.clone(),

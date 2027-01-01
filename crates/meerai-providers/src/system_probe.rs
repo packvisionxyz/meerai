@@ -63,7 +63,7 @@ pub async fn probe_system_hardware(
         install_hint: Some("scripts/install-llama.sh".to_string()),
     };
     let mlx = LocalRuntimeAvailability {
-        binary_found: find_binary("mlx_lm.server").is_some(),
+        binary_found: find_binary("mlx-serve").is_some(),
         running: mlx_running,
         base_url: Some(mlx_base_url.to_string()),
         install_hint: Some(MLX_INSTALL_HINT.to_string()),

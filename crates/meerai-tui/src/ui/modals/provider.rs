@@ -474,7 +474,7 @@ pub(super) fn render_provider_modal(
             let mut mlx_lines = vec![
                 Line::from(vec![
                     Span::styled(
-                        format!("{mlx_prefix}mlx_lm.server (MLX)  "),
+                        format!("{mlx_prefix}mlx-serve (MLX)  "),
                         Style::default()
                             .fg(if selected == 1 {
                                 theme::p().text
@@ -556,7 +556,7 @@ pub(super) fn render_provider_modal(
         ActiveModal::MlxServerStopConfirm => {
             let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
             dim_backdrop(frame, area, popup);
-            let inner = dialog_frame(frame, app, popup, "Stop managed mlx_lm.server?", true);
+            let inner = dialog_frame(frame, app, popup, "Stop managed mlx-serve?", true);
             let rows = Layout::vertical([
                 Constraint::Min(2),
                 Constraint::Length(1),
@@ -571,7 +571,7 @@ pub(super) fn render_provider_modal(
                 .unwrap_or_default();
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Stop the managed mlx_lm.server process{pid_text}? Active requests will fail."
+                    "Stop the managed mlx-serve process{pid_text}? Active requests will fail."
                 ))
                 .wrap(Wrap { trim: false }),
                 rows[0],
@@ -584,7 +584,7 @@ pub(super) fn render_provider_modal(
         ActiveModal::MlxServerLogs { scroll } => {
             let popup = centered_rect(area, 82, 76, 56, 14);
             dim_backdrop(frame, area, popup);
-            let inner = dialog_frame(frame, app, popup, "mlx_lm.server logs", true);
+            let inner = dialog_frame(frame, app, popup, "mlx-serve logs", true);
             let status = app.mlx_server_status.as_ref();
             let state_text = match status.map(|s| s.state) {
                 Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
@@ -2245,7 +2245,7 @@ pub(super) fn render_provider_modal(
                 frame.render_widget(
                     Paragraph::new(vec![Line::from(vec![
                         Span::styled(
-                            "mlx_lm.server: ",
+                            "mlx-serve: ",
                             Style::default()
                                 .fg(theme::p().muted)
                                 .add_modifier(Modifier::BOLD),
@@ -2259,7 +2259,7 @@ pub(super) fn render_provider_modal(
                 let label = match hint.kind {
                     LocalServerKind::LlamaCpp => "Start llama-server (/servers)",
                     LocalServerKind::Ollama => "Start Ollama",
-                    LocalServerKind::Mlx => "Start mlx_lm.server (/servers)",
+                    LocalServerKind::Mlx => "Start mlx-serve (/servers)",
                 };
                 let command = hint
                     .command

@@ -112,6 +112,6 @@ providers:
   - id: mlx
     display_name: "MLX (Local)"
     adapter: openai
-    base_url: "http://127.0.0.1:8080/v1/"
+    base_url: "http://127.0.0.1:11234/v1/"
     env_vars: []
     requires_api_key: false

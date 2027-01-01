@@ -149,7 +149,7 @@ Widget buildProviderDetailView(
       const SizedBox(height: AppSpacing.xl),
       if (selected.id == 'mlx' && adapter.loadMlxServerStatus != null) ...[
         _LocalServerStatusStrip(
-          title: 'mlx_lm.server',
+          title: 'mlx-serve',
           running: mlxStatus?.isRunning == true,
           statusLabel: switch (mlxStatus?.state) {
             'running_managed' =>

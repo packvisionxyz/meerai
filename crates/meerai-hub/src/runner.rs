@@ -6489,13 +6489,6 @@ impl HubRunner {
                 },
             )
             .map_err(|err| HubError::Conflict(err.to_string()))?;
-        if let Err(err) = self
-            .opener
-            .confirm_model_selection(&resolved.provider, &resolved.display_model)
-            .await
-        {
-            eprintln!("meerai-hub: failed to mark llama-cpp model load-on-startup: {err:#}");
-        }
         let _ = self.store.hub().update_thread_model(
             session_id,
             &resolved.provider,

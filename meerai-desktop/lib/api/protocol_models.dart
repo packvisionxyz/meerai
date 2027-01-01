@@ -2769,43 +2769,47 @@ class LlamaServerStatus {
 
 class MlxServerOptions {
   const MlxServerOptions({
+    this.ctxSize,
     this.maxTokens,
     this.temp,
-    this.topP,
-    this.promptCacheSize,
-    this.promptCacheBytes,
-    this.trustRemoteCode = false,
+    this.kvQuant,
+    this.prefixCacheMem,
+    this.prefixCacheDisk,
+    this.noSplash = false,
   });
 
+  final int? ctxSize;
   final int? maxTokens;
   final double? temp;
-  final double? topP;
-  final int? promptCacheSize;
-  final String? promptCacheBytes;
-  final bool trustRemoteCode;
+  final String? kvQuant;
+  final String? prefixCacheMem;
+  final String? prefixCacheDisk;
+  final bool noSplash;
 
   Map<String, dynamic> toJson() => {
+    if (ctxSize != null) 'ctxSize': ctxSize,
     if (maxTokens != null) 'maxTokens': maxTokens,
     if (temp != null) 'temp': temp,
-    if (topP != null) 'topP': topP,
-    if (promptCacheSize != null) 'promptCacheSize': promptCacheSize,
-    if (promptCacheBytes != null && promptCacheBytes!.trim().isNotEmpty)
-      'promptCacheBytes': promptCacheBytes!.trim(),
-    'trustRemoteCode': trustRemoteCode,
+    if (kvQuant != null && kvQuant!.trim().isNotEmpty)
+      'kvQuant': kvQuant!.trim(),
+    if (prefixCacheMem != null && prefixCacheMem!.trim().isNotEmpty)
+      'prefixCacheMem': prefixCacheMem!.trim(),
+    if (prefixCacheDisk != null && prefixCacheDisk!.trim().isNotEmpty)
+      'prefixCacheDisk': prefixCacheDisk!.trim(),
+    'noSplash': noSplash,
   };
 
   factory MlxServerOptions.fromJson(Map<String, dynamic> json) {
     return MlxServerOptions(
+      ctxSize: ((json['ctxSize'] ?? json['ctx_size']) as num?)?.toInt(),
       maxTokens: ((json['maxTokens'] ?? json['max_tokens']) as num?)?.toInt(),
       temp: (json['temp'] as num?)?.toDouble(),
-      topP: ((json['topP'] ?? json['top_p']) as num?)?.toDouble(),
-      promptCacheSize:
-          ((json['promptCacheSize'] ?? json['prompt_cache_size']) as num?)
-              ?.toInt(),
-      promptCacheBytes: (json['promptCacheBytes'] ?? json['prompt_cache_bytes'])
+      kvQuant: (json['kvQuant'] ?? json['kv_quant'])?.toString(),
+      prefixCacheMem: (json['prefixCacheMem'] ?? json['prefix_cache_mem'])
           ?.toString(),
-      trustRemoteCode:
-          json['trustRemoteCode'] == true || json['trust_remote_code'] == true,
+      prefixCacheDisk: (json['prefixCacheDisk'] ?? json['prefix_cache_disk'])
+          ?.toString(),
+      noSplash: json['noSplash'] == true || json['no_splash'] == true,
     );
   }
 }
@@ -2813,7 +2817,7 @@ class MlxServerOptions {
 class MlxServerStatus {
   const MlxServerStatus({
     this.state = 'stopped',
-    this.baseUrl = 'http://127.0.0.1:8080/v1/',
+    this.baseUrl = 'http://127.0.0.1:11234/v1/',
     this.binaryFound = false,
     this.model,
     this.pid,
@@ -2846,7 +2850,7 @@ class MlxServerStatus {
       baseUrl:
           json['baseUrl']?.toString() ??
           json['base_url']?.toString() ??
-          'http://127.0.0.1:8080/v1/',
+          'http://127.0.0.1:11234/v1/',
       binaryFound: json['binaryFound'] == true || json['binary_found'] == true,
       model: json['model']?.toString(),
       pid: (json['pid'] as num?)?.toInt(),

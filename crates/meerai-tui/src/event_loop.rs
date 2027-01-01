@@ -1104,8 +1104,7 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
             PendingSessionAction::StartMlxServer { model } => {
                 let Some(opener) = opener.clone() else {
                     app.mlx_server_busy = false;
-                    app.status_notice =
-                        Some("Start mlx_lm.server needs a session host.".to_string());
+                    app.status_notice = Some("Start mlx-serve needs a session host.".to_string());
                     continue;
                 };
                 let tx = loop_tx.clone();
@@ -1714,13 +1713,13 @@ fn handle_loop_msg(
             match result {
                 Ok(status) => {
                     app.status_notice = Some(format!(
-                        "mlx_lm.server: {}",
+                        "mlx-serve: {}",
                         status.state.as_str().replace('_', " ")
                     ));
                     app.mlx_server_status = Some(status);
                 }
                 Err(err) => {
-                    app.status_notice = Some(truncate_notice(&format!("mlx_lm.server: {err:#}")));
+                    app.status_notice = Some(truncate_notice(&format!("mlx-serve: {err:#}")));
                 }
             }
             true

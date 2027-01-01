@@ -917,7 +917,7 @@ class _LocalServerBar extends StatelessWidget {
     final state = showLlama
         ? llamaStatus?.state ?? 'stopped'
         : mlxStatus?.state ?? 'stopped';
-    final title = showLlama ? 'llama-server' : 'mlx_lm.server';
+    final title = showLlama ? 'llama-server' : 'mlx-serve';
     final detail = showLlama
         ? llamaStatus?.baseUrl
         : (mlxStatus?.model?.isNotEmpty == true

@@ -702,7 +702,7 @@ pub trait SessionOpener: Send + Sync {
     }
 
     async fn mlx_server_status(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
-        anyhow::bail!("mlx_lm.server status is not supported by this client")
+        anyhow::bail!("mlx-serve status is not supported by this client")
     }
 
     async fn start_mlx_server(
@@ -710,18 +710,18 @@ pub trait SessionOpener: Send + Sync {
         _model: Option<String>,
         _options: Option<meerai_common::mlx::MlxServerOptions>,
     ) -> Result<meerai_common::mlx::MlxServerStatus> {
-        anyhow::bail!("starting mlx_lm.server is not supported by this client")
+        anyhow::bail!("starting mlx-serve is not supported by this client")
     }
 
     async fn set_mlx_server_options(
         &self,
         _options: meerai_common::mlx::MlxServerOptions,
     ) -> Result<meerai_common::mlx::MlxServerStatus> {
-        anyhow::bail!("configuring mlx_lm.server options is not supported by this client")
+        anyhow::bail!("configuring mlx-serve options is not supported by this client")
     }
 
     async fn stop_mlx_server(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
-        anyhow::bail!("stopping mlx_lm.server is not supported by this client")
+        anyhow::bail!("stopping mlx-serve is not supported by this client")
     }
 
     async fn probe_system_hardware(
@@ -785,10 +785,6 @@ pub trait SessionOpener: Send + Sync {
         _model_id: &str,
     ) -> Result<ResolvedModelSelection> {
         anyhow::bail!("model switching is not supported by this client")
-    }
-
-    async fn confirm_model_selection(&self, _provider_id: &str, _model_id: &str) -> Result<()> {
-        Ok(())
     }
 
     async fn set_default_sampling(&self, _update: HostDefaultSamplingUpdate) -> Result<()> {

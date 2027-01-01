@@ -646,7 +646,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
               'shard': detected.shards.join(','),
             if (detected?.mmproj != null) 'mmproj': detected!.mmproj,
             if (_selectedCtxSize != null) 'ctxSize': _selectedCtxSize,
-            'loadOnStartup': true,
           });
           if (!mounted) return;
           setState(() {
@@ -662,7 +661,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
         if (mlx != null) {
           await widget.adapter.startMlxServer!(mlx.modelPath);
           if (!mounted) return;
-          AppToast.success(context, 'Started mlx_lm.server with ${mlx.id}.');
+          AppToast.success(context, 'Started mlx-serve with ${mlx.id}.');
         }
       }
     } catch (err) {
@@ -761,10 +760,10 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
               ),
               StatusBadge(
                 label: hw.mlx.running
-                    ? 'mlx_lm running'
+                    ? 'mlx-serve running'
                     : hw.mlx.binaryFound
-                    ? 'mlx_lm ready'
-                    : 'mlx_lm missing',
+                    ? 'mlx-serve ready'
+                    : 'mlx-serve missing',
                 tone: hw.mlx.running
                     ? AppTone.success
                     : hw.mlx.binaryFound
@@ -1012,7 +1011,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                             : (v) => setState(() => _autoStartMlx = v == true),
                       ),
                       const Text(
-                        'Start mlx_lm.server after download',
+                        'Start mlx-serve after download',
                         style: TextStyle(fontSize: 13.0),
                       ),
                       const SizedBox(width: 8),
@@ -1195,7 +1194,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     try {
       await cb(model.modelPath);
       if (!mounted) return;
-      AppToast.success(context, 'Started mlx_lm.server with ${model.id}.');
+      AppToast.success(context, 'Started mlx-serve with ${model.id}.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());

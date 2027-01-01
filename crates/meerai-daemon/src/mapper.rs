@@ -30,9 +30,9 @@ use meerai_protocol::{
     HfLocalModelDto, HfMmprojFileDto, HfRepoInspectionDto, HostInfoDto, LlamaServerConfigResponse,
     LlamaServerPresetModelDto, LlamaServerStatusDto, LocalRuntimeAvailabilityDto, LoopDto,
     LoopItemDto, LoopItemStatusDto, LoopPhaseDto, McpAuthKindDto, McpAuthStateDto,
-    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerOptionsDto, MlxServerStatusDto,
-    ModelItemDto, OpenRouterConfigDto, OpenRouterSortDto, PackDto, ProbedModelDto,
-    PromptSourceKindDto, ProviderExtensionDto, ProviderItemDto, ProvidersResponse,
+    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxKvQuantDto, MlxServerOptionsDto,
+    MlxServerStatusDto, ModelItemDto, OpenRouterConfigDto, OpenRouterSortDto, PackDto,
+    ProbedModelDto, PromptSourceKindDto, ProviderExtensionDto, ProviderItemDto, ProvidersResponse,
     QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto,
     RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto,
     SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
@@ -1085,25 +1085,45 @@ pub fn map_llama_server_config(
     }
 }
 
+fn map_mlx_kv_quant(kv: meerai_common::mlx::MlxKvQuant) -> MlxKvQuantDto {
+    match kv {
+        meerai_common::mlx::MlxKvQuant::Off => MlxKvQuantDto::Off,
+        meerai_common::mlx::MlxKvQuant::Q4 => MlxKvQuantDto::Q4,
+        meerai_common::mlx::MlxKvQuant::Q8 => MlxKvQuantDto::Q8,
+        meerai_common::mlx::MlxKvQuant::Sym8Gs16 => MlxKvQuantDto::Sym8Gs16,
+    }
+}
+
+fn unmap_mlx_kv_quant(dto: MlxKvQuantDto) -> meerai_common::mlx::MlxKvQuant {
+    match dto {
+        MlxKvQuantDto::Off => meerai_common::mlx::MlxKvQuant::Off,
+        MlxKvQuantDto::Q4 => meerai_common::mlx::MlxKvQuant::Q4,
+        MlxKvQuantDto::Q8 => meerai_common::mlx::MlxKvQuant::Q8,
+        MlxKvQuantDto::Sym8Gs16 => meerai_common::mlx::MlxKvQuant::Sym8Gs16,
+    }
+}
+
 pub fn map_mlx_server_options(opts: meerai_common::mlx::MlxServerOptions) -> MlxServerOptionsDto {
     MlxServerOptionsDto {
+        ctx_size: opts.ctx_size,
         max_tokens: opts.max_tokens,
         temp: opts.temp,
-        top_p: opts.top_p,
-        prompt_cache_size: opts.prompt_cache_size,
-        prompt_cache_bytes: opts.prompt_cache_bytes,
-        trust_remote_code: opts.trust_remote_code,
+        kv_quant: opts.kv_quant.map(map_mlx_kv_quant),
+        prefix_cache_mem: opts.prefix_cache_mem,
+        prefix_cache_disk: opts.prefix_cache_disk,
+        no_splash: opts.no_splash,
     }
 }
 
 pub fn unmap_mlx_server_options(dto: MlxServerOptionsDto) -> meerai_common::mlx::MlxServerOptions {
     meerai_common::mlx::MlxServerOptions {
+        ctx_size: dto.ctx_size,
         max_tokens: dto.max_tokens,
         temp: dto.temp,
-        top_p: dto.top_p,
-        prompt_cache_size: dto.prompt_cache_size,
-        prompt_cache_bytes: dto.prompt_cache_bytes,
-        trust_remote_code: dto.trust_remote_code,
+        kv_quant: dto.kv_quant.map(unmap_mlx_kv_quant),
+        prefix_cache_mem: dto.prefix_cache_mem,
+        prefix_cache_disk: dto.prefix_cache_disk,
+        no_splash: dto.no_splash,
     }
 }
 

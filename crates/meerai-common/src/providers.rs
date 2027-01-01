@@ -194,7 +194,7 @@ impl LocalServerKind {
                     .and_then(|url| url.port())
                     .unwrap_or(crate::mlx::DEFAULT_MLX_PORT);
                 Some(format!(
-                    "mlx_lm.server --model {model} --host 127.0.0.1 --port {port}"
+                    "mlx-serve --serve --model {model} --host 127.0.0.1 --port {port}"
                 ))
             }
         }
@@ -393,8 +393,8 @@ pub fn canonical_provider_id(raw: &str) -> String {
         "ollama" => "ollama".to_string(),
         "llama-cpp" | "llamacpp" | "llama_cpp" | "llama.cpp" | "llama-server" | "llama_server"
         | "llamaserver" => "llama-cpp".to_string(),
-        "mlx" | "mlx-lm" | "mlx_lm" | "mlx-server" | "mlx_server" | "mlx-lm-server"
-        | "mlx_lm_server" => "mlx".to_string(),
+        "mlx" | "mlx-serve" | "mlx_serve" | "mlxserve" | "mlx-lm" | "mlx_lm" | "mlx-server"
+        | "mlx_server" | "mlx-lm-server" | "mlx_lm_server" => "mlx".to_string(),
         other => other.to_string(),
     }
 }

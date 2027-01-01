@@ -9,7 +9,7 @@ import '../widgets/code_box.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/status_badge.dart';
 
-const String mlxInstallHint = 'uv tool install mlx-lm';
+const String mlxInstallHint = 'scripts/install-mlx.sh';
 
 class MlxServerControlsCard extends StatefulWidget {
   const MlxServerControlsCard({
@@ -118,9 +118,9 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
     final pidPart = s?.pid != null ? ' (pid ${s!.pid})' : '';
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Stop managed mlx_lm.server?',
+      title: 'Stop managed mlx-serve?',
       message:
-          'Stop the managed mlx_lm.server process$pidPart? Active requests will fail.',
+          'Stop the managed mlx-serve process$pidPart? Active requests will fail.',
       confirmLabel: 'Stop',
     );
     if (confirmed && mounted) {
@@ -145,7 +145,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
       'starting' => ('Starting…', AppTone.warning),
       'failed' => ('Failed', AppTone.destructive),
       _ => (
-        s != null && !s.binaryFound ? 'mlx_lm.server not found' : 'Stopped',
+        s != null && !s.binaryFound ? 'mlx-serve not found' : 'Stopped',
         AppTone.neutral,
       ),
     };
@@ -163,7 +163,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
       showFilter: true,
       emptyText: state == 'running_external'
           ? 'Server is running externally; logs are in its own terminal.'
-          : 'No mlx_lm.server logs yet.',
+          : 'No mlx-serve logs yet.',
     );
 
     return Container(
@@ -182,7 +182,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  'mlx_lm.server',
+                  'mlx-serve',
                   style: AppTypography.controlLabel(colors.foreground),
                 ),
                 StatusBadge(label: label, tone: tone),
@@ -190,7 +190,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
                   StatusBadge(label: s.model!, tone: AppTone.neutral),
                 if (widget.onRefresh != null)
                   IconButton(
-                    tooltip: 'Refresh mlx_lm.server status',
+                    tooltip: 'Refresh mlx-serve status',
                     constraints: const BoxConstraints.tightFor(
                       width: AppControlSize.compact,
                       height: AppControlSize.compact,
@@ -262,7 +262,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
                       color: colors.foreground,
                     ),
                     decoration: const InputDecoration(
-                      hintText: 'Model id or local path (optional, e.g. mlx-community/Qwen3-8B-4bit)',
+                      hintText: 'Local model path (optional; leave empty for on-demand folder mode)',
                     ),
                   ),
                 ),

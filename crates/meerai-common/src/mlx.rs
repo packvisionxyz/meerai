@@ -1,10 +1,12 @@
+use std::path::{Path, PathBuf};
+
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_MLX_HOST: &str = "127.0.0.1";
-pub const DEFAULT_MLX_PORT: u16 = 8080;
-pub const DEFAULT_MLX_BASE_URL: &str = "http://127.0.0.1:8080/v1/";
-pub const MLX_INSTALL_HINT: &str = "uv tool install mlx-lm";
+pub const DEFAULT_MLX_PORT: u16 = 11234;
+pub const DEFAULT_MLX_BASE_URL: &str = "http://127.0.0.1:11234/v1/";
+pub const MLX_INSTALL_HINT: &str = "scripts/install-mlx.sh";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,38 +35,87 @@ impl MlxServerRunState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlxKvQuant {
+    Off,
+    #[serde(rename = "4", alias = "q4")]
+    Q4,
+    #[serde(rename = "8", alias = "q8")]
+    Q8,
+    #[serde(rename = "sym8gs16", alias = "sym8", alias = "sym_i8")]
+    Sym8Gs16,
+}
+
+impl MlxKvQuant {
+    pub fn as_cli_arg(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Q4 => "4",
+            Self::Q8 => "8",
+            Self::Sym8Gs16 => "sym8gs16",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MlxServerOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx_size: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f32>,
+    pub kv_quant: Option<MlxKvQuant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_cache_size: Option<u32>,
+    pub prefix_cache_mem: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_cache_bytes: Option<String>,
+    pub prefix_cache_disk: Option<String>,
     #[serde(default)]
-    pub trust_remote_code: bool,
+    pub no_splash: bool,
 }
 
 impl MlxServerOptions {
     pub fn is_empty(&self) -> bool {
-        self.max_tokens.is_none()
+        self.ctx_size.is_none()
+            && self.max_tokens.is_none()
             && self.temp.is_none()
-            && self.top_p.is_none()
-            && self.prompt_cache_size.is_none()
+            && self.kv_quant.is_none()
             && self
-                .prompt_cache_bytes
+                .prefix_cache_mem
                 .as_deref()
                 .map(str::trim)
                 .is_none_or(str::is_empty)
-            && !self.trust_remote_code
+            && self
+                .prefix_cache_disk
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            && !self.no_splash
+    }
+}
+
+fn validate_cache_size(field: &str, value: Option<&str>) -> Result<Option<String>> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => {
+            if !raw.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                || !raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+            {
+                bail!("Invalid MLX {field} value '{raw}'");
+            }
+            Ok(Some(raw.to_string()))
+        }
+        None => Ok(None),
     }
 }
 
 pub fn validate_mlx_server_options(options: &MlxServerOptions) -> Result<MlxServerOptions> {
+    if let Some(ctx_size) = options.ctx_size
+        && ctx_size == 0
+    {
+        bail!("MLX ctx_size must be greater than 0");
+    }
     if let Some(max_tokens) = options.max_tokens
         && max_tokens == 0
     {
@@ -75,39 +126,40 @@ pub fn validate_mlx_server_options(options: &MlxServerOptions) -> Result<MlxServ
     {
         bail!("MLX temp must be between 0.0 and 2.0");
     }
-    if let Some(top_p) = options.top_p
-        && (!top_p.is_finite() || !(0.0..=1.0).contains(&top_p))
-    {
-        bail!("MLX top_p must be between 0.0 and 1.0");
-    }
-    let prompt_cache_bytes = match options
-        .prompt_cache_bytes
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        Some(raw) => {
-            if raw.starts_with('-') || raw.chars().any(char::is_control) {
-                bail!("Invalid MLX prompt_cache_bytes value '{raw}'");
-            }
-            if !raw
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
-            {
-                bail!("Invalid MLX prompt_cache_bytes value '{raw}'");
-            }
-            Some(raw.to_string())
-        }
-        None => None,
-    };
+    let prefix_cache_mem =
+        validate_cache_size("prefix_cache_mem", options.prefix_cache_mem.as_deref())?;
+    let prefix_cache_disk =
+        validate_cache_size("prefix_cache_disk", options.prefix_cache_disk.as_deref())?;
     Ok(MlxServerOptions {
+        ctx_size: options.ctx_size,
         max_tokens: options.max_tokens,
         temp: options.temp,
-        top_p: options.top_p,
-        prompt_cache_size: options.prompt_cache_size,
-        prompt_cache_bytes,
-        trust_remote_code: options.trust_remote_code,
+        kv_quant: options.kv_quant,
+        prefix_cache_mem,
+        prefix_cache_disk,
+        no_splash: options.no_splash,
     })
+}
+
+pub fn default_mlx_model_dirs(hf_download_root: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(root) = hf_download_root {
+        let local_models = root.join("local-models");
+        if local_models.is_dir() {
+            dirs.push(local_models);
+        }
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME");
+    if let Some(home_os) = home {
+        let mlx_home = PathBuf::from(home_os).join(".mlx-serve").join("models");
+        if mlx_home.is_dir() && !dirs.iter().any(|existing| existing == &mlx_home) {
+            dirs.push(mlx_home);
+        }
+    }
+    dirs
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -137,13 +189,13 @@ pub fn mlx_loopback_bind_target(base_url: Option<&str>) -> Result<(String, u16)>
     let parsed = url::Url::parse(raw)
         .map_err(|err| anyhow::anyhow!("Invalid mlx base URL '{raw}': {err}"))?;
     if parsed.scheme() != "http" {
-        bail!("Managed mlx_lm.server requires an http:// loopback base URL");
+        bail!("Managed mlx-serve requires an http:// loopback base URL");
     }
     let Some(host_str) = parsed.host_str() else {
-        bail!("Managed mlx_lm.server base URL is missing a host");
+        bail!("Managed mlx-serve base URL is missing a host");
     };
     if !crate::llama_cpp::is_loopback_host(host_str) {
-        bail!("Managed mlx_lm.server only binds to loopback hosts (127.0.0.1, localhost, ::1)");
+        bail!("Managed mlx-serve only binds to loopback hosts (127.0.0.1, localhost, ::1)");
     }
     let port = parsed.port().unwrap_or(DEFAULT_MLX_PORT);
     let host = host_str.trim_matches(|c| c == '[' || c == ']').to_string();

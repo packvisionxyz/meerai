@@ -1948,15 +1948,13 @@ impl SessionOpener for SessionHost {
             }
             None => self.mlx_options(),
         };
+        let dir_override = self.hf_download_dir_override();
+        let (download_root, _) =
+            meerai_common::hf::resolve_hf_download_root(None, dir_override.as_deref());
+        let model_dirs = meerai_common::mlx::default_mlx_model_dirs(download_root.as_deref());
         let effective_model = model
             .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .or_else(|| {
-                self.user_settings_snapshot()
-                    .providers
-                    .get("mlx")
-                    .and_then(|p| p.model.clone())
-            });
+            .filter(|m| !m.is_empty());
         let status = self
             .local_models
             .mlx_server
@@ -1964,6 +1962,7 @@ impl SessionOpener for SessionHost {
                 &base_url,
                 effective_model.as_deref(),
                 hf_home.as_deref(),
+                &model_dirs,
                 &effective_options,
             )
             .await?;
@@ -2207,19 +2206,6 @@ impl SessionOpener for SessionHost {
             context_window_tokens,
             effort_levels,
         })
-    }
-
-    async fn confirm_model_selection(&self, provider_id: &str, model_id: &str) -> Result<()> {
-        let canonical = canonical_provider_id(provider_id);
-        if canonical == "llama-cpp"
-            && let Some(config_dir) = self.paths.config_dir.as_deref()
-        {
-            let clean_model = model_id.trim();
-            if !clean_model.is_empty() {
-                meerai_common::llama_cpp::mark_model_load_on_startup(config_dir, clean_model)?;
-            }
-        }
-        Ok(())
     }
 
     async fn set_default_sampling(&self, update: HostDefaultSamplingUpdate) -> Result<()> {

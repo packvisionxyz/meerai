@@ -243,9 +243,13 @@ impl StreamRepetitionDetector {
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('|'))
             .filter_map(|line| {
+                let alpha = line.chars().filter(|c| c.is_alphabetic()).count();
+                let digits = line.chars().filter(|c| c.is_ascii_digit()).count();
+                if alpha < 4 || digits > alpha {
+                    return None;
+                }
                 let norm = normalize_digits_and_ws(line);
-                let alnum = norm.chars().filter(|c| c.is_alphanumeric()).count();
-                (norm.chars().count() >= 8 && alnum >= 2).then_some((line, norm))
+                (norm.chars().count() >= 8).then_some((line, norm))
             })
             .collect();
         let (last_raw, last_norm) = lines.last()?;
@@ -280,9 +284,14 @@ impl StreamRepetitionDetector {
         let window_len = clauses.len();
         let mut matched = vec![false; window_len];
         for i in 1..window_len {
+            if !clauses[i].is_prose {
+                continue;
+            }
             let start = i.saturating_sub(CLAUSE_LOOKBACK);
-            matched[i] =
-                (start..i).any(|j| clauses_similar(&clauses[i].token_set, &clauses[j].token_set));
+            matched[i] = (start..i).any(|j| {
+                clauses[j].is_prose
+                    && clauses_similar(&clauses[i].word_token_set, &clauses[j].word_token_set)
+            });
         }
         let consec_matches = matched.iter().rev().take_while(|&&m| m).count();
         let total_matches = matched.iter().filter(|&&m| m).count();
@@ -296,8 +305,8 @@ impl StreamRepetitionDetector {
         let mut total_tokens = 0usize;
         let mut unique_tokens = HashSet::new();
         for clause in tail {
-            total_tokens += clause.tokens.len();
-            for token in &clause.tokens {
+            total_tokens += clause.word_tokens.len();
+            for token in &clause.word_tokens {
                 unique_tokens.insert(token.as_str());
             }
         }
@@ -350,6 +359,11 @@ impl StreamRepetitionDetector {
             .chars()
             .skip(char_count - NGRAM_WINDOW_CHARS)
             .collect();
+        let alpha = window.iter().filter(|c| c.is_alphabetic()).count();
+        let digits = window.iter().filter(|c| c.is_ascii_digit()).count();
+        if alpha < 60 || digits > alpha {
+            return None;
+        }
         let total_shingles = window.len() - NGRAM_LEN + 1;
         let mut all_shingles: HashSet<[char; NGRAM_LEN]> = HashSet::new();
         for start in 0..total_shingles {
@@ -411,11 +425,18 @@ impl StreamRepetitionDetector {
     }
 }
 
+struct TokenizedClause {
+    tokens: Vec<String>,
+    word_tokens: Vec<String>,
+    code_tokens: HashSet<String>,
+}
+
 struct ClauseInfo {
     raw: String,
-    tokens: Vec<String>,
-    token_set: HashSet<String>,
+    word_tokens: Vec<String>,
+    word_token_set: HashSet<String>,
     code_tokens: HashSet<String>,
+    is_prose: bool,
 }
 
 #[derive(Default)]
@@ -439,13 +460,13 @@ impl ToollessStepRepetitionTracker {
             return None;
         }
         let norm = normalize_digits_and_ws(trimmed);
-        let (tokens, _) = tokenize_clause(trimmed);
-        let substantive = tokens.len() >= 3 || trimmed.chars().count() >= 8;
+        let tokenized = tokenize_clause(trimmed);
+        let substantive = tokenized.tokens.len() >= 3 || trimmed.chars().count() >= 8;
         if !substantive {
             self.reset();
             return None;
         }
-        let token_set: HashSet<String> = tokens.into_iter().collect();
+        let token_set: HashSet<String> = tokenized.tokens.into_iter().collect();
         let similar = match &self.last_norm {
             Some(prev) => prev == &norm || jaccard_at_least(&token_set, &self.last_tokens, 65, 100),
             None => false,
@@ -597,8 +618,9 @@ fn extract_clauses(text: &str) -> Vec<&str> {
     clauses
 }
 
-fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
+fn tokenize_clause(raw: &str) -> TokenizedClause {
     let mut tokens = Vec::new();
+    let mut word_tokens = Vec::new();
     let mut code_tokens = HashSet::new();
     let mut in_backtick = false;
     let mut current = String::new();
@@ -607,6 +629,7 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
     let flush = |current: &mut String,
                  current_in_backtick: &mut bool,
                  tokens: &mut Vec<String>,
+                 word_tokens: &mut Vec<String>,
                  code_tokens: &mut HashSet<String>| {
         if current.is_empty() {
             return;
@@ -615,7 +638,7 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
             !c.is_alphanumeric() && c != '_' && c != '.' && c != '/' && c != '-'
         });
         let trimmed = trimmed.trim_matches('.');
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && trimmed.chars().any(|c| c.is_alphanumeric()) {
             let lower = trimmed.to_lowercase();
             let norm = if lower.chars().all(|c| c.is_ascii_digit() || c == '.')
                 && lower.chars().any(|c| c.is_ascii_digit())
@@ -630,6 +653,9 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
             {
                 code_tokens.insert(norm.clone());
             }
+            if norm != "<n>" {
+                word_tokens.push(norm.clone());
+            }
             tokens.push(norm);
         }
         current.clear();
@@ -642,6 +668,7 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
                 &mut current,
                 &mut current_in_backtick,
                 &mut tokens,
+                &mut word_tokens,
                 &mut code_tokens,
             );
             in_backtick = !in_backtick;
@@ -657,6 +684,7 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
                 &mut current,
                 &mut current_in_backtick,
                 &mut tokens,
+                &mut word_tokens,
                 &mut code_tokens,
             );
             continue;
@@ -670,6 +698,7 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
         &mut current,
         &mut current_in_backtick,
         &mut tokens,
+        &mut word_tokens,
         &mut code_tokens,
     );
 
@@ -680,13 +709,21 @@ fn tokenize_clause(raw: &str) -> (Vec<String>, HashSet<String>) {
             .collect();
         if non_space.len() >= 8 && non_space.iter().any(|c| !c.is_ascii()) {
             tokens.clear();
+            word_tokens.clear();
             for win in non_space.windows(3) {
-                let s: String = win.iter().collect();
-                tokens.push(s.to_lowercase());
+                let s: String = win.iter().collect::<String>().to_lowercase();
+                if !s.chars().all(|c| c.is_ascii_digit()) {
+                    word_tokens.push(s.clone());
+                }
+                tokens.push(s);
             }
         }
     }
-    (tokens, code_tokens)
+    TokenizedClause {
+        tokens,
+        word_tokens,
+        code_tokens,
+    }
 }
 
 fn extract_clause_infos(slice: &str) -> Vec<ClauseInfo> {
@@ -697,16 +734,19 @@ fn extract_clause_infos(slice: &str) -> Vec<ClauseInfo> {
             if trimmed.chars().count() < 8 {
                 return None;
             }
-            let (tokens, code_tokens) = tokenize_clause(trimmed);
-            if tokens.len() < 3 {
+            let tokenized = tokenize_clause(trimmed);
+            if tokenized.tokens.len() < 3 {
                 return None;
             }
-            let token_set: HashSet<String> = tokens.iter().cloned().collect();
+            let is_prose = tokenized.word_tokens.len() >= 3
+                && tokenized.word_tokens.len() * 2 >= tokenized.tokens.len();
+            let word_token_set: HashSet<String> = tokenized.word_tokens.iter().cloned().collect();
             Some(ClauseInfo {
                 raw: trimmed.to_string(),
-                tokens,
-                token_set,
-                code_tokens,
+                word_tokens: tokenized.word_tokens,
+                word_token_set,
+                code_tokens: tokenized.code_tokens,
+                is_prose,
             })
         })
         .collect()
@@ -775,4 +815,74 @@ fn truncate_sample(text: &str, max_chars: usize) -> String {
         .map_or(collapsed.len(), |(idx, _)| idx);
     let safe_end = floor_char_boundary(&collapsed, byte_end);
     format!("{}...", &collapsed[..safe_end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed_chunks(detector: &mut StreamRepetitionDetector, text: &str) -> Option<RepetitionHit> {
+        let mut idx = 0;
+        while idx < text.len() {
+            let mut end = (idx + 40).min(text.len());
+            while end < text.len() && !text.is_char_boundary(end) {
+                end += 1;
+            }
+            if let Some(hit) = detector.push(&text[idx..end]) {
+                return Some(hit);
+            }
+            idx = end;
+        }
+        detector.finish()
+    }
+
+    #[test]
+    fn coordinate_enumeration_does_not_false_positive_while_real_loops_still_trigger() {
+        let coords = "\
+33 !: (2.5,0.5)-(2.5,4.2), (2.5,5.9)-(2.5,6.1)\n\
+34 \": (1.5,0.5)-(1.5,2.2), (3.5,0.5)-(3.5,2.2)\n\
+35 #: (1.6,0.5)-(1.2,6.5), (3.8,0.5)-(3.4,6.5), (0.6,2.3)-(4.4,2.3), (0.6,4.7)-(4.4,4.7)\n\
+36 $: (3.8,1.5)-(1.2,1.5), (1.2,1.5)-(1.2,3.5), (1.2,3.5)-(3.8,3.5), (3.8,3.5)-(3.8,5.5)\n\
+37 %: (1.0,6.0)-(4.0,1.0), (1.2,1.2)-(1.2,1.4), (3.8,5.6)-(3.8,5.8)\n\
+40 (: (3.2,0.5)-(2.0,2.0), (2.0,2.0)-(2.0,5.0), (2.0,5.0)-(3.2,6.5)\n\
+41 ): (1.8,0.5)-(3.0,2.0), (3.0,2.0)-(3.0,5.0), (3.0,5.0)-(1.8,6.5)\n\
+43 +: (2.5,1.5)-(2.5,5.5), (0.5,3.5)-(4.5,3.5)\n\
+44 ,: (2.6,5.4)-(2.2,6.6)\n\
+45 -: (1.2,3.5)-(3.8,3.5)\n\
+46 .: (2.5,5.8)-(2.5,6.1)\n\
+47 /: (4.0,0.5)-(1.0,6.5)\n\
+48 0: (1.5,0.5)-(3.5,0.5), (3.5,0.5)-(4.2,1.8), (4.2,1.8)-(4.2,5.2), (4.2,5.2)-(3.5,6.5)\n\
+49 1: (1.5,1.6)-(2.6,0.5), (2.6,0.5)-(2.6,6.5), (1.4,6.5)-(3.8,6.5)\n\
+50 2: (1.0,1.8)-(1.8,0.5), (1.8,0.5)-(3.4,0.5), (3.4,0.5)-(4.2,1.8), (4.2,1.8)-(1.0,6.5)\n\
+51 3: (1.0,1.5)-(2.0,0.5), (2.0,0.5)-(3.5,0.5), (3.5,0.5)-(4.0,2.0), (2.2,3.4)-(3.5,3.4)\n\
+52 4: (3.4,6.5)-(3.4,0.5), (3.4,0.5)-(0.8,4.6), (0.8,4.6)-(4.4,4.6)\n\
+53 5: (4.0,0.5)-(1.2,0.5), (1.2,0.5)-(1.2,3.2), (1.2,3.2)-(3.6,3.2), (3.6,3.2)-(4.2,4.8)\n\
+54 6: (3.6,0.8)-(2.2,0.5), (2.2,0.5)-(1.0,2.2), (1.0,2.2)-(1.0,5.2), (1.0,5.2)-(2.2,6.5)\n\
+55 7: (0.8,0.5)-(4.2,0.5), (4.2,0.5)-(1.8,6.5)\n\
+56 8: (1.8,0.5)-(3.2,0.5), (3.2,0.5)-(4.0,1.8), (1.8,3.4)-(3.2,3.4), (4.0,5.2)-(3.2,6.5)\n\
+(63): (0.8,1.5)-(1.8,0.5), (1.8,0.5)-(3.2,0.5), (3.2,0.5)-(4.2,1.8), (4.2,1.8)-(2.5,3.5)\n\
+(64): (1.2,1.2)-(3.8,1.2), (3.8,1.2)-(4.2,4.8), (4.2,4.8)-(1.2,5.8), (1.2,5.8)-(0.8,2.2)\n\
+(65): (2.5,0.5)-(0.8,6.5), (2.5,0.5)-(4.2,6.5), (1.5,4.2)-(3.5,4.2)\n\
+(66): (1.0,0.5)-(1.0,6.5), (1.0,0.5)-(3.4,0.5), (1.0,3.4)-(3.6,3.4), (1.0,6.5)-(3.4,6.5)\n";
+        let mut detector = StreamRepetitionDetector::new(StreamChannel::Reasoning);
+        assert!(feed_chunks(&mut detector, coords).is_none());
+
+        let prose_loop: String = (1..=10)
+            .map(|i| format!("Wait, let me verify step {i} again to be sure the layout matches.\n"))
+            .collect();
+        let mut prose_detector = StreamRepetitionDetector::new(StreamChannel::Reasoning);
+        let prose_hit = feed_chunks(&mut prose_detector, &prose_loop).expect("expected prose hit");
+        assert!(matches!(
+            prose_hit.reason,
+            RepetitionReason::ClauseSimilarity { .. }
+        ));
+
+        let exact_loop = "(0.8,1.5)-(1.8,0.5), ".repeat(25);
+        let mut exact_detector = StreamRepetitionDetector::new(StreamChannel::Reasoning);
+        let exact_hit = feed_chunks(&mut exact_detector, &exact_loop).expect("expected exact hit");
+        assert!(matches!(
+            exact_hit.reason,
+            RepetitionReason::ExactSuffix { .. }
+        ));
+    }
 }

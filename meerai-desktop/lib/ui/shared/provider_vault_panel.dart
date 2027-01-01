@@ -505,7 +505,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           widget.onCatalogUpdated?.call(res.providers!);
         }
       });
-      AppToast.info(context, 'mlx_lm.server started.');
+      AppToast.info(context, 'mlx-serve started.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -531,7 +531,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           widget.onCatalogUpdated?.call(res.providers!);
         }
       });
-      AppToast.info(context, 'mlx_lm.server stopped.');
+      AppToast.info(context, 'mlx-serve stopped.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());

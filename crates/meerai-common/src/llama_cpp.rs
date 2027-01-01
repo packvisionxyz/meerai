@@ -554,20 +554,6 @@ pub fn set_load_on_startup_model(existing: &str, model_id: &str) -> Result<Strin
     )
 }
 
-pub fn mark_model_load_on_startup(config_dir: &std::path::Path, model_id: &str) -> Result<()> {
-    let path = models_ini_path_for_dir(config_dir);
-    if !path.is_file() {
-        return Ok(());
-    }
-    let existing = std::fs::read_to_string(&path)
-        .map_err(|err| anyhow::anyhow!("failed to read {}: {err}", path.display()))?;
-    let updated = set_load_on_startup_model(&existing, model_id)?;
-    if updated == existing {
-        return Ok(());
-    }
-    write_models_ini_private(&path, &updated)
-}
-
 pub fn write_models_ini_private(path: &std::path::Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -769,7 +755,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selecting_a_model_marks_only_that_section_load_on_startup() {
+    fn setting_load_on_startup_marks_only_that_section() {
         let existing = "[*]\nngl = 99\nload-on-startup = true\n\n[a]\nmodel = /models/a.gguf\nload-on-startup = true\n\n[b]\nmodel = /models/b.gguf\nload-on-startup = false\n\n[c]\nmodel = /models/c.gguf\nload-on-startup = false\n";
         let updated = set_load_on_startup_model(existing, "b").unwrap();
         let parsed = parse_models_ini(&updated);

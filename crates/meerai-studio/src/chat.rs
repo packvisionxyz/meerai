@@ -1954,8 +1954,6 @@ impl StudioEngine {
             .select_model(provider.trim(), model.trim())
             .await
             .map_err(|err| StudioError::InvalidInput(format!("failed to select model: {err}")))?;
-        let confirmed_provider = resolved.provider.clone();
-        let confirmed_model = resolved.display_model.clone();
         self.registry()
             .set_model(
                 &session_id,
@@ -1974,13 +1972,6 @@ impl StudioEngine {
                 meerai_host::HostError::UnsupportedBackend(msg) => StudioError::InvalidInput(msg),
                 other => StudioError::Internal(other.to_string()),
             })?;
-        if let Err(err) = self
-            .opener()
-            .confirm_model_selection(&confirmed_provider, &confirmed_model)
-            .await
-        {
-            eprintln!("meerai-studio: failed to mark llama-cpp model load-on-startup: {err:#}");
-        }
         self.registry().emit_providers_updated();
         self.get_thread_state(project_id, thread_id).await
     }

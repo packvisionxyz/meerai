@@ -1688,7 +1688,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                 const AppDivider(),
                 SwitchRow(
                   title: 'Load on startup',
-                  subtitle: 'Clears load-on-startup = true from other model sections.',
+                  subtitle: 'Off by default (loads on demand). Enabling clears load-on-startup = true from other model sections.',
                   value: _loadOnStartup,
                   onChanged: _busy
                       ? null

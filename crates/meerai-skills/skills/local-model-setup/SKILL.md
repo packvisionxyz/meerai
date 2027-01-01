@@ -5,7 +5,7 @@ Set up a local GGUF (`llama-cpp`) or MLX (`mlx`) model from a Hugging Face link 
 ## Workflow
 
 1. **Probe the host and inspect the repo first:**
-   - Call `local_model_probe_system` to inspect OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space, installed runtimes (`llama-server`, `mlx_lm.server`, `ollama`, `hf`), existing `models.ini` presets, and downloaded local models.
+   - Call `local_model_probe_system` to inspect OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space, installed runtimes (`llama-server`, `mlx-serve`, `ollama`, `hf`), existing `models.ini` presets, and downloaded local models.
    - Call `local_model_inspect_hf` with the user's Hugging Face URL or `owner/repo` ID (and optional `revision`).
 
 2. **Summarize what fits:**
@@ -19,7 +19,7 @@ Set up a local GGUF (`llama-cpp`) or MLX (`mlx`) model from a Hugging Face link 
      - Model quant / size (put the hardware-recommended option first)
      - Multimodal projector (`mmproj`) file if the repo includes vision projectors
      - Context size (`ctx-size`, capped to the repo's `max_context_length`) and optional KV cache quantization (`q8_0` or `f16`)
-     - MLX server flags (`max_tokens`, `temp`, `prompt_cache_size`, `prompt_cache_bytes`, `trust_remote_code`) when targeting MLX
+     - MLX server flags (`ctx_size`, `max_tokens`, `temp`, `kv_quant`, `prefix_cache_mem`, `prefix_cache_disk`, `no_splash`) when targeting MLX
      - Whether to start or restart the local server after setup
 
 4. **Download the exact files:**

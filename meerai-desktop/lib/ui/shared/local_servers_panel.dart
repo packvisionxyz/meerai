@@ -135,12 +135,13 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
   final TextEditingController _llamaUrlCtrl = TextEditingController();
   final TextEditingController _mlxUrlCtrl = TextEditingController();
   final TextEditingController _mlxModelCtrl = TextEditingController();
+  final TextEditingController _mlxCtxSizeCtrl = TextEditingController();
   final TextEditingController _mlxMaxTokensCtrl = TextEditingController();
   final TextEditingController _mlxTempCtrl = TextEditingController();
-  final TextEditingController _mlxTopPCtrl = TextEditingController();
-  final TextEditingController _mlxCacheSizeCtrl = TextEditingController();
-  final TextEditingController _mlxCacheBytesCtrl = TextEditingController();
-  bool _mlxTrustRemoteCode = false;
+  final TextEditingController _mlxPrefixCacheMemCtrl = TextEditingController();
+  final TextEditingController _mlxPrefixCacheDiskCtrl = TextEditingController();
+  String? _mlxKvQuant;
+  bool _mlxNoSplash = false;
   bool _showMlxFlags = false;
 
   LlamaServerStatus? _llamaStatus;
@@ -178,11 +179,11 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     _llamaUrlCtrl.dispose();
     _mlxUrlCtrl.dispose();
     _mlxModelCtrl.dispose();
+    _mlxCtxSizeCtrl.dispose();
     _mlxMaxTokensCtrl.dispose();
     _mlxTempCtrl.dispose();
-    _mlxTopPCtrl.dispose();
-    _mlxCacheSizeCtrl.dispose();
-    _mlxCacheBytesCtrl.dispose();
+    _mlxPrefixCacheMemCtrl.dispose();
+    _mlxPrefixCacheDiskCtrl.dispose();
     super.dispose();
   }
 
@@ -458,12 +459,13 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
   }
 
   void _syncMlxOptions(MlxServerOptions opts) {
+    _mlxCtxSizeCtrl.text = opts.ctxSize?.toString() ?? '';
     _mlxMaxTokensCtrl.text = opts.maxTokens?.toString() ?? '';
     _mlxTempCtrl.text = opts.temp?.toString() ?? '';
-    _mlxTopPCtrl.text = opts.topP?.toString() ?? '';
-    _mlxCacheSizeCtrl.text = opts.promptCacheSize?.toString() ?? '';
-    _mlxCacheBytesCtrl.text = opts.promptCacheBytes ?? '';
-    _mlxTrustRemoteCode = opts.trustRemoteCode;
+    _mlxKvQuant = opts.kvQuant;
+    _mlxPrefixCacheMemCtrl.text = opts.prefixCacheMem ?? '';
+    _mlxPrefixCacheDiskCtrl.text = opts.prefixCacheDisk ?? '';
+    _mlxNoSplash = opts.noSplash;
   }
 
   MlxServerOptions _collectMlxOptions() {
@@ -487,14 +489,16 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       return v;
     }
 
-    final cacheBytes = _mlxCacheBytesCtrl.text.trim();
+    final prefixCacheMem = _mlxPrefixCacheMemCtrl.text.trim();
+    final prefixCacheDisk = _mlxPrefixCacheDiskCtrl.text.trim();
     return MlxServerOptions(
+      ctxSize: parseInt(_mlxCtxSizeCtrl.text, 'Context size'),
       maxTokens: parseInt(_mlxMaxTokensCtrl.text, 'Max tokens'),
       temp: parseDouble(_mlxTempCtrl.text, 'Temp', 0.0, 2.0),
-      topP: parseDouble(_mlxTopPCtrl.text, 'Top-p', 0.0, 1.0),
-      promptCacheSize: parseInt(_mlxCacheSizeCtrl.text, 'Prompt cache size'),
-      promptCacheBytes: cacheBytes.isEmpty ? null : cacheBytes,
-      trustRemoteCode: _mlxTrustRemoteCode,
+      kvQuant: _mlxKvQuant,
+      prefixCacheMem: prefixCacheMem.isEmpty ? null : prefixCacheMem,
+      prefixCacheDisk: prefixCacheDisk.isEmpty ? null : prefixCacheDisk,
+      noSplash: _mlxNoSplash,
     );
   }
 
@@ -511,7 +515,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
         _mlxStatus = status;
         _syncMlxOptions(status.options);
       });
-      AppToast.success(context, 'Saved mlx_lm.server flags.');
+      AppToast.success(context, 'Saved mlx-serve flags.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -544,7 +548,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       });
       AppToast.info(
         context,
-        'mlx_lm.server: ${res.status.state.replaceAll('_', ' ')}.',
+        'mlx-serve: ${res.status.state.replaceAll('_', ' ')}.',
       );
       _syncPollTimer();
     } catch (err) {
@@ -559,9 +563,9 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     final pidNote = _mlxStatus?.pid != null ? ' (pid ${_mlxStatus!.pid})' : '';
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Stop managed mlx_lm.server?',
+      title: 'Stop managed mlx-serve?',
       message:
-          'Stop mlx_lm.server$pidNote? Active requests across Agent, Hub, and Studio will fail.',
+          'Stop mlx-serve$pidNote? Active requests across Agent, Hub, and Studio will fail.',
       confirmLabel: 'Stop',
       destructive: true,
     );
@@ -580,7 +584,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           widget.onCatalogUpdated?.call(res.providers!);
         }
       });
-      AppToast.info(context, 'mlx_lm.server stopped.');
+      AppToast.info(context, 'mlx-serve stopped.');
       _syncPollTimer();
     } catch (err) {
       if (!mounted) return;
@@ -672,7 +676,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       if (widget.showHeader) ...[
         SettingsPageHeader(
           title: 'Local Servers',
-          subtitle: 'Run llama-server and mlx_lm.server once. Agent, Hub, and Studio share the same processes, models.ini, and endpoints.',
+          subtitle: 'Run llama-server and mlx-serve once. Agent, Hub, and Studio share the same processes, models.ini, and endpoints.',
           trailing: Wrap(
             spacing: 8,
             children: [
@@ -901,7 +905,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       ),
       const SizedBox(height: AppSpacing.xl),
       SettingsGroup(
-        title: 'mlx_lm.server (MLX)',
+        title: 'mlx-serve (MLX)',
         subtitle: 'Apple Silicon local inference server.',
         trailing: Wrap(
           spacing: 6,
@@ -962,7 +966,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                         ),
                         decoration: const InputDecoration(
                           labelText: 'Shared endpoint URL',
-                          hintText: 'http://127.0.0.1:8080/v1/',
+                          hintText: 'http://127.0.0.1:11234/v1/',
                         ),
                       ),
                     ),
@@ -989,8 +993,8 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                             color: colors.foreground,
                           ),
                           decoration: const InputDecoration(
-                            labelText: 'Model ID or local path',
-                            hintText: 'mlx-community/Qwen3-8B-4bit',
+                            labelText: 'Model path (optional)',
+                            hintText: 'Leave empty to serve local-models & ~/.mlx-serve/models on demand',
                           ),
                         ),
                       ),
@@ -1094,6 +1098,18 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                           children: [
                             Expanded(
                               child: TextField(
+                                key: const Key('local-servers-mlx-ctx-size'),
+                                controller: _mlxCtxSizeCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Context size (--ctx-size)',
+                                  hintText: 'auto',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
                                 key: const Key('local-servers-mlx-max-tokens'),
                                 controller: _mlxMaxTokensCtrl,
                                 enabled: !_mlxBusy,
@@ -1115,18 +1131,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: TextField(
-                                key: const Key('local-servers-mlx-top-p'),
-                                controller: _mlxTopPCtrl,
-                                enabled: !_mlxBusy,
-                                decoration: const InputDecoration(
-                                  labelText: 'Top-p',
-                                  hintText: '0.95',
-                                ),
-                              ),
-                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
@@ -1134,45 +1138,81 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                           children: [
                             Expanded(
                               child: TextField(
-                                key: const Key('local-servers-mlx-cache-size'),
-                                controller: _mlxCacheSizeCtrl,
+                                key: const Key(
+                                  'local-servers-mlx-prefix-cache-mem',
+                                ),
+                                controller: _mlxPrefixCacheMemCtrl,
                                 enabled: !_mlxBusy,
                                 decoration: const InputDecoration(
-                                  labelText: 'Prompt cache size',
-                                  hintText: '16',
+                                  labelText: 'Prefix cache RAM',
+                                  hintText: '4GB',
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: TextField(
-                                key: const Key('local-servers-mlx-cache-bytes'),
-                                controller: _mlxCacheBytesCtrl,
+                                key: const Key(
+                                  'local-servers-mlx-prefix-cache-disk',
+                                ),
+                                controller: _mlxPrefixCacheDiskCtrl,
                                 enabled: !_mlxBusy,
                                 decoration: const InputDecoration(
-                                  labelText: 'Prompt cache bytes',
-                                  hintText: '8GB',
+                                  labelText: 'Prefix cache disk',
+                                  hintText: '16GB',
                                 ),
                               ),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              'KV quant',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                            for (final item in const [
+                              (null, 'Auto'),
+                              ('off', 'off'),
+                              ('4', '4-bit'),
+                              ('8', '8-bit'),
+                              ('sym8gs16', 'sym8gs16'),
+                            ])
+                              ChoiceChip(
+                                label: Text(
+                                  item.$2,
+                                  style: const TextStyle(fontSize: 12.0),
+                                ),
+                                selected: _mlxKvQuant == item.$1,
+                                onSelected: _mlxBusy
+                                    ? null
+                                    : (_) => setState(
+                                        () => _mlxKvQuant = item.$1,
+                                      ),
+                              ),
                           ],
                         ),
                         const SizedBox(height: 8),
                         Row(
                           children: [
                             Switch(
-                              key: const Key('local-servers-mlx-trust-remote'),
-                              value: _mlxTrustRemoteCode,
+                              key: const Key('local-servers-mlx-no-splash'),
+                              value: _mlxNoSplash,
                               onChanged: _mlxBusy
                                   ? null
-                                  : (v) => setState(
-                                      () => _mlxTrustRemoteCode = v,
-                                    ),
+                                  : (v) => setState(() => _mlxNoSplash = v),
                             ),
                             const SizedBox(width: 6),
                             const Expanded(
                               child: Text(
-                                'Trust remote code (--trust-remote-code)',
+                                'Disable Splash ANE (--no-splash)',
                                 style: TextStyle(fontSize: 13.0),
                               ),
                             ),
@@ -1191,7 +1231,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                 if (_showMlxLogs) ...[
                   const SizedBox(height: 10),
                   ResizableLogPanel(
-                    title: 'mlx_lm.server logs',
+                    title: 'mlx-serve logs',
                     lines: mlx?.recentLogs ?? const [],
                     initialHeight: 240,
                     minHeight: 160,
@@ -1202,7 +1242,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                     showFilter: true,
                     emptyText: mlx?.isExternal == true
                         ? 'Server is running externally; logs are in its own terminal.'
-                        : 'No mlx_lm.server logs yet.',
+                        : 'No mlx-serve logs yet.',
                   ),
                 ],
               ],

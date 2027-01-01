@@ -817,7 +817,7 @@ async fn handle_llama_action(
 async fn handle_get_mlx_server_status_with(opener: &Arc<dyn SessionOpener>) -> Response<RespBody> {
     match opener.mlx_server_status().await {
         Ok(status) => json_response(StatusCode::OK, &mapper::map_mlx_server_status(status)),
-        Err(err) => internal_err(format!("failed to read mlx_lm.server status: {err}")),
+        Err(err) => internal_err(format!("failed to read mlx-serve status: {err}")),
     }
 }
 
@@ -1020,9 +1020,6 @@ pub(super) async fn handle_set_default_model_with(
     }
     if let Err(err) = opener.select_model(provider, model).await {
         return bad_req(err);
-    }
-    if let Err(err) = opener.confirm_model_selection(provider, model).await {
-        eprintln!("failed to mark llama-cpp model load-on-startup: {err:#}");
     }
     let sampling_update = meerai_host::HostDefaultSamplingUpdate {
         effort: if body.clear_effort {

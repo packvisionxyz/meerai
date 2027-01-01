@@ -10,7 +10,9 @@ use meerai_common::llama_cpp::{
 use meerai_common::local_models::{
     load_shared_local_models_config, save_shared_local_models_config,
 };
-use meerai_common::mlx::{DEFAULT_MLX_BASE_URL, MlxServerOptions, validate_mlx_server_options};
+use meerai_common::mlx::{
+    DEFAULT_MLX_BASE_URL, MlxServerOptions, default_mlx_model_dirs, validate_mlx_server_options,
+};
 use meerai_common::providers::RuntimeProviderState;
 use meerai_core::{
     EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
@@ -304,7 +306,10 @@ impl LocalModelToolset {
             }
             "mlx" => {
                 let base_url = self.base_url_for("mlx", DEFAULT_MLX_BASE_URL);
-                let hf_home = self.hf_dir_override().map(std::path::PathBuf::from);
+                let dir_override = self.hf_dir_override();
+                let (download_root, _) = resolve_hf_download_root(None, dir_override.as_deref());
+                let model_dirs = default_mlx_model_dirs(download_root.as_deref());
+                let hf_home = dir_override.map(std::path::PathBuf::from);
                 let options = match parsed.mlx_options {
                     Some(opts) => self.save_mlx_options(&opts)?,
                     None => self.mlx_options(),
@@ -324,6 +329,7 @@ impl LocalModelToolset {
                                 &base_url,
                                 parsed.model.as_deref(),
                                 hf_home.as_deref(),
+                                &model_dirs,
                                 &options,
                             )
                             .await?
@@ -367,7 +373,7 @@ impl Toolset for LocalModelToolset {
         vec![
             def(
                 TOOL_LOCAL_MODEL_PROBE_SYSTEM,
-                "Probe host hardware (OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space), installed local model runtimes (llama-server, mlx_lm.server, ollama, hf CLI), current models.ini presets, MLX options, and downloaded Hugging Face models.",
+                "Probe host hardware (OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space), installed local model runtimes (llama-server, mlx-serve, ollama, hf CLI), current models.ini presets, MLX options, and downloaded Hugging Face models.",
                 json!({
                     "type": "object",
                     "properties": {},
@@ -415,7 +421,7 @@ impl Toolset for LocalModelToolset {
                         "mmproj": { "type": "string" },
                         "hf_repo": { "type": "string" },
                         "hf_file": { "type": "string" },
-                        "load_on_startup": { "type": "boolean" },
+                        "load_on_startup": { "type": "boolean", "description": "Optional; default false (llama-server loads models on demand). Only set true if the user asks to pre-load at startup." },
                         "ctx_size": { "type": "integer" },
                         "image_max_tokens": { "type": "integer" },
                         "temp": { "type": "number" },
@@ -431,22 +437,23 @@ impl Toolset for LocalModelToolset {
             ),
             def(
                 TOOL_LOCAL_MODEL_MANAGE_SERVER,
-                "Start, restart, stop, or inspect the managed llama-server or mlx_lm.server.",
+                "Start, restart, stop, or inspect the managed llama-server or mlx-serve.",
                 json!({
                     "type": "object",
                     "properties": {
                         "backend": { "type": "string", "enum": ["llama_cpp", "mlx"] },
                         "action": { "type": "string", "enum": ["start", "restart", "stop", "status"] },
-                        "model": { "type": "string", "description": "Optional MLX model ID or local path" },
+                        "model": { "type": "string", "description": "Optional local MLX model directory or GGUF path; omit to serve downloaded models on demand via --model-dir." },
                         "mlx_options": {
                             "type": "object",
                             "properties": {
+                                "ctx_size": { "type": "integer" },
                                 "max_tokens": { "type": "integer" },
                                 "temp": { "type": "number" },
-                                "top_p": { "type": "number" },
-                                "prompt_cache_size": { "type": "integer" },
-                                "prompt_cache_bytes": { "type": "string" },
-                                "trust_remote_code": { "type": "boolean" }
+                                "kv_quant": { "type": "string", "enum": ["off", "4", "8", "sym8gs16"] },
+                                "prefix_cache_mem": { "type": "string" },
+                                "prefix_cache_disk": { "type": "string" },
+                                "no_splash": { "type": "boolean" }
                             }
                         }
                     },

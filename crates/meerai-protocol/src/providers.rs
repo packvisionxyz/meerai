@@ -480,21 +480,34 @@ pub struct LlamaServerActionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProvidersResponse>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlxKvQuantDto {
+    Off,
+    #[serde(rename = "4", alias = "q4")]
+    Q4,
+    #[serde(rename = "8", alias = "q8")]
+    Q8,
+    #[serde(rename = "sym8gs16", alias = "sym8", alias = "sym_i8")]
+    Sym8Gs16,
+}
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MlxServerOptionsDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx_size: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f32>,
+    pub kv_quant: Option<MlxKvQuantDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_cache_size: Option<u32>,
+    pub prefix_cache_mem: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_cache_bytes: Option<String>,
+    pub prefix_cache_disk: Option<String>,
     #[serde(default)]
-    pub trust_remote_code: bool,
+    pub no_splash: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
