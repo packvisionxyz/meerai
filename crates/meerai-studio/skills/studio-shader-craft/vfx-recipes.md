@@ -70,3 +70,14 @@ Keep combat, spell, muzzle-flash, shield, trail, and explosion effects cohesive 
 - Record ring-buffered tip/base world positions for sword/hand trails each fixed tick and triangulate with smooth UV fade along trail age.
 - Use instanced burst and suction sparks (radial launch or inward charge) with velocity-aligned stretch instead of oversized square sprites.
 - Anchor anticipation charges directly to character rig hand/weapon bone sockets so effects never lag behind fast animation frames.
+
+## 10. Engine-Agnostic WGSL / GLSL Core Primitives
+
+Reuse these compact formulas across both WGSL and GLSL fragment shaders (wrap every `pow` base in `max(x, 1e-4)` and `sqrt` in `max(x, 0.0)`):
+
+- **ACES Filmic tone map (Narkowicz fit):** `clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0)`. Replaces Reinhard washout.
+- **Unlit 4-point star sparkle glint:** `a = abs(local); sx = pow(max(1.0 - a.y * 4.2, 1e-4), 2.2) * (1.0 - smoothstep(0.0, 0.98, a.x)); sy = pow(max(1.0 - a.x * 4.2, 1e-4), 2.2) * (1.0 - smoothstep(0.0, 0.98, a.y)); core = 1.0 - smoothstep(0.0, 0.32, length(local)); mask = max(max(sx, sy), core);`.
+- **Multi-lobe cartoon dust puff:** Take `min` of `5` offset circles (`c0..c4`) in `local in [-1, 1]` and threshold with `1.0 - smoothstep(-0.08, 0.06, d)` instead of one blurry Gaussian dot.
+- **Crisp shockwave ring:** Expand `radius = mix(0.35, 0.86, life_t)` and narrow `half_w = mix(0.11, 0.04, life_t)`, then `1.0 - smoothstep(half_w * 0.45, half_w, abs(length(local) - radius))`.
+- **Procedural cavity / surface breakup:** Multiply linear albedo by `mix(0.90, 1.08, fbm3(world_pos * 4.5))` and baked bottom-to-top height AO (`mix(0.65, 1.0, smoothstep(0.0, height, y))`) so flat solids gain depth.
+- **Crisp sun disc + sub-pixel stars:** Render sun disc as `1.0 - smoothstep(0.028, 0.036, sd)` plus a tight outer halo (`pow(max(1.0 - sd / 0.28, 1e-4), 3.2) * 0.38`) instead of a giant bright wash. Jitter cell-hashed stars inside two high-frequency grids (`42` and `84`) with pinpoint falloff (`1.0 - smoothstep(0.015, 0.085, d)`).

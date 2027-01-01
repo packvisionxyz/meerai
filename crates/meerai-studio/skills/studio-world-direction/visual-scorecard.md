@@ -31,3 +31,14 @@ Extend standard PBR materials instead of replacing full lighting shaders from sc
 - **Three.js WebGPU (`ts_webgpu`):** Extend `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` with modular TSL nodes (`colorNode`, `roughnessNode`, `normalNode`, `positionNode`).
 - **WebGL2 fallback:** Inject compact, version-guarded `onBeforeCompile` snippets for wind sway, triplanar blending, wetness darkening, or height grime while preserving Three.js shadows, IBL, and fog.
 - Assign a unique `customProgramCacheKey` when using `onBeforeCompile` variants so unrelated materials never collide in the shader cache.
+
+## 4. Automatic Rejection Triggers
+
+Reject any frame regardless of numeric score when any of these defects appear:
+
+- Coplanar z-fighting, flickering seams, or notched bevel edges on platforms, walls, or trims.
+- Floating background skylines, buildings, trees, or props disconnected from ground or horizon mist.
+- Bare single-primitive programmer art (one sphere + one cylinder trees, flat solid boxes, faceted icosphere clouds).
+- Diffuse-lit muddy particles, blown-out radial sun blobs, or oversized blurry star dots.
+- Overlapping translucent UI seams or unreadable low-contrast labels over bright skies.
+- Missing contact shadows or flat ambient illumination flattening subject depth.

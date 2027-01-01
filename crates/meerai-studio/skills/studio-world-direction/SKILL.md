@@ -1,6 +1,6 @@
 # Studio World Direction
 
-A four-phase workflow for building grounded, atmospheric Three.js 3D worlds and staging scenes instead of flat tech demos. Use `studio-cinematic-threejs` for multi-shot trailers and film post-chains, and `studio-3d-modeling` for close-up prop or architectural mesh craft.
+A four-phase workflow for building grounded, atmospheric 3D worlds and staging scenes across Three.js, Rust `wgpu`, or native engines instead of flat tech demos. Use `studio-cinematic-threejs` for multi-shot trailers and film post-chains, and `studio-3d-modeling` for close-up prop or architectural mesh craft.
 
 ## 1. Declaration and Look Brief
 
@@ -18,22 +18,23 @@ Load [presets.md](presets.md) for starting numerical presets and [visual-vocabul
 
 ## 2. Reference Board
 
-Gather real-world visual references for terrain silhouettes, foliage density, rock strata, water clarity, and lighting falloff:
+Gather real-world visual references for terrain silhouettes, foliage density, rock strata, water clarity, and lighting falloff before building geometry:
 
-- Save permissive-license photos or painted look frames under `assets/concepts/refs/`.
+- Lock at least one visual reference image under `assets/concepts/` (and optional supporting shots under `assets/concepts/refs/`), generated via `studio_generate_media` or supplied by the operator.
 - Name each reference by the camera angle or system it anchors (for example `hero-dawn.jpg`, `water-shore.jpg`).
 - Match observed value contrast and saturation rather than guessing neon defaults. Measure at least one real dimension and work in real meters.
+- Compare milestone captures directly against the locked reference using `studio_compare_renders`.
 
 ## 3. Layered Build Order
 
 Build and inspect one layer at a time so lighting and scale errors surface early:
 
-1. **Terrain and silhouette:** Establish elevation, horizon line, ground slope, and macro landmarks in flat gray. Check value hierarchy on a grayscale thumbnail before adding textures.
-2. **Sky, sun, and fog:** Configure directional key light, hemisphere fill, atmospheric scattering or sky dome, tone mapping (`ACES` or `AgX`), and distance/height fog. For current Three.js APIs, use `THREE.Timer` instead of `THREE.Clock`, `PCFShadowMap` instead of `PCFSoftShadowMap`, and call `await renderer.init()` before the first render on WebGPU.
+1. **Terrain, ground continuity, and silhouette:** Establish elevation, horizon line, ground slope, and macro landmarks in flat gray. Seat every background city block, tree, and prop on a continuous ground plane or terrain apron fading into horizon mist—never leave skylines floating over sky. Check value hierarchy on a grayscale thumbnail before adding textures.
+2. **Sky, sun, anti-aliasing, and fog:** Enable 4x MSAA (or FXAA where downlevel WebGL2 disallows multisampling), directional shadows or grounded contact shadows, hemisphere fill, atmospheric scattering or sky dome with a crisp sun disc, tone mapping (`ACES` or `AgX` rather than Reinhard), and distance/height fog. For current Three.js APIs, use `THREE.Timer` instead of `THREE.Clock`, `PCFShadowMap` instead of `PCFSoftShadowMap`, and call `await renderer.init()` before the first render on WebGPU.
 3. **Water and reflective planes:** Add depth coloring, reflections, shoreline blending, and animated normals tuned to the sky.
 4. **Foliage and ground scatter:** Instance vegetation by slope/height mask with varied age, lean, wind sway (trunk -> branch -> leaf), and color tint.
 5. **Hero assets and props:** Ground contact shadows, weathered three-scale roughness variation, and clear silhouette reads from the hero shot.
-6. **Atmosphere and audio:** Volumetric dust/mist motes, particles, and spatial ambient beds.
+6. **Atmosphere and audio:** Volumetric dust/mist motes, unlit SDF particles, and spatial ambient beds.
 
 Load [visual-scorecard.md](visual-scorecard.md) for the 10-category critique rubric, `InstancedMesh`/LOD budgeting, and `onBeforeCompile`/TSL material extensions.
 

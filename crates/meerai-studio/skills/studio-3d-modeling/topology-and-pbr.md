@@ -40,3 +40,8 @@
 
 - Verify support height in code against the actual surface mesh or collider (bounding boxes alone only approximate tilted or curved parts).
 - Store a provenance record beside external or generated assets: source, tool/model, prompt/seed, license, parent, owner pick, and hash.
+
+## 6. Automated Geometry-Health and Visual Rejection Checklist
+
+- **Numeric health gates:** Zero degenerate zero-area triangles, zero inverted face normals, zero NaN/Inf vertices, zero coplanar z-fighting overlaps, and `abs(floor_offset_y) <= 0.01 m` for grounded assets.
+- **Turntable visual reject triggers:** Rebuild before handoff if any angle shows flat-shaded faceted organic spheres (clouds, tree canopies, rocks), flat-sticker window/door quads with no jamb/sill depth, floating bases or disconnected skylines, notched or overlapping bevel strips, or uniform solid colors lacking cavity/height AO and roughness breakup.

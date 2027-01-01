@@ -32,10 +32,10 @@ fn role_summary(role_id: &str) -> &'static str {
             "Generates concept art, SVG/Canvas 2D assets, spritesheets, and PBR textures (Aseprite/ComfyUI optional)."
         }
         "artist-3d" => {
-            "Creates procedural Three.js/GLTF 3D models, props, characters, and AI-generated meshes (Blender optional)."
+            "Creates GLB/Three.js/wgpu 3D models, props, characters, and AI meshes; verifies turntables (Blender optional)."
         }
         "tech-artist-3d" => {
-            "Optimizes Three.js geometry, UVs, rigs, LODs, and GLB pipelines via code or optional Blender MCP."
+            "Optimizes GLB/Three.js/wgpu geometry, UVs, rigs, LODs, and shader pipelines; checks turntables (Blender optional)."
         }
         "animator" => {
             "Builds procedural Three.js, keyframe, Spine JSON, and animation state machines (Blender optional)."

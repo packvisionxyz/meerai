@@ -152,6 +152,7 @@ const CR_DELIVERY_CHECKLIST: &str =
 
 const WGPU_SKILL: &str = include_str!("../skills/studio-wgpu/SKILL.md");
 const WGPU_REF: &str = include_str!("../skills/studio-wgpu/wgpu-and-wgsl.md");
+const WGPU_RECIPES: &str = include_str!("../skills/studio-wgpu/wgsl-visual-recipes.md");
 
 const C_GAME_SKILL: &str = include_str!("../skills/studio-c-game/SKILL.md");
 const C_GAME_REF: &str = include_str!("../skills/studio-c-game/c99-webgl-and-glb.md");
@@ -247,7 +248,7 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
     },
     BuiltinStudioSkillSpec {
         id: "studio-3d-modeling",
-        description: "Procedural Three.js/GLTF modeling, topology, LOD/UV budgets, PBR ranges, and optional Blender bpy.",
+        description: "Engine-agnostic 3D modeling, GLB/Blender/Sculta/Three.js pipelines, 3-scale silhouettes, PBR, and RITL review.",
         modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
         body: MODELING_3D_SKILL,
         files: &[
@@ -419,10 +420,13 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
     },
     BuiltinStudioSkillSpec {
         id: "studio-wgpu",
-        description: "Engine-free Rust wgpu 24 + winit 0.30 games for desktop, WASM WebGL2, and procedural GLB.",
+        description: "Rust wgpu 24 + winit 0.30 games: GLB loading, MSAA, ACES/fog/shadows, unlit SDF VFX, and single-quad SDF HUDs.",
         modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
         body: WGPU_SKILL,
-        files: &[("wgpu-and-wgsl.md", WGPU_REF)],
+        files: &[
+            ("wgpu-and-wgsl.md", WGPU_REF),
+            ("wgsl-visual-recipes.md", WGPU_RECIPES),
+        ],
     },
     BuiltinStudioSkillSpec {
         id: "studio-c-game",
@@ -973,6 +977,43 @@ mod tests {
                 "pack '{}' active skill index {} bytes exceeds 4096 budget",
                 pack.id,
                 pack_index_bytes
+            );
+        }
+    }
+
+    #[test]
+    fn wgsl_skill_recipes_compile_with_naga() {
+        let mut blocks = Vec::new();
+        let mut in_wgsl = false;
+        let mut current = String::new();
+        for line in WGPU_RECIPES.lines() {
+            let trimmed = line.trim_start();
+            if !in_wgsl && trimmed.starts_with("```wgsl") {
+                in_wgsl = true;
+                current.clear();
+                continue;
+            }
+            if in_wgsl && trimmed.starts_with("```") {
+                in_wgsl = false;
+                blocks.push(current.clone());
+                continue;
+            }
+            if in_wgsl {
+                current.push_str(line);
+                current.push('\n');
+            }
+        }
+        assert!(
+            blocks.len() >= 4,
+            "expected at least 4 wgsl recipe blocks, found {}",
+            blocks.len()
+        );
+        for (idx, block) in blocks.iter().enumerate() {
+            let report = meerai_studio_render::shader::validate_wgsl(block);
+            assert!(
+                report.valid,
+                "wgsl block {idx} failed naga validation: {:?}",
+                report.diagnostics
             );
         }
     }

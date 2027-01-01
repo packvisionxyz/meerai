@@ -1,10 +1,14 @@
 # Studio Shader Craft and Procedural VFX
 
-Author clean, modular, budget-aware shaders and zero-asset procedural VFX targeting Three.js WebGPU (TSL) with WebGL2/GLSL fallback.
+Author clean, modular, budget-aware shaders and zero-asset procedural VFX across Three.js WebGPU (TSL), Rust `wgpu` (WGSL), and WebGL2 (GLSL).
 
 ## 1. Core Principles
 
-- **TSL-first for Three.js WebGPU:** Author reusable node graphs in `assets/vfx/*.tsl.ts` when targeting `ts_webgpu`; keep standalone WGSL (`*.wgsl`) and GLSL ES 3.00 (`*.glsl`) helpers cleanly separated from runtime glue.
+- **Match the project runtime:** Author reusable node graphs in `assets/vfx/*.tsl.ts` for `ts_webgpu`, standalone `*.wgsl` pipelines for `rust_gpu`, and `*.glsl` ES 3.00 helpers for WebGL2. Keep shader math cleanly separated from runtime glue.
+- **Unlit VFX pass separation:** Render dust puffs, sparks, shockwaves, trails, and glows on a dedicated unlit pipeline (additive or premultiplied alpha). Never run scene diffuse lighting on stylized particles—lit white dust and yellow sparks turn muddy gray or olive.
+- **Temperature-ramp color over life:** Transition particles from a bright hot core through a saturated midtone to a cool or dark fadeout instead of lowering alpha on one flat color.
+- **Analytic SDF particle shapes:** Prefer 2D SDF multi-lobe cartoon puffs, crisp shockwave rings, 4-point star sparkle glints, and slash arcs over single blurry radial blobs.
+- **ACES Filmic / AgX tone mapping:** Use ACES Filmic or AgX instead of naive Reinhard (`c / (c + 1)`), which desaturates stylized colors and washes out highlights.
 - **Zero-asset procedural defaults:** Generate noise ramps, soft particles, ribbons, rings, and LUTs procedurally at runtime before reaching for external PNGs or heavy textures.
 - **Single-responsibility modules:** Split math helpers, noise/fBM, SDF primitives, color/tone mapping, and lighting into small composable functions instead of copying monolithic shader blocks across effects.
 - **Deterministic animation:** Drive shaders with bounded time uniforms, explicit seed constants, and smooth looping phases (`sin(t * TAU)`) so captures stay reproducible.
@@ -33,10 +37,10 @@ Author clean, modular, budget-aware shaders and zero-asset procedural VFX target
 
 ## Verification
 
-1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run `bun run build` to catch TSL/TypeScript errors.
-2. Check shader syntax, uniform naming, division-by-zero and NaN guards (`pow`/`sqrt`/`normalize`), and loop bounds.
-3. Capture hero and grazing-angle screenshots into `studio/renders/` and inspect alpha seams, z-fighting, distant foliage shimmer, and bloom blowout.
-4. Report validated assets, GPU tier ceilings from [vfx-budgets.md](vfx-budgets.md), and any unverified target GPUs.
+1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run the project build (`bun run build` or `just web`) to catch TSL/WGSL/TypeScript errors.
+2. Check shader syntax, uniform naming, division-by-zero and NaN guards (`pow(max(x, 1e-4), p)`/`sqrt(max(x, 0.0))`/safe `normalize`), and loop bounds.
+3. Run a **4-frame time-sweep RITL pass** using `studio_probe_shader` (2x2 time-sweep PNG) or `studio_browser_probe(filmstrip_frames: 4..6)` spanning anticipation, peak impact, and dissipation. Inspect alpha seams, muddy lit particles, z-fighting, distant foliage shimmer, and bloom blowout across `1–2` self-refinement rounds before handoff.
+4. Report validated assets, GPU tier ceilings from [vfx-budgets.md](vfx-budgets.md), refinement passes run, and any unverified target GPUs.
 
 ## References
 

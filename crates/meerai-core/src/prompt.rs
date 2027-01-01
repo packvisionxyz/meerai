@@ -159,15 +159,17 @@ pub const STUDIO_SPECIALIST_CONSULT_SUFFIX: &str = "Read-only consultation. Advi
                                                     edits or shell.";
 
 pub const STUDIO_CRITIC_QA_INSTRUCTIONS: &str = "Studio QA (read-only). Verify renders, diffs, \
-                                                 3D meshes, shaders, audio spectrograms, and evals \
-                                                 vs CONSTITUTION.md. Flag voids, clipping, \
-                                                 contrast, and palette drift; lead with worst \
-                                                 defect and list gaps. Emit pins.";
+                                                 3D meshes, shaders, and audio vs \
+                                                 CONSTITUTION.md. Reject z-fighting, floating \
+                                                 props, raw primitives, muddy FX, UI seams, \
+                                                 voids, and palette drift; lead with worst \
+                                                 defect. Emit pins.";
 
-pub const STUDIO_GAME_SPECIALIST_INSTRUCTIONS: &str = "Game Studio (code+shell). Build Three.js, \
-                                                       Rapier, Spine, SVG/Canvas, WGSL/TSL, and \
-                                                       studio_{apply_codegen,generate_media} \
-                                                       assets. Blender optional. Write: src/, \
+pub const STUDIO_GAME_SPECIALIST_INSTRUCTIONS: &str = "Game Studio (code+shell). Lock refs first; \
+                                                       inspect renders/turntables and refine 1-3x \
+                                                       before handoff. Build GLB/Three.js, \
+                                                       wgpu/WGSL, Rapier, Spine, SVG/SDF UI, and \
+                                                       studio_generate_media assets. Write: src/, \
                                                        assets/, studio/, docs/.";
 
 pub const STUDIO_VIDEO_SPECIALIST_INSTRUCTIONS: &str = "Video/Motion (code+shell). Build \

@@ -40,7 +40,7 @@ Drive layout from size classes and OS fold regions rather than raw hinge angles.
 
 ## 5. Zero-HTML MSDF Canvas UI Checklist
 
-- Render text from one MSDF font atlas at native resolution for crisp scaling across any DPI.
-- Batch rounded panels and borders with SDF shaders or single-pass 9-slice quads.
+- Render text from an embedded `.ttf`-backed MSDF/SDF font atlas or crisp rasterized glyph atlas at native resolution (avoid hand-coded blocky bitmap fonts unless pixel art is explicitly specified).
+- Draw rounded panels, pills, borders, and drop shadows with a **single-quad 2D SDF shader** (`sdRoundedBox` + `fwidth` anti-aliasing) or single-pass 9-slice quads—never stitch overlapping translucent corner caps over a center rectangle, which leaves dark vertical seams.
 - Keep UI out of scene post-processing (bloom/grain/vignette) unless the UI lives diegetically in 3D space.
 - Update pointer hit-testing rectangles on resize and keep layout specs in `.screen.json`.
