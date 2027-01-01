@@ -25,20 +25,22 @@ use meerai_protocol::{
     ApprovalModeDto, ApprovalRequestDto, AuthKindDto, BackendKind, ChatGptLoginStateDto,
     ContextBreakdownDto, ContextSettingsDto, DefinitionInfoDto, DefinitionsDiagnosticsDto,
     DiffCellDto, DiffRowDto, DiffRowKindDto, EffectClassDto, EffortDto, FileChangeDto,
-    FileDiffResponse, GrantScopeDto, HfDownloadDetectedFilesDto, HfDownloadProgressDto,
-    HfDownloadStatusDto, HfLibraryResponse, HfLocalModelDto, HostInfoDto,
-    LlamaServerConfigResponse, LlamaServerPresetModelDto, LlamaServerStatusDto, LoopDto,
+    FileDiffResponse, GpuDeviceInfoDto, GrantScopeDto, HfDownloadDetectedFilesDto,
+    HfDownloadProgressDto, HfDownloadStatusDto, HfGgufVariantDto, HfLibraryResponse,
+    HfLocalModelDto, HfMmprojFileDto, HfRepoInspectionDto, HostInfoDto, LlamaServerConfigResponse,
+    LlamaServerPresetModelDto, LlamaServerStatusDto, LocalRuntimeAvailabilityDto, LoopDto,
     LoopItemDto, LoopItemStatusDto, LoopPhaseDto, McpAuthKindDto, McpAuthStateDto,
-    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerStatusDto, ModelItemDto,
-    OpenRouterConfigDto, OpenRouterSortDto, PackDto, ProbedModelDto, PromptSourceKindDto,
-    ProviderExtensionDto, ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto,
-    QuestionPromptDto, QuestionRequestDto, RewindScopeDto, RouteDto, SandboxNetworkSettingsDto,
-    SandboxSettingsDto, SearchModeDto, ServiceTierDto, SessionDetailDto, SessionSettingsDto,
-    SessionStatus, SessionSummaryDto, SettingsSnapshotDto, ShadowedDefinitionDto, ShellRunDto,
-    SkillInfoDto, SnapshotResponse, StreamProbeDto, ThemeOverrideDto, ThemeTokensDto,
-    TranscriptEntryDto, TurnActivityDto, TurnMetricsDto, TurnPhaseDto, UnifiedLineDto,
-    UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto,
-    WorkspacePreviewResponse, WorkspaceSearchMatchDto, WorkspaceSearchResponse,
+    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerOptionsDto, MlxServerStatusDto,
+    ModelItemDto, OpenRouterConfigDto, OpenRouterSortDto, PackDto, ProbedModelDto,
+    PromptSourceKindDto, ProviderExtensionDto, ProviderItemDto, ProvidersResponse,
+    QuestionAnswerDto, QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto,
+    RouteDto, SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto,
+    SessionDetailDto, SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
+    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, StreamProbeDto,
+    SystemHardwareProfileDto, ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto,
+    TurnActivityDto, TurnMetricsDto, TurnPhaseDto, UnifiedLineDto, UnifiedLineKindDto,
+    UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto, WorkspacePreviewResponse,
+    WorkspaceSearchMatchDto, WorkspaceSearchResponse,
 };
 use meerai_session::replay::{
     ReplayEntry, ToolCallStatus, replay_from_events, session_timing_from_events,
@@ -1074,8 +1076,34 @@ pub fn map_llama_server_config(
                 temp: m.temp,
                 top_p: m.top_p,
                 top_k: m.top_k,
+                n_gpu_layers: m.n_gpu_layers,
+                flash_attn: m.flash_attn,
+                cache_type_k: m.cache_type_k,
+                cache_type_v: m.cache_type_v,
             })
             .collect(),
+    }
+}
+
+pub fn map_mlx_server_options(opts: meerai_common::mlx::MlxServerOptions) -> MlxServerOptionsDto {
+    MlxServerOptionsDto {
+        max_tokens: opts.max_tokens,
+        temp: opts.temp,
+        top_p: opts.top_p,
+        prompt_cache_size: opts.prompt_cache_size,
+        prompt_cache_bytes: opts.prompt_cache_bytes,
+        trust_remote_code: opts.trust_remote_code,
+    }
+}
+
+pub fn unmap_mlx_server_options(dto: MlxServerOptionsDto) -> meerai_common::mlx::MlxServerOptions {
+    meerai_common::mlx::MlxServerOptions {
+        max_tokens: dto.max_tokens,
+        temp: dto.temp,
+        top_p: dto.top_p,
+        prompt_cache_size: dto.prompt_cache_size,
+        prompt_cache_bytes: dto.prompt_cache_bytes,
+        trust_remote_code: dto.trust_remote_code,
     }
 }
 
@@ -1089,6 +1117,105 @@ pub fn map_mlx_server_status(status: meerai_common::mlx::MlxServerStatus) -> Mlx
         last_error: status.last_error,
         recent_logs: status.recent_logs,
         hf_home: status.hf_home,
+        options: map_mlx_server_options(status.options),
+    }
+}
+
+fn map_runtime_availability(
+    r: meerai_common::system_probe::LocalRuntimeAvailability,
+) -> LocalRuntimeAvailabilityDto {
+    LocalRuntimeAvailabilityDto {
+        binary_found: r.binary_found,
+        running: r.running,
+        base_url: r.base_url,
+        install_hint: r.install_hint,
+    }
+}
+
+pub fn map_system_hardware(
+    hw: meerai_common::system_probe::SystemHardwareProfile,
+) -> SystemHardwareProfileDto {
+    SystemHardwareProfileDto {
+        os: hw.os,
+        arch: hw.arch,
+        cpu_brand: hw.cpu_brand,
+        cpu_cores: hw.cpu_cores,
+        is_apple_silicon: hw.is_apple_silicon,
+        total_ram_bytes: hw.total_ram_bytes,
+        available_ram_bytes: hw.available_ram_bytes,
+        recommended_model_memory_bytes: hw.recommended_model_memory_bytes,
+        gpus: hw
+            .gpus
+            .into_iter()
+            .map(|g| GpuDeviceInfoDto {
+                name: g.name,
+                vendor: match g.vendor {
+                    meerai_common::system_probe::GpuVendor::Apple => "apple",
+                    meerai_common::system_probe::GpuVendor::Nvidia => "nvidia",
+                    meerai_common::system_probe::GpuVendor::Amd => "amd",
+                    meerai_common::system_probe::GpuVendor::Intel => "intel",
+                    meerai_common::system_probe::GpuVendor::Unknown => "unknown",
+                }
+                .to_string(),
+                vram_bytes: g.vram_bytes,
+                unified_memory: g.unified_memory,
+            })
+            .collect(),
+        download_root: hw.download_root,
+        free_disk_bytes: hw.free_disk_bytes,
+        llama_cpp: map_runtime_availability(hw.llama_cpp),
+        mlx: map_runtime_availability(hw.mlx),
+        ollama: map_runtime_availability(hw.ollama),
+        hf_cli: map_runtime_availability(hw.hf_cli),
+        preferred_backend: hw.preferred_backend.as_str().to_string(),
+        notes: hw.notes,
+    }
+}
+
+pub fn map_hf_repo_inspection(info: meerai_common::hf::HfRepoInspection) -> HfRepoInspectionDto {
+    HfRepoInspectionDto {
+        repo_id: info.repo_id,
+        revision: info.revision,
+        format: match info.format {
+            meerai_common::hf::HfRepoFormat::Gguf => "gguf",
+            meerai_common::hf::HfRepoFormat::Mlx => "mlx",
+            meerai_common::hf::HfRepoFormat::Safetensors => "safetensors",
+            meerai_common::hf::HfRepoFormat::Unknown => "unknown",
+        }
+        .to_string(),
+        gated: info.gated,
+        max_context_length: info.max_context_length,
+        gguf_variants: info
+            .gguf_variants
+            .into_iter()
+            .map(|v| HfGgufVariantDto {
+                id: v.id,
+                quant: v.quant,
+                files: v.files,
+                include_patterns: v.include_patterns,
+                total_bytes: v.total_bytes,
+                split_count: v.split_count,
+                fit: v.fit.as_str().to_string(),
+                recommended: v.recommended,
+            })
+            .collect(),
+        mmproj_files: info
+            .mmproj_files
+            .into_iter()
+            .map(|m| HfMmprojFileDto {
+                path: m.path,
+                size_bytes: m.size_bytes,
+                precision: m.precision,
+            })
+            .collect(),
+        draft_files: info.draft_files,
+        mlx_total_bytes: info.mlx_total_bytes,
+        mlx_file_count: info.mlx_file_count,
+        mlx_fit: info.mlx_fit.as_str().to_string(),
+        recommended_backend: info.recommended_backend.map(|b| b.as_str().to_string()),
+        recommended_ctx_sizes: info.recommended_ctx_sizes,
+        recommended_quant: info.recommended_quant,
+        warnings: info.warnings,
     }
 }
 

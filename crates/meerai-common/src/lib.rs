@@ -15,4 +15,5 @@ pub mod providers;
 pub mod secrets;
 pub mod server_config;
 pub mod settings;
+pub mod system_probe;
 pub mod workspace_tools;

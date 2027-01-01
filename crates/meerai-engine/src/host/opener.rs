@@ -196,6 +196,22 @@ impl SessionHost {
             .unwrap_or_else(|| meerai_common::mlx::DEFAULT_MLX_BASE_URL.to_string())
     }
 
+    fn mlx_options(&self) -> meerai_common::mlx::MlxServerOptions {
+        self.local_models_config().mlx_options.unwrap_or_default()
+    }
+
+    fn ollama_base_url(&self) -> String {
+        self.runtime
+            .read()
+            .ok()
+            .and_then(|rt| {
+                rt.catalog
+                    .provider("ollama")
+                    .and_then(|provider| rt.effective_base_url(provider))
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:11434".to_string())
+    }
+
     fn llama_cpp_cache_dir_override(&self) -> Option<String> {
         self.local_models_config().llama_cpp_cache_dir
     }
@@ -1683,10 +1699,11 @@ impl SessionOpener for SessionHost {
             let hf_home = self
                 .hf_download_dir_override()
                 .map(std::path::PathBuf::from);
+            let options = self.mlx_options();
             let status = self
                 .local_models
                 .mlx_server
-                .status(&base_url, hf_home.as_deref())
+                .status(&base_url, hf_home.as_deref(), &options)
                 .await;
             if status.state.is_running()
                 && let Some(ref model_id) = status.model
@@ -1904,21 +1921,33 @@ impl SessionOpener for SessionHost {
         let hf_home = self
             .hf_download_dir_override()
             .map(std::path::PathBuf::from);
+        let options = self.mlx_options();
         Ok(self
             .local_models
             .mlx_server
-            .status(&base_url, hf_home.as_deref())
+            .status(&base_url, hf_home.as_deref(), &options)
             .await)
     }
 
     async fn start_mlx_server(
         &self,
         model: Option<String>,
+        options: Option<meerai_common::mlx::MlxServerOptions>,
     ) -> Result<meerai_common::mlx::MlxServerStatus> {
         let base_url = self.mlx_base_url();
         let hf_home = self
             .hf_download_dir_override()
             .map(std::path::PathBuf::from);
+        let effective_options = match options {
+            Some(opts) => {
+                let clean = meerai_common::mlx::validate_mlx_server_options(&opts)?;
+                self.update_local_models_config(|cfg| {
+                    cfg.mlx_options = (!clean.is_empty()).then_some(clean.clone());
+                })?;
+                clean
+            }
+            None => self.mlx_options(),
+        };
         let effective_model = model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty())
@@ -1931,7 +1960,12 @@ impl SessionOpener for SessionHost {
         let status = self
             .local_models
             .mlx_server
-            .start(&base_url, effective_model.as_deref(), hf_home.as_deref())
+            .start(
+                &base_url,
+                effective_model.as_deref(),
+                hf_home.as_deref(),
+                &effective_options,
+            )
             .await?;
         if status.state.is_running() {
             let _ = self.probe_provider_models("mlx").await;
@@ -1939,15 +1973,64 @@ impl SessionOpener for SessionHost {
         Ok(status)
     }
 
+    async fn set_mlx_server_options(
+        &self,
+        options: meerai_common::mlx::MlxServerOptions,
+    ) -> Result<meerai_common::mlx::MlxServerStatus> {
+        let clean = meerai_common::mlx::validate_mlx_server_options(&options)?;
+        self.update_local_models_config(|cfg| {
+            cfg.mlx_options = (!clean.is_empty()).then_some(clean);
+        })?;
+        self.mlx_server_status().await
+    }
+
     async fn stop_mlx_server(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
         let base_url = self.mlx_base_url();
         let hf_home = self
             .hf_download_dir_override()
             .map(std::path::PathBuf::from);
+        let options = self.mlx_options();
         self.local_models
             .mlx_server
-            .stop(&base_url, hf_home.as_deref())
+            .stop(&base_url, hf_home.as_deref(), &options)
             .await
+    }
+
+    async fn probe_system_hardware(
+        &self,
+    ) -> Result<meerai_common::system_probe::SystemHardwareProfile> {
+        let dir_override = self.hf_download_dir_override();
+        let (root_opt, _) =
+            meerai_common::hf::resolve_hf_download_root(None, dir_override.as_deref());
+        let llama_url = self.llama_cpp_base_url();
+        let mlx_url = self.mlx_base_url();
+        let ollama_url = self.ollama_base_url();
+        Ok(meerai_providers::system_probe::probe_system_hardware(
+            root_opt.as_deref(),
+            &llama_url,
+            &mlx_url,
+            &ollama_url,
+        )
+        .await)
+    }
+
+    async fn inspect_hf_repo(
+        &self,
+        repo_id: &str,
+        revision: Option<&str>,
+    ) -> Result<meerai_common::hf::HfRepoInspection> {
+        let hw = self.probe_system_hardware().await.ok();
+        let token = std::env::var("HF_TOKEN")
+            .ok()
+            .or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok())
+            .filter(|t| !t.trim().is_empty());
+        meerai_providers::hf_inspect::inspect_hf_repo(
+            repo_id,
+            revision,
+            token.as_deref(),
+            hw.as_ref(),
+        )
+        .await
     }
 
     async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {

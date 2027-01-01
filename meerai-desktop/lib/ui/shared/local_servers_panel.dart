@@ -135,6 +135,13 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
   final TextEditingController _llamaUrlCtrl = TextEditingController();
   final TextEditingController _mlxUrlCtrl = TextEditingController();
   final TextEditingController _mlxModelCtrl = TextEditingController();
+  final TextEditingController _mlxMaxTokensCtrl = TextEditingController();
+  final TextEditingController _mlxTempCtrl = TextEditingController();
+  final TextEditingController _mlxTopPCtrl = TextEditingController();
+  final TextEditingController _mlxCacheSizeCtrl = TextEditingController();
+  final TextEditingController _mlxCacheBytesCtrl = TextEditingController();
+  bool _mlxTrustRemoteCode = false;
+  bool _showMlxFlags = false;
 
   LlamaServerStatus? _llamaStatus;
   MlxServerStatus? _mlxStatus;
@@ -171,6 +178,11 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     _llamaUrlCtrl.dispose();
     _mlxUrlCtrl.dispose();
     _mlxModelCtrl.dispose();
+    _mlxMaxTokensCtrl.dispose();
+    _mlxTempCtrl.dispose();
+    _mlxTopPCtrl.dispose();
+    _mlxCacheSizeCtrl.dispose();
+    _mlxCacheBytesCtrl.dispose();
     super.dispose();
   }
 
@@ -218,6 +230,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
         if (_mlxModelCtrl.text.isEmpty && (mlx.model?.isNotEmpty ?? false)) {
           _mlxModelCtrl.text = mlx.model!;
         }
+        _syncMlxOptions(mlx.options);
         if (llama.state == 'failed') _showLlamaLogs = true;
         if (mlx.state == 'failed') _showMlxLogs = true;
         _loading = false;
@@ -444,6 +457,69 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     }
   }
 
+  void _syncMlxOptions(MlxServerOptions opts) {
+    _mlxMaxTokensCtrl.text = opts.maxTokens?.toString() ?? '';
+    _mlxTempCtrl.text = opts.temp?.toString() ?? '';
+    _mlxTopPCtrl.text = opts.topP?.toString() ?? '';
+    _mlxCacheSizeCtrl.text = opts.promptCacheSize?.toString() ?? '';
+    _mlxCacheBytesCtrl.text = opts.promptCacheBytes ?? '';
+    _mlxTrustRemoteCode = opts.trustRemoteCode;
+  }
+
+  MlxServerOptions _collectMlxOptions() {
+    int? parseInt(String raw, String label) {
+      final t = raw.trim();
+      if (t.isEmpty) return null;
+      final v = int.tryParse(t);
+      if (v == null || v <= 0) {
+        throw FormatException('$label must be a positive integer.');
+      }
+      return v;
+    }
+
+    double? parseDouble(String raw, String label, double min, double max) {
+      final t = raw.trim();
+      if (t.isEmpty) return null;
+      final v = double.tryParse(t);
+      if (v == null || !v.isFinite || v < min || v > max) {
+        throw FormatException('$label must be between $min and $max.');
+      }
+      return v;
+    }
+
+    final cacheBytes = _mlxCacheBytesCtrl.text.trim();
+    return MlxServerOptions(
+      maxTokens: parseInt(_mlxMaxTokensCtrl.text, 'Max tokens'),
+      temp: parseDouble(_mlxTempCtrl.text, 'Temp', 0.0, 2.0),
+      topP: parseDouble(_mlxTopPCtrl.text, 'Top-p', 0.0, 1.0),
+      promptCacheSize: parseInt(_mlxCacheSizeCtrl.text, 'Prompt cache size'),
+      promptCacheBytes: cacheBytes.isEmpty ? null : cacheBytes,
+      trustRemoteCode: _mlxTrustRemoteCode,
+    );
+  }
+
+  Future<void> _saveMlxOptions() async {
+    setState(() {
+      _mlxBusy = true;
+      _error = null;
+    });
+    try {
+      final opts = _collectMlxOptions();
+      final status = await widget.api.setMlxServerOptions(opts);
+      if (!mounted) return;
+      setState(() {
+        _mlxStatus = status;
+        _syncMlxOptions(status.options);
+      });
+      AppToast.success(context, 'Saved mlx_lm.server flags.');
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _mlxBusy = false);
+    }
+  }
+
   Future<void> _startMlx() async {
     final model = _mlxModelCtrl.text.trim();
     setState(() {
@@ -451,12 +527,15 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       _error = null;
     });
     try {
+      final opts = _collectMlxOptions();
       final res = await widget.api.startMlxServer(
         model: model.isEmpty ? null : model,
+        options: opts,
       );
       if (!mounted) return;
       setState(() {
         _mlxStatus = res.status;
+        _syncMlxOptions(res.status.options);
         if (res.providers != null) {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers!);
@@ -968,6 +1047,14 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                       label: const Text('Probe models'),
                     ),
                     OutlinedButton.icon(
+                      key: const Key('local-servers-mlx-flags'),
+                      style: AppButtonStyles.compactOutlined(context),
+                      onPressed: () =>
+                          setState(() => _showMlxFlags = !_showMlxFlags),
+                      icon: const Icon(Icons.tune, size: 14),
+                      label: const Text('Server flags'),
+                    ),
+                    OutlinedButton.icon(
                       key: const Key('local-servers-mlx-logs'),
                       style: AppButtonStyles.compactOutlined(context),
                       onPressed: () {
@@ -989,6 +1076,116 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
                     tone: AppTone.destructive,
                     message: mlx.lastError!,
                     selectable: true,
+                  ),
+                ],
+                if (_showMlxFlags) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceElevated,
+                      borderRadius: AppRadii.radiusMd,
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('local-servers-mlx-max-tokens'),
+                                controller: _mlxMaxTokensCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Max tokens',
+                                  hintText: '4096',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                key: const Key('local-servers-mlx-temp'),
+                                controller: _mlxTempCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Temp',
+                                  hintText: '0.2',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                key: const Key('local-servers-mlx-top-p'),
+                                controller: _mlxTopPCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Top-p',
+                                  hintText: '0.95',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('local-servers-mlx-cache-size'),
+                                controller: _mlxCacheSizeCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Prompt cache size',
+                                  hintText: '16',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                key: const Key('local-servers-mlx-cache-bytes'),
+                                controller: _mlxCacheBytesCtrl,
+                                enabled: !_mlxBusy,
+                                decoration: const InputDecoration(
+                                  labelText: 'Prompt cache bytes',
+                                  hintText: '8GB',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Switch(
+                              key: const Key('local-servers-mlx-trust-remote'),
+                              value: _mlxTrustRemoteCode,
+                              onChanged: _mlxBusy
+                                  ? null
+                                  : (v) => setState(
+                                      () => _mlxTrustRemoteCode = v,
+                                    ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Expanded(
+                              child: Text(
+                                'Trust remote code (--trust-remote-code)',
+                                style: TextStyle(fontSize: 13.0),
+                              ),
+                            ),
+                            OutlinedButton(
+                              key: const Key('local-servers-mlx-options-save'),
+                              style: AppButtonStyles.compactOutlined(context),
+                              onPressed: _mlxBusy ? null : _saveMlxOptions,
+                              child: const Text('Save flags'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ],
                 if (_showMlxLogs) ...[

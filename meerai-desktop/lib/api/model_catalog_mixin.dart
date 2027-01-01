@@ -16,7 +16,11 @@ abstract interface class LlamaServerApi {
 
 abstract interface class MlxServerApi {
   Future<MlxServerStatus> fetchMlxServerStatus();
-  Future<MlxServerActionResult> startMlxServer({String? model});
+  Future<MlxServerActionResult> startMlxServer({
+    String? model,
+    MlxServerOptions? options,
+  });
+  Future<MlxServerStatus> setMlxServerOptions(MlxServerOptions options);
   Future<MlxServerActionResult> stopMlxServer();
 }
 
@@ -27,6 +31,8 @@ abstract interface class HfModelsApi {
   Future<HfLibrarySnapshot> fetchHfModels();
   Future<HfDownloadStatus> setHfDownloadDir(String? downloadDir);
   Future<HfLibrarySnapshot> deleteHfModel(String repoId);
+  Future<SystemHardwareProfile> fetchSystemHardware();
+  Future<HfRepoInspection> inspectHfRepo(String repoId, {String? revision});
 }
 
 mixin ModelCatalogApiMixin
@@ -164,14 +170,50 @@ mixin ModelCatalogApiMixin
       );
 
   @override
-  Future<MlxServerActionResult> startMlxServer({String? model}) =>
+  Future<MlxServerActionResult> startMlxServer({
+    String? model,
+    MlxServerOptions? options,
+  }) => transport.requestOptionalObject(
+    'POST',
+    '$modelApiPrefix/providers/mlx/server/start',
+    MlxServerActionResult.fromJson,
+    const MlxServerActionResult(status: MlxServerStatus()),
+    body: {
+      if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+      if (options != null) 'options': options.toJson(),
+    },
+  );
+
+  @override
+  Future<MlxServerStatus> setMlxServerOptions(MlxServerOptions options) =>
       transport.requestOptionalObject(
         'POST',
-        '$modelApiPrefix/providers/mlx/server/start',
-        MlxServerActionResult.fromJson,
-        const MlxServerActionResult(status: MlxServerStatus()),
+        '$modelApiPrefix/providers/mlx/config',
+        MlxServerStatus.fromJson,
+        const MlxServerStatus(),
+        body: {'options': options.toJson()},
+      );
+
+  @override
+  Future<SystemHardwareProfile> fetchSystemHardware() =>
+      transport.requestOptionalObject(
+        'GET',
+        '$modelApiPrefix/system/hardware',
+        SystemHardwareProfile.fromJson,
+        const SystemHardwareProfile(),
+      );
+
+  @override
+  Future<HfRepoInspection> inspectHfRepo(String repoId, {String? revision}) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/hf/inspect',
+        HfRepoInspection.fromJson,
+        const HfRepoInspection(),
         body: {
-          if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+          'repoId': repoId,
+          if (revision != null && revision.trim().isNotEmpty)
+            'revision': revision.trim(),
         },
       );
 

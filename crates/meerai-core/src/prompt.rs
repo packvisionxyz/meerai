@@ -84,6 +84,12 @@ pub const ORCHESTRATE_SKILL_DESCRIPTION: &str = "Plan and run a multi-area objec
                                                  when the work spans more than one area or needs \
                                                  parallel effort.";
 
+pub const LOCAL_MODEL_SETUP_SKILL_DESCRIPTION: &str = "Probe host hardware, inspect a Hugging Face \
+                                                       model URL or repo ID, confirm size, context \
+                                                       window, mmproj, and backend preferences with \
+                                                       the user, download exact files, and configure \
+                                                       llama.cpp models.ini or mlx_lm.server.";
+
 pub const ORCHESTRATOR_INSTRUCTIONS: &str = "\
 You are the workspace orchestrator and hands-on manager of this team.
 

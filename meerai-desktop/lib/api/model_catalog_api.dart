@@ -33,9 +33,18 @@ abstract interface class ModelCatalogApi {
 
   Future<MlxServerStatus> fetchMlxServerStatus();
 
-  Future<MlxServerActionResult> startMlxServer({String? model});
+  Future<MlxServerActionResult> startMlxServer({
+    String? model,
+    MlxServerOptions? options,
+  });
+
+  Future<MlxServerStatus> setMlxServerOptions(MlxServerOptions options);
 
   Future<MlxServerActionResult> stopMlxServer();
+
+  Future<SystemHardwareProfile> fetchSystemHardware();
+
+  Future<HfRepoInspection> inspectHfRepo(String repoId, {String? revision});
 
   Future<HfLibrarySnapshot> fetchHfModels();
 }

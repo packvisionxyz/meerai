@@ -13,6 +13,7 @@ import '../widgets/app_icons.dart';
 import '../widgets/code_box.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/search_field.dart';
+import '../widgets/select.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
@@ -271,6 +272,8 @@ class HfModelsAdapter {
     this.loadLlamaConfig,
     this.addToLlamaCpp,
     this.startMlxServer,
+    this.loadHardware,
+    this.inspectRepo,
     this.onOpenDirectory,
   });
 
@@ -285,6 +288,8 @@ class HfModelsAdapter {
       loadLlamaConfig: agent.fetchLlamaServerConfig,
       addToLlamaCpp: agent.upsertLlamaServerModel,
       startMlxServer: (model) => agent.startMlxServer(model: model),
+      loadHardware: agent.fetchSystemHardware,
+      inspectRepo: agent.inspectHfRepo,
     );
   }
 
@@ -299,6 +304,9 @@ class HfModelsAdapter {
   final Future<LlamaServerConfig> Function(Map<String, dynamic> body)?
   addToLlamaCpp;
   final Future<MlxServerActionResult> Function(String? model)? startMlxServer;
+  final Future<SystemHardwareProfile> Function()? loadHardware;
+  final Future<HfRepoInspection> Function(String repoId, {String? revision})?
+  inspectRepo;
   final Future<void> Function(String path)? onOpenDirectory;
 }
 
@@ -388,6 +396,15 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
 
   HfDownloadStatus? _status;
   HfLibrarySnapshot _library = const HfLibrarySnapshot();
+  SystemHardwareProfile? _hardware;
+  HfRepoInspection? _inspection;
+  String? _selectedVariantId;
+  String _selectedMmprojPath = '';
+  int? _selectedCtxSize;
+  bool _autoAddLlama = true;
+  bool _autoStartMlx = true;
+  bool _pendingAutoSetup = false;
+  bool _inspecting = false;
   Set<String> _llamaPresetIds = const <String>{};
   _HfLibraryFilter _filter = _HfLibraryFilter.all;
   bool _loading = false;
@@ -471,10 +488,18 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
           llamaIds = cfg.models.map((m) => m.id).toSet();
         } catch (_) {}
       }
+      SystemHardwareProfile? hw = _hardware;
+      final hwLoader = widget.adapter.loadHardware;
+      if (hwLoader != null) {
+        try {
+          hw = await hwLoader();
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _applyStatus(status);
         _library = library;
+        _hardware = hw;
         _llamaPresetIds = llamaIds;
         if (_dirCtrl.text.isEmpty &&
             (library.downloadDirOverride?.isNotEmpty ?? false)) {
@@ -515,11 +540,501 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
         if (mounted) {
           setState(() => _library = library);
         }
+        if (_pendingAutoSetup) {
+          _pendingAutoSetup = false;
+          await _applyPostDownloadSetup(next);
+        }
+      } else if (wasRunning && (next.isFailed || next.state == 'cancelled')) {
+        _pendingAutoSetup = false;
       }
     } catch (_) {
     } finally {
       _refreshing = false;
     }
+  }
+
+  Future<void> _inspectRepo() async {
+    final inspectFn = widget.adapter.inspectRepo;
+    if (inspectFn == null || _inspecting || _busy) return;
+    final repo = _repoCtrl.text.trim();
+    if (repo.isEmpty) {
+      setState(() => _error = 'Enter a Hugging Face repo ID or URL first.');
+      return;
+    }
+    final rev = _revisionCtrl.text.trim();
+    setState(() {
+      _inspecting = true;
+      _error = null;
+    });
+    try {
+      final info = await inspectFn(repo, revision: rev.isEmpty ? null : rev);
+      if (!mounted) return;
+      final recommended = info.ggufVariants
+          .where((v) => v.recommended)
+          .firstOrNull;
+      final defaultVariant =
+          recommended ??
+          (info.ggufVariants.isNotEmpty ? info.ggufVariants.first : null);
+      final defaultCtx = info.recommendedCtxSizes.isNotEmpty
+          ? (info.recommendedCtxSizes.contains(16384)
+                ? 16384
+                : info.recommendedCtxSizes.first)
+          : null;
+      setState(() {
+        _inspection = info;
+        _selectedVariantId = defaultVariant?.id;
+        _selectedMmprojPath = info.mmprojFiles.isNotEmpty
+            ? info.mmprojFiles.first.path
+            : '';
+        _selectedCtxSize = defaultCtx;
+        _autoAddLlama = info.format == 'gguf';
+        _autoStartMlx = info.format == 'mlx';
+      });
+      _applyInspectionIncludes();
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _inspecting = false);
+    }
+  }
+
+  void _applyInspectionIncludes() {
+    final info = _inspection;
+    if (info == null) return;
+    if (info.format == 'gguf') {
+      final variant = info.ggufVariants
+          .where((v) => v.id == _selectedVariantId)
+          .firstOrNull;
+      final includes = <String>[
+        if (variant != null) ...variant.includePatterns,
+        if (_selectedMmprojPath.isNotEmpty) _selectedMmprojPath,
+      ];
+      _includeCtrl.text = includes.join(', ');
+    } else if (info.format == 'mlx') {
+      _includeCtrl.clear();
+    }
+  }
+
+  Future<void> _downloadFromInspection() async {
+    _applyInspectionIncludes();
+    final info = _inspection;
+    _pendingAutoSetup =
+        info != null &&
+        ((info.format == 'gguf' && _autoAddLlama) ||
+            (info.format == 'mlx' && _autoStartMlx));
+    await _startDownload();
+    if (_status?.isRunning != true) {
+      _pendingAutoSetup = false;
+    }
+  }
+
+  Future<void> _applyPostDownloadSetup(HfDownloadStatus status) async {
+    final info = _inspection;
+    if (info == null || !mounted) return;
+    try {
+      if (info.format == 'gguf' && widget.adapter.addToLlamaCpp != null) {
+        final detected = status.detected;
+        final modelPath = detected?.model;
+        if (modelPath != null && modelPath.isNotEmpty) {
+          final id = detected?.presetId ?? status.repoId ?? 'local-model';
+          final cfg = await widget.adapter.addToLlamaCpp!({
+            'id': id,
+            'model': modelPath,
+            if (detected?.draft != null) 'modelDraft': detected!.draft,
+            if (detected != null && detected.shards.isNotEmpty)
+              'shard': detected.shards.join(','),
+            if (detected?.mmproj != null) 'mmproj': detected!.mmproj,
+            if (_selectedCtxSize != null) 'ctxSize': _selectedCtxSize,
+            'loadOnStartup': true,
+          });
+          if (!mounted) return;
+          setState(() {
+            _llamaPresetIds = cfg.models.map((m) => m.id).toSet();
+          });
+          AppToast.success(context, 'Added [$id] to llama.cpp models.ini.');
+        }
+      } else if (info.format == 'mlx' &&
+          widget.adapter.startMlxServer != null) {
+        final mlx = status.discoveredModels
+            .where((m) => m.format == 'mlx')
+            .firstOrNull;
+        if (mlx != null) {
+          await widget.adapter.startMlxServer!(mlx.modelPath);
+          if (!mounted) return;
+          AppToast.success(context, 'Started mlx_lm.server with ${mlx.id}.');
+        }
+      }
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    }
+  }
+
+  AppTone _fitTone(String fit) {
+    return switch (fit) {
+      'comfortable' => AppTone.success,
+      'tight' => AppTone.warning,
+      'too_large' => AppTone.destructive,
+      _ => AppTone.neutral,
+    };
+  }
+
+  String _fitLabel(String fit) {
+    return switch (fit) {
+      'comfortable' => 'Fits',
+      'tight' => 'Tight',
+      'too_large' => 'Too large',
+      _ => 'Unknown',
+    };
+  }
+
+  Widget _buildHardwareCard(AppColors colors, SystemHardwareProfile hw) {
+    final memParts = <String>[
+      if (hw.totalRamBytes > 0) '${formatHfBytes(hw.totalRamBytes)} RAM',
+      if (hw.recommendedModelMemoryBytes > 0)
+        '~${formatHfBytes(hw.recommendedModelMemoryBytes)} budget',
+      if (hw.freeDiskBytes != null)
+        '${formatHfBytes(hw.freeDiskBytes!)} disk free',
+    ];
+    final gpuSummary = hw.gpus.isNotEmpty
+        ? hw.gpus
+              .map(
+                (g) => g.unifiedMemory
+                    ? '${g.name} (unified)'
+                    : g.vramBytes != null
+                    ? '${g.name} (${formatHfBytes(g.vramBytes!)})'
+                    : g.name,
+              )
+              .join(', ')
+        : (hw.cpuBrand ?? '${hw.os}/${hw.arch} (${hw.cpuCores} cores)');
+    return Container(
+      key: const Key('hf-hardware-summary-card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                gpuSummary,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.foregroundStrong,
+                ),
+              ),
+              Text(
+                memParts.join(' · '),
+                style: AppTypography.monoStyle(
+                  12.0,
+                  color: colors.mutedForeground,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              StatusBadge(
+                label: hw.llamaCpp.running
+                    ? 'llama-server running'
+                    : hw.llamaCpp.binaryFound
+                    ? 'llama-server ready'
+                    : 'llama-server missing',
+                tone: hw.llamaCpp.running
+                    ? AppTone.success
+                    : hw.llamaCpp.binaryFound
+                    ? AppTone.info
+                    : AppTone.neutral,
+              ),
+              StatusBadge(
+                label: hw.mlx.running
+                    ? 'mlx_lm running'
+                    : hw.mlx.binaryFound
+                    ? 'mlx_lm ready'
+                    : 'mlx_lm missing',
+                tone: hw.mlx.running
+                    ? AppTone.success
+                    : hw.mlx.binaryFound
+                    ? AppTone.info
+                    : AppTone.neutral,
+              ),
+              StatusBadge(
+                label: hw.ollama.running
+                    ? 'ollama running'
+                    : hw.ollama.binaryFound
+                    ? 'ollama ready'
+                    : 'ollama missing',
+                tone: hw.ollama.running
+                    ? AppTone.success
+                    : hw.ollama.binaryFound
+                    ? AppTone.info
+                    : AppTone.neutral,
+              ),
+              StatusBadge(
+                label: hw.hfCli.binaryFound ? 'hf cli ready' : 'hf cli missing',
+                tone: hw.hfCli.binaryFound ? AppTone.success : AppTone.warning,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInspectionCard(
+    AppColors colors,
+    HfRepoInspection info,
+    bool running,
+  ) {
+    return Container(
+      key: const Key('hf-inspection-card'),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.surfaceElevated,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    info.repoId,
+                    style: AppTypography.monoStyle(
+                      12.5,
+                      color: colors.foregroundStrong,
+                    ),
+                  ),
+                  StatusBadge(
+                    label: info.format.toUpperCase(),
+                    tone: info.format == 'gguf' || info.format == 'mlx'
+                        ? AppTone.info
+                        : AppTone.neutral,
+                  ),
+                  if (info.maxContextLength != null)
+                    StatusBadge(
+                      label: 'max ctx ${info.maxContextLength}',
+                      tone: AppTone.neutral,
+                    ),
+                  if (info.gated)
+                    const StatusBadge(label: 'Gated', tone: AppTone.warning),
+                ],
+              ),
+              IconButton(
+                tooltip: 'Close inspection',
+                constraints: const BoxConstraints.tightFor(
+                  width: 24,
+                  height: 24,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: () => setState(() => _inspection = null),
+                icon: Icon(
+                  Icons.close,
+                  size: 14,
+                  color: colors.mutedForeground,
+                ),
+              ),
+            ],
+          ),
+          for (final w in info.warnings) ...[
+            const SizedBox(height: 6),
+            Text(w, style: TextStyle(fontSize: 12.5, color: colors.warning)),
+          ],
+          if (info.format == 'gguf' && info.ggufVariants.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: Select<String>(
+                    dropdownKey: const Key('hf-inspect-variant-select'),
+                    dense: true,
+                    value: _selectedVariantId ?? info.ggufVariants.first.id,
+                    options: [
+                      for (final v in info.ggufVariants)
+                        SelectOption(
+                          value: v.id,
+                          label:
+                              '${v.quant ?? v.id} · ${formatHfBytes(v.totalBytes)}'
+                              '${v.splitCount > 1 ? " (${v.splitCount} parts)" : ""}'
+                              ' · ${_fitLabel(v.fit)}'
+                              '${v.recommended ? " ★" : ""}',
+                        ),
+                    ],
+                    onChanged: running
+                        ? null
+                        : (val) {
+                            if (val == null) return;
+                            setState(() => _selectedVariantId = val);
+                            _applyInspectionIncludes();
+                          },
+                  ),
+                ),
+                if (info.mmprojFiles.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 2,
+                    child: Select<String>(
+                      dropdownKey: const Key('hf-inspect-mmproj-select'),
+                      dense: true,
+                      value: _selectedMmprojPath,
+                      options: [
+                        const SelectOption(value: '', label: 'No mmproj'),
+                        for (final mm in info.mmprojFiles)
+                          SelectOption(
+                            value: mm.path,
+                            label:
+                                'mmproj ${mm.precision ?? mm.path} · ${formatHfBytes(mm.sizeBytes)}',
+                          ),
+                      ],
+                      onChanged: running
+                          ? null
+                          : (val) {
+                              setState(() => _selectedMmprojPath = val ?? '');
+                              _applyInspectionIncludes();
+                            },
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 120,
+                  child: Select<int>(
+                    dropdownKey: const Key('hf-inspect-ctx-select'),
+                    dense: true,
+                    value: _selectedCtxSize ?? info.recommendedCtxSizes.first,
+                    options: [
+                      for (final ctx in info.recommendedCtxSizes)
+                        SelectOption(value: ctx, label: 'ctx $ctx'),
+                    ],
+                    onChanged: running
+                        ? null
+                        : (val) {
+                            if (val != null) {
+                              setState(() => _selectedCtxSize = val);
+                            }
+                          },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (widget.adapter.addToLlamaCpp != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Checkbox(
+                        value: _autoAddLlama,
+                        onChanged: running
+                            ? null
+                            : (v) => setState(() => _autoAddLlama = v == true),
+                      ),
+                      const Text(
+                        'Add to llama.cpp models.ini after download',
+                        style: TextStyle(fontSize: 13.0),
+                      ),
+                    ],
+                  )
+                else
+                  const SizedBox.shrink(),
+                FilledButton(
+                  key: const Key('hf-inspect-download-setup-button'),
+                  style: AppButtonStyles.compactFilled(context),
+                  onPressed: _busy || running ? null : _downloadFromInspection,
+                  child: Text(
+                    _autoAddLlama ? 'Download & Setup' : 'Download Selected',
+                  ),
+                ),
+              ],
+            ),
+          ] else if (info.format == 'mlx') ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 12,
+              runSpacing: 6,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '${info.mlxFileCount} files · ${formatHfBytes(info.mlxTotalBytes)}',
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.foreground,
+                      ),
+                    ),
+                    StatusBadge(
+                      label: _fitLabel(info.mlxFit),
+                      tone: _fitTone(info.mlxFit),
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.adapter.startMlxServer != null) ...[
+                      Checkbox(
+                        value: _autoStartMlx,
+                        onChanged: running
+                            ? null
+                            : (v) => setState(() => _autoStartMlx = v == true),
+                      ),
+                      const Text(
+                        'Start mlx_lm.server after download',
+                        style: TextStyle(fontSize: 13.0),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    FilledButton(
+                      key: const Key('hf-inspect-download-setup-button'),
+                      style: AppButtonStyles.compactFilled(context),
+                      onPressed: _busy || running
+                          ? null
+                          : _downloadFromInspection,
+                      child: Text(
+                        _autoStartMlx ? 'Download & Start' : 'Download MLX',
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _saveDownloadDir() async {
@@ -817,6 +1332,10 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                         ),
                         const SizedBox(height: 10),
                       ],
+                      if (_hardware != null) ...[
+                        _buildHardwareCard(colors, _hardware!),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -1034,6 +1553,26 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
+                                    if (widget.adapter.inspectRepo != null) ...[
+                                      OutlinedButton(
+                                        key: const Key(
+                                          'hf-inspect-repo-button',
+                                        ),
+                                        style: AppButtonStyles.fieldOutlined(
+                                          context,
+                                        ),
+                                        onPressed:
+                                            _busy || _inspecting || running
+                                            ? null
+                                            : _inspectRepo,
+                                        child: Text(
+                                          _inspecting
+                                              ? 'Inspecting…'
+                                              : 'Inspect',
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
                                     if (running)
                                       OutlinedButton(
                                         key: const Key(
@@ -1100,6 +1639,12 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     ),
                                   ],
                                 ),
+                                if (_inspection != null)
+                                  _buildInspectionCard(
+                                    colors,
+                                    _inspection!,
+                                    running,
+                                  ),
                                 if (_showDownloadOptions) ...[
                                   const SizedBox(height: 8),
                                   Row(

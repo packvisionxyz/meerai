@@ -2767,6 +2767,49 @@ class LlamaServerStatus {
   }
 }
 
+class MlxServerOptions {
+  const MlxServerOptions({
+    this.maxTokens,
+    this.temp,
+    this.topP,
+    this.promptCacheSize,
+    this.promptCacheBytes,
+    this.trustRemoteCode = false,
+  });
+
+  final int? maxTokens;
+  final double? temp;
+  final double? topP;
+  final int? promptCacheSize;
+  final String? promptCacheBytes;
+  final bool trustRemoteCode;
+
+  Map<String, dynamic> toJson() => {
+    if (maxTokens != null) 'maxTokens': maxTokens,
+    if (temp != null) 'temp': temp,
+    if (topP != null) 'topP': topP,
+    if (promptCacheSize != null) 'promptCacheSize': promptCacheSize,
+    if (promptCacheBytes != null && promptCacheBytes!.trim().isNotEmpty)
+      'promptCacheBytes': promptCacheBytes!.trim(),
+    'trustRemoteCode': trustRemoteCode,
+  };
+
+  factory MlxServerOptions.fromJson(Map<String, dynamic> json) {
+    return MlxServerOptions(
+      maxTokens: ((json['maxTokens'] ?? json['max_tokens']) as num?)?.toInt(),
+      temp: (json['temp'] as num?)?.toDouble(),
+      topP: ((json['topP'] ?? json['top_p']) as num?)?.toDouble(),
+      promptCacheSize:
+          ((json['promptCacheSize'] ?? json['prompt_cache_size']) as num?)
+              ?.toInt(),
+      promptCacheBytes: (json['promptCacheBytes'] ?? json['prompt_cache_bytes'])
+          ?.toString(),
+      trustRemoteCode:
+          json['trustRemoteCode'] == true || json['trust_remote_code'] == true,
+    );
+  }
+}
+
 class MlxServerStatus {
   const MlxServerStatus({
     this.state = 'stopped',
@@ -2777,6 +2820,7 @@ class MlxServerStatus {
     this.lastError,
     this.recentLogs = const [],
     this.hfHome,
+    this.options = const MlxServerOptions(),
   });
 
   final String state;
@@ -2787,6 +2831,7 @@ class MlxServerStatus {
   final String? lastError;
   final List<String> recentLogs;
   final String? hfHome;
+  final MlxServerOptions options;
 
   bool get isRunning =>
       state == 'running_managed' || state == 'running_external';
@@ -2795,6 +2840,7 @@ class MlxServerStatus {
 
   factory MlxServerStatus.fromJson(Map<String, dynamic> json) {
     final rawLogs = json['recentLogs'] ?? json['recent_logs'];
+    final rawOptions = json['options'];
     return MlxServerStatus(
       state: json['state']?.toString() ?? 'stopped',
       baseUrl:
@@ -2810,6 +2856,299 @@ class MlxServerStatus {
           ? rawLogs.map((e) => e.toString()).toList(growable: false)
           : const [],
       hfHome: json['hfHome']?.toString() ?? json['hf_home']?.toString(),
+      options: rawOptions is Map
+          ? MlxServerOptions.fromJson(Map<String, dynamic>.from(rawOptions))
+          : const MlxServerOptions(),
+    );
+  }
+}
+
+class GpuDeviceInfo {
+  const GpuDeviceInfo({
+    required this.name,
+    this.vendor = 'unknown',
+    this.vramBytes,
+    this.unifiedMemory = false,
+  });
+
+  final String name;
+  final String vendor;
+  final int? vramBytes;
+  final bool unifiedMemory;
+
+  factory GpuDeviceInfo.fromJson(Map<String, dynamic> json) => GpuDeviceInfo(
+    name: json['name']?.toString() ?? '',
+    vendor: json['vendor']?.toString() ?? 'unknown',
+    vramBytes: ((json['vramBytes'] ?? json['vram_bytes']) as num?)?.toInt(),
+    unifiedMemory:
+        json['unifiedMemory'] == true || json['unified_memory'] == true,
+  );
+}
+
+class LocalRuntimeAvailability {
+  const LocalRuntimeAvailability({
+    this.binaryFound = false,
+    this.running = false,
+    this.baseUrl,
+    this.installHint,
+  });
+
+  final bool binaryFound;
+  final bool running;
+  final String? baseUrl;
+  final String? installHint;
+
+  factory LocalRuntimeAvailability.fromJson(Map<String, dynamic> json) =>
+      LocalRuntimeAvailability(
+        binaryFound:
+            json['binaryFound'] == true || json['binary_found'] == true,
+        running: json['running'] == true,
+        baseUrl: (json['baseUrl'] ?? json['base_url'])?.toString(),
+        installHint: (json['installHint'] ?? json['install_hint'])?.toString(),
+      );
+}
+
+class SystemHardwareProfile {
+  const SystemHardwareProfile({
+    this.os = '',
+    this.arch = '',
+    this.cpuBrand,
+    this.cpuCores = 1,
+    this.isAppleSilicon = false,
+    this.totalRamBytes = 0,
+    this.availableRamBytes,
+    this.recommendedModelMemoryBytes = 0,
+    this.gpus = const [],
+    this.downloadRoot,
+    this.freeDiskBytes,
+    this.llamaCpp = const LocalRuntimeAvailability(),
+    this.mlx = const LocalRuntimeAvailability(),
+    this.ollama = const LocalRuntimeAvailability(),
+    this.hfCli = const LocalRuntimeAvailability(),
+    this.preferredBackend = 'llama_cpp',
+    this.notes = const [],
+  });
+
+  final String os;
+  final String arch;
+  final String? cpuBrand;
+  final int cpuCores;
+  final bool isAppleSilicon;
+  final int totalRamBytes;
+  final int? availableRamBytes;
+  final int recommendedModelMemoryBytes;
+  final List<GpuDeviceInfo> gpus;
+  final String? downloadRoot;
+  final int? freeDiskBytes;
+  final LocalRuntimeAvailability llamaCpp;
+  final LocalRuntimeAvailability mlx;
+  final LocalRuntimeAvailability ollama;
+  final LocalRuntimeAvailability hfCli;
+  final String preferredBackend;
+  final List<String> notes;
+
+  factory SystemHardwareProfile.fromJson(Map<String, dynamic> json) {
+    LocalRuntimeAvailability parseRt(String camel, String snake) {
+      final raw = json[camel] ?? json[snake];
+      return raw is Map
+          ? LocalRuntimeAvailability.fromJson(Map<String, dynamic>.from(raw))
+          : const LocalRuntimeAvailability();
+    }
+
+    final rawGpus = json['gpus'];
+    final rawNotes = json['notes'];
+    return SystemHardwareProfile(
+      os: json['os']?.toString() ?? '',
+      arch: json['arch']?.toString() ?? '',
+      cpuBrand: (json['cpuBrand'] ?? json['cpu_brand'])?.toString(),
+      cpuCores: ((json['cpuCores'] ?? json['cpu_cores']) as num?)?.toInt() ?? 1,
+      isAppleSilicon:
+          json['isAppleSilicon'] == true || json['is_apple_silicon'] == true,
+      totalRamBytes:
+          ((json['totalRamBytes'] ?? json['total_ram_bytes']) as num?)
+              ?.toInt() ??
+          0,
+      availableRamBytes:
+          ((json['availableRamBytes'] ?? json['available_ram_bytes']) as num?)
+              ?.toInt(),
+      recommendedModelMemoryBytes:
+          ((json['recommendedModelMemoryBytes'] ??
+                      json['recommended_model_memory_bytes'])
+                  as num?)
+              ?.toInt() ??
+          0,
+      gpus: rawGpus is List
+          ? rawGpus
+                .whereType<Map>()
+                .map(
+                  (e) => GpuDeviceInfo.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
+          : const [],
+      downloadRoot: (json['downloadRoot'] ?? json['download_root'])?.toString(),
+      freeDiskBytes:
+          ((json['freeDiskBytes'] ?? json['free_disk_bytes']) as num?)?.toInt(),
+      llamaCpp: parseRt('llamaCpp', 'llama_cpp'),
+      mlx: parseRt('mlx', 'mlx'),
+      ollama: parseRt('ollama', 'ollama'),
+      hfCli: parseRt('hfCli', 'hf_cli'),
+      preferredBackend:
+          (json['preferredBackend'] ?? json['preferred_backend'])?.toString() ??
+          'llama_cpp',
+      notes: rawNotes is List
+          ? rawNotes.map((e) => e.toString()).toList(growable: false)
+          : const [],
+    );
+  }
+}
+
+class HfGgufVariant {
+  const HfGgufVariant({
+    required this.id,
+    this.quant,
+    this.files = const [],
+    this.includePatterns = const [],
+    this.totalBytes = 0,
+    this.splitCount = 1,
+    this.fit = 'unknown',
+    this.recommended = false,
+  });
+
+  final String id;
+  final String? quant;
+  final List<String> files;
+  final List<String> includePatterns;
+  final int totalBytes;
+  final int splitCount;
+  final String fit;
+  final bool recommended;
+
+  factory HfGgufVariant.fromJson(Map<String, dynamic> json) {
+    final rawFiles = json['files'];
+    final rawInc = json['includePatterns'] ?? json['include_patterns'];
+    return HfGgufVariant(
+      id: json['id']?.toString() ?? '',
+      quant: json['quant']?.toString(),
+      files: rawFiles is List
+          ? rawFiles.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      includePatterns: rawInc is List
+          ? rawInc.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      totalBytes:
+          ((json['totalBytes'] ?? json['total_bytes']) as num?)?.toInt() ?? 0,
+      splitCount:
+          ((json['splitCount'] ?? json['split_count']) as num?)?.toInt() ?? 1,
+      fit: json['fit']?.toString() ?? 'unknown',
+      recommended: json['recommended'] == true,
+    );
+  }
+}
+
+class HfMmprojFile {
+  const HfMmprojFile({required this.path, this.sizeBytes = 0, this.precision});
+
+  final String path;
+  final int sizeBytes;
+  final String? precision;
+
+  factory HfMmprojFile.fromJson(Map<String, dynamic> json) => HfMmprojFile(
+    path: json['path']?.toString() ?? '',
+    sizeBytes:
+        ((json['sizeBytes'] ?? json['size_bytes']) as num?)?.toInt() ?? 0,
+    precision: json['precision']?.toString(),
+  );
+}
+
+class HfRepoInspection {
+  const HfRepoInspection({
+    this.repoId = '',
+    this.revision = 'main',
+    this.format = 'unknown',
+    this.gated = false,
+    this.maxContextLength,
+    this.ggufVariants = const [],
+    this.mmprojFiles = const [],
+    this.draftFiles = const [],
+    this.mlxTotalBytes = 0,
+    this.mlxFileCount = 0,
+    this.mlxFit = 'unknown',
+    this.recommendedBackend,
+    this.recommendedCtxSizes = const [8192],
+    this.recommendedQuant,
+    this.warnings = const [],
+  });
+
+  final String repoId;
+  final String revision;
+  final String format;
+  final bool gated;
+  final int? maxContextLength;
+  final List<HfGgufVariant> ggufVariants;
+  final List<HfMmprojFile> mmprojFiles;
+  final List<String> draftFiles;
+  final int mlxTotalBytes;
+  final int mlxFileCount;
+  final String mlxFit;
+  final String? recommendedBackend;
+  final List<int> recommendedCtxSizes;
+  final String? recommendedQuant;
+  final List<String> warnings;
+
+  factory HfRepoInspection.fromJson(Map<String, dynamic> json) {
+    final rawVariants = json['ggufVariants'] ?? json['gguf_variants'];
+    final rawMmproj = json['mmprojFiles'] ?? json['mmproj_files'];
+    final rawDrafts = json['draftFiles'] ?? json['draft_files'];
+    final rawCtxs =
+        json['recommendedCtxSizes'] ?? json['recommended_ctx_sizes'];
+    final rawWarnings = json['warnings'];
+    return HfRepoInspection(
+      repoId: (json['repoId'] ?? json['repo_id'])?.toString() ?? '',
+      revision: json['revision']?.toString() ?? 'main',
+      format: json['format']?.toString() ?? 'unknown',
+      gated: json['gated'] == true,
+      maxContextLength:
+          ((json['maxContextLength'] ?? json['max_context_length']) as num?)
+              ?.toInt(),
+      ggufVariants: rawVariants is List
+          ? rawVariants
+                .whereType<Map>()
+                .map(
+                  (e) => HfGgufVariant.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
+          : const [],
+      mmprojFiles: rawMmproj is List
+          ? rawMmproj
+                .whereType<Map>()
+                .map((e) => HfMmprojFile.fromJson(Map<String, dynamic>.from(e)))
+                .toList(growable: false)
+          : const [],
+      draftFiles: rawDrafts is List
+          ? rawDrafts.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      mlxTotalBytes:
+          ((json['mlxTotalBytes'] ?? json['mlx_total_bytes']) as num?)
+              ?.toInt() ??
+          0,
+      mlxFileCount:
+          ((json['mlxFileCount'] ?? json['mlx_file_count']) as num?)?.toInt() ??
+          0,
+      mlxFit: (json['mlxFit'] ?? json['mlx_fit'])?.toString() ?? 'unknown',
+      recommendedBackend:
+          (json['recommendedBackend'] ?? json['recommended_backend'])
+              ?.toString(),
+      recommendedCtxSizes: rawCtxs is List
+          ? rawCtxs
+                .whereType<num>()
+                .map((e) => e.toInt())
+                .toList(growable: false)
+          : const [8192],
+      recommendedQuant: (json['recommendedQuant'] ?? json['recommended_quant'])
+          ?.toString(),
+      warnings: rawWarnings is List
+          ? rawWarnings.map((e) => e.toString()).toList(growable: false)
+          : const [],
     );
   }
 }
@@ -2873,6 +3212,10 @@ class LlamaServerPresetModel {
     this.temp,
     this.topP,
     this.topK,
+    this.nGpuLayers,
+    this.flashAttn,
+    this.cacheTypeK,
+    this.cacheTypeV,
   });
 
   final String id;
@@ -2888,6 +3231,10 @@ class LlamaServerPresetModel {
   final double? temp;
   final double? topP;
   final int? topK;
+  final String? nGpuLayers;
+  final String? flashAttn;
+  final String? cacheTypeK;
+  final String? cacheTypeV;
 
   factory LlamaServerPresetModel.fromJson(Map<String, dynamic> json) {
     final loadRaw = json['loadOnStartup'] ?? json['load_on_startup'];
@@ -2907,6 +3254,10 @@ class LlamaServerPresetModel {
       temp: (json['temp'] as num?)?.toDouble(),
       topP: ((json['topP'] ?? json['top_p']) as num?)?.toDouble(),
       topK: ((json['topK'] ?? json['top_k']) as num?)?.toInt(),
+      nGpuLayers: (json['nGpuLayers'] ?? json['n_gpu_layers'])?.toString(),
+      flashAttn: (json['flashAttn'] ?? json['flash_attn'])?.toString(),
+      cacheTypeK: (json['cacheTypeK'] ?? json['cache_type_k'])?.toString(),
+      cacheTypeV: (json['cacheTypeV'] ?? json['cache_type_v'])?.toString(),
     );
   }
 }

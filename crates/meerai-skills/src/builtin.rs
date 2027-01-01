@@ -4,12 +4,15 @@ use meerai_common::definitions::{
     DefinitionCatalog, DefinitionSource, SkillDefinition, load_definitions,
     load_definitions_with_sources, token_estimate,
 };
-use meerai_core::prompt::{GOAL_SKILL_DESCRIPTION, ORCHESTRATE_SKILL_DESCRIPTION};
+use meerai_core::prompt::{
+    GOAL_SKILL_DESCRIPTION, LOCAL_MODEL_SETUP_SKILL_DESCRIPTION, ORCHESTRATE_SKILL_DESCRIPTION,
+};
 use meerai_store::Store;
 
 const BUILTIN_ROOT: &str = "<builtin>";
 const GOAL_SKILL: &str = include_str!("../skills/goal/SKILL.md");
 const ORCHESTRATE_SKILL: &str = include_str!("../skills/orchestrate/SKILL.md");
+const LOCAL_MODEL_SETUP_SKILL: &str = include_str!("../skills/local-model-setup/SKILL.md");
 
 pub fn builtin_skills() -> Vec<SkillDefinition> {
     vec![
@@ -18,6 +21,11 @@ pub fn builtin_skills() -> Vec<SkillDefinition> {
             "orchestrate",
             ORCHESTRATE_SKILL_DESCRIPTION,
             ORCHESTRATE_SKILL,
+        ),
+        builtin_skill(
+            "local-model-setup",
+            LOCAL_MODEL_SETUP_SKILL_DESCRIPTION,
+            LOCAL_MODEL_SETUP_SKILL,
         ),
     ]
 }
@@ -99,6 +107,15 @@ mod tests {
             assert!(skill.supporting_files.is_empty());
             assert!(skill.body.contains("loop-plan"));
         }
+
+        let local_setup = catalog
+            .skills
+            .iter()
+            .find(|skill| skill.id == "local-model-setup")
+            .expect("built-in local-model-setup skill");
+        assert_eq!(local_setup.source, DefinitionSource::Builtin);
+        assert!(local_setup.model_invocable);
+        assert!(local_setup.body.contains("local_model_inspect_hf"));
 
         write_file(
             &dir.path().join(".agents/skills/goal/SKILL.md"),

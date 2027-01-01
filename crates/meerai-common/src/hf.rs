@@ -797,6 +797,350 @@ fn discover_mlx_model_in_dir(
     })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfRepoFormat {
+    Gguf,
+    Mlx,
+    Safetensors,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfGgufVariant {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub include_patterns: Vec<String>,
+    pub total_bytes: u64,
+    pub split_count: usize,
+    #[serde(default)]
+    pub fit: crate::system_probe::FitAssessment,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfMmprojFile {
+    pub path: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfRepoInspection {
+    pub repo_id: String,
+    pub revision: String,
+    #[serde(default)]
+    pub format: HfRepoFormat,
+    #[serde(default)]
+    pub gated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_length: Option<u64>,
+    #[serde(default)]
+    pub gguf_variants: Vec<HfGgufVariant>,
+    #[serde(default)]
+    pub mmproj_files: Vec<HfMmprojFile>,
+    #[serde(default)]
+    pub draft_files: Vec<String>,
+    #[serde(default)]
+    pub mlx_total_bytes: u64,
+    #[serde(default)]
+    pub mlx_file_count: usize,
+    #[serde(default)]
+    pub mlx_fit: crate::system_probe::FitAssessment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_backend: Option<crate::system_probe::LocalModelBackend>,
+    #[serde(default)]
+    pub recommended_ctx_sizes: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_quant: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+pub fn classify_hf_repo_tree(
+    repo_id: &str,
+    revision: &str,
+    gated: bool,
+    entries: &[(String, u64)],
+    max_context_length: Option<u64>,
+    is_mlx_hint: bool,
+    hardware: Option<&crate::system_probe::SystemHardwareProfile>,
+) -> HfRepoInspection {
+    use std::collections::BTreeMap;
+
+    use crate::system_probe::{FitAssessment, LocalModelBackend, assess_model_fit};
+
+    let mem_budget = hardware
+        .map(|h| h.recommended_model_memory_bytes)
+        .unwrap_or(0);
+    let free_disk = hardware.and_then(|h| h.free_disk_bytes);
+
+    type VariantGroup = (Vec<(String, u64)>, Option<String>);
+    let mut variant_groups: BTreeMap<String, VariantGroup> = BTreeMap::new();
+    let mut mmproj_files = Vec::new();
+    let mut draft_files = Vec::new();
+    let mut has_config_json = false;
+    let mut has_safetensors = false;
+    let mut safetensors_total_bytes = 0u64;
+    let mut safetensors_file_count = 0usize;
+
+    for (raw_path, size) in entries {
+        let rel_slash = raw_path
+            .replace('\\', "/")
+            .trim_start_matches('/')
+            .to_string();
+        if rel_slash.is_empty() {
+            continue;
+        }
+        let lower_path = rel_slash.to_ascii_lowercase();
+        let file_name = rel_slash.rsplit('/').next().unwrap_or(&rel_slash);
+        let lower_name = file_name.to_ascii_lowercase();
+
+        if lower_name == HF_METADATA_FILE_NAME {
+            continue;
+        }
+        if lower_path == "config.json" {
+            has_config_json = true;
+        }
+        if lower_name.ends_with(".safetensors") {
+            has_safetensors = true;
+        }
+        safetensors_total_bytes = safetensors_total_bytes.saturating_add(*size);
+        safetensors_file_count += 1;
+
+        if !lower_name.ends_with(".gguf") {
+            continue;
+        }
+        if lower_path.contains("mmproj") {
+            mmproj_files.push(HfMmprojFile {
+                path: rel_slash.clone(),
+                size_bytes: *size,
+                precision: infer_quant_tag(&rel_slash).map(str::to_string),
+            });
+            continue;
+        }
+        if is_draft_gguf(&lower_path, &lower_name) {
+            draft_files.push(rel_slash);
+            continue;
+        }
+        if is_shard_gguf(&lower_path, &lower_name) {
+            continue;
+        }
+
+        let key = if let Some(base_stem) = split_base_stem(&lower_name) {
+            let parent = rel_slash
+                .rsplit_once('/')
+                .map(|(p, _)| format!("{p}/"))
+                .unwrap_or_default();
+            format!("{parent}{base_stem}")
+        } else {
+            lower_path
+                .strip_suffix(".gguf")
+                .unwrap_or(&lower_path)
+                .to_string()
+        };
+        let quant = infer_quant_tag(&rel_slash).map(str::to_string);
+        let entry = variant_groups
+            .entry(key)
+            .or_insert_with(|| (Vec::new(), None));
+        entry.0.push((rel_slash, *size));
+        if entry.1.is_none() {
+            entry.1 = quant;
+        }
+    }
+
+    mmproj_files.sort_by(|a, b| a.path.cmp(&b.path));
+    draft_files.sort();
+
+    let mut gguf_variants = Vec::new();
+    for (_, (mut files_with_sizes, quant)) in variant_groups {
+        files_with_sizes.sort_by(|a, b| a.0.cmp(&b.0));
+        let total_bytes = files_with_sizes
+            .iter()
+            .fold(0u64, |acc, (_, sz)| acc.saturating_add(*sz));
+        let split_count = files_with_sizes.len();
+        let files: Vec<String> = files_with_sizes.into_iter().map(|(p, _)| p).collect();
+        let first_name = files
+            .first()
+            .and_then(|p| p.rsplit('/').next())
+            .unwrap_or("model.gguf");
+        let id = quant.clone().unwrap_or_else(|| {
+            first_name
+                .strip_suffix(".gguf")
+                .or_else(|| first_name.strip_suffix(".GGUF"))
+                .unwrap_or(first_name)
+                .to_string()
+        });
+        let fit = assess_model_fit(total_bytes, 8192, mem_budget, free_disk);
+        let include_patterns = files.clone();
+        gguf_variants.push(HfGgufVariant {
+            id,
+            quant,
+            files,
+            include_patterns,
+            total_bytes,
+            split_count,
+            fit,
+            recommended: false,
+        });
+    }
+
+    gguf_variants.sort_by(|a, b| a.total_bytes.cmp(&b.total_bytes).then(a.id.cmp(&b.id)));
+
+    let repo_lower = repo_id.to_ascii_lowercase();
+    let is_mlx_repo = has_config_json
+        && has_safetensors
+        && (is_mlx_hint
+            || repo_lower.contains("mlx")
+            || (gguf_variants.is_empty()
+                && (repo_lower.contains("4bit")
+                    || repo_lower.contains("8bit")
+                    || repo_lower.contains("mxfp4"))));
+
+    let format = if !gguf_variants.is_empty() {
+        HfRepoFormat::Gguf
+    } else if is_mlx_repo {
+        HfRepoFormat::Mlx
+    } else if has_safetensors {
+        HfRepoFormat::Safetensors
+    } else {
+        HfRepoFormat::Unknown
+    };
+
+    let mut warnings = Vec::new();
+    if gated {
+        warnings.push(
+            "This repository is gated. Set HF_TOKEN before downloading if access is required."
+                .to_string(),
+        );
+    }
+
+    let mut recommended_quant = None;
+    if format == HfRepoFormat::Gguf {
+        const QUANT_PRIORITY: &[&str] = &[
+            "Q4_K_M",
+            "UD-Q4_K_XL",
+            "Q5_K_M",
+            "Q6_K",
+            "Q8_0",
+            "IQ4_XS",
+            "Q4_0",
+        ];
+        let mut chosen_idx = None;
+        for wanted in QUANT_PRIORITY {
+            if let Some(idx) = gguf_variants.iter().position(|v| {
+                v.fit == FitAssessment::Comfortable
+                    && v.quant
+                        .as_deref()
+                        .is_some_and(|q| q.eq_ignore_ascii_case(wanted))
+            }) {
+                chosen_idx = Some(idx);
+                break;
+            }
+        }
+        if chosen_idx.is_none() {
+            chosen_idx = gguf_variants
+                .iter()
+                .rposition(|v| v.fit == FitAssessment::Comfortable);
+        }
+        if chosen_idx.is_none() {
+            chosen_idx = gguf_variants
+                .iter()
+                .position(|v| v.fit == FitAssessment::Tight);
+        }
+        if chosen_idx.is_none() && mem_budget == 0 {
+            for wanted in QUANT_PRIORITY {
+                if let Some(idx) = gguf_variants.iter().position(|v| {
+                    v.quant
+                        .as_deref()
+                        .is_some_and(|q| q.eq_ignore_ascii_case(wanted))
+                }) {
+                    chosen_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+        if let Some(idx) = chosen_idx {
+            gguf_variants[idx].recommended = true;
+            recommended_quant = gguf_variants[idx]
+                .quant
+                .clone()
+                .or_else(|| Some(gguf_variants[idx].id.clone()));
+        } else if !gguf_variants.is_empty() && mem_budget > 0 {
+            warnings.push(
+                "All detected GGUF variants exceed the recommended memory budget or free disk space."
+                    .to_string(),
+            );
+        }
+    }
+
+    let (mlx_total_bytes, mlx_file_count, mlx_fit) = if is_mlx_repo {
+        let fit = assess_model_fit(safetensors_total_bytes, 8192, mem_budget, free_disk);
+        if fit == FitAssessment::TooLarge {
+            warnings.push(
+                "This MLX model exceeds the recommended memory budget or free disk space."
+                    .to_string(),
+            );
+        }
+        (safetensors_total_bytes, safetensors_file_count, fit)
+    } else {
+        (0, 0, FitAssessment::Unknown)
+    };
+
+    let recommended_backend = match format {
+        HfRepoFormat::Mlx => Some(LocalModelBackend::Mlx),
+        HfRepoFormat::Gguf => Some(hardware.map_or(LocalModelBackend::LlamaCpp, |h| {
+            if h.preferred_backend == LocalModelBackend::Mlx {
+                LocalModelBackend::LlamaCpp
+            } else {
+                h.preferred_backend
+            }
+        })),
+        HfRepoFormat::Safetensors | HfRepoFormat::Unknown => None,
+    };
+
+    let max_cap = max_context_length.unwrap_or(131_072).min(131_072);
+    let mut recommended_ctx_sizes: Vec<u64> = [8192u64, 16384, 32768, 65536, 131_072]
+        .into_iter()
+        .filter(|&c| c <= max_cap)
+        .collect();
+    if let Some(max_ctx) = max_context_length {
+        let capped = max_ctx.min(131_072);
+        if capped > 0 && !recommended_ctx_sizes.contains(&capped) {
+            recommended_ctx_sizes.push(capped);
+            recommended_ctx_sizes.sort_unstable();
+        }
+    }
+    if recommended_ctx_sizes.is_empty() {
+        recommended_ctx_sizes.push(8192);
+    }
+
+    HfRepoInspection {
+        repo_id: repo_id.to_string(),
+        revision: revision.to_string(),
+        format,
+        gated,
+        max_context_length,
+        gguf_variants,
+        mmproj_files,
+        draft_files,
+        mlx_total_bytes,
+        mlx_file_count,
+        mlx_fit,
+        recommended_backend,
+        recommended_ctx_sizes,
+        recommended_quant,
+        warnings,
+    }
+}
+
 pub fn discover_models_in_dir(
     dir: &Path,
     repo_id: &str,
@@ -1436,5 +1780,93 @@ mod tests {
         );
         assert!(hub_ignored.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_hf_repo_tree_groups_splits_mmproj_mlx_and_fit() {
+        use crate::system_probe::{
+            FitAssessment, LocalModelBackend, LocalRuntimeAvailability, SystemHardwareProfile,
+        };
+
+        let hw = SystemHardwareProfile {
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            cpu_brand: Some("Apple M3 Max".to_string()),
+            cpu_cores: 14,
+            is_apple_silicon: true,
+            total_ram_bytes: 36 * 1024 * 1024 * 1024,
+            available_ram_bytes: Some(24 * 1024 * 1024 * 1024),
+            recommended_model_memory_bytes: 25 * 1024 * 1024 * 1024,
+            gpus: Vec::new(),
+            download_root: Some("/tmp".to_string()),
+            free_disk_bytes: Some(100 * 1024 * 1024 * 1024),
+            llama_cpp: LocalRuntimeAvailability::default(),
+            mlx: LocalRuntimeAvailability::default(),
+            ollama: LocalRuntimeAvailability::default(),
+            hf_cli: LocalRuntimeAvailability::default(),
+            preferred_backend: LocalModelBackend::Mlx,
+            notes: Vec::new(),
+        };
+
+        let gb = 1024u64 * 1024 * 1024;
+        let gguf_entries = vec![
+            ("Model-Q4_K_M-00001-of-00002.gguf".to_string(), 6 * gb),
+            ("Model-Q4_K_M-00002-of-00002.gguf".to_string(), 5 * gb),
+            ("Model-Q8_0.gguf".to_string(), 24 * gb),
+            ("mmproj-Model-F16.gguf".to_string(), gb),
+            ("draft/eagle3-draft.gguf".to_string(), gb / 2),
+        ];
+        let gguf = classify_hf_repo_tree(
+            "org/Model-GGUF",
+            "main",
+            false,
+            &gguf_entries,
+            Some(32768),
+            false,
+            Some(&hw),
+        );
+        assert_eq!(gguf.format, HfRepoFormat::Gguf);
+        assert_eq!(gguf.gguf_variants.len(), 2);
+        assert_eq!(gguf.recommended_quant.as_deref(), Some("Q4_K_M"));
+        let q4 = gguf
+            .gguf_variants
+            .iter()
+            .find(|v| v.quant.as_deref() == Some("Q4_K_M"))
+            .expect("Q4_K_M variant");
+        assert_eq!(q4.split_count, 2);
+        assert_eq!(q4.total_bytes, 11 * gb);
+        assert_eq!(q4.fit, FitAssessment::Comfortable);
+        assert!(q4.recommended);
+        let q8 = gguf
+            .gguf_variants
+            .iter()
+            .find(|v| v.quant.as_deref() == Some("Q8_0"))
+            .expect("Q8_0 variant");
+        assert_eq!(q8.fit, FitAssessment::TooLarge);
+        assert_eq!(gguf.mmproj_files.len(), 1);
+        assert_eq!(gguf.mmproj_files[0].precision.as_deref(), Some("F16"));
+        assert_eq!(gguf.draft_files, vec!["draft/eagle3-draft.gguf"]);
+        assert_eq!(gguf.recommended_ctx_sizes, vec![8192, 16384, 32768]);
+        assert_eq!(gguf.recommended_backend, Some(LocalModelBackend::LlamaCpp));
+
+        let mlx_entries = vec![
+            ("config.json".to_string(), 2048),
+            ("model.safetensors".to_string(), 4 * gb),
+        ];
+        let mlx = classify_hf_repo_tree(
+            "mlx-community/Qwen3-8B-4bit",
+            "main",
+            true,
+            &mlx_entries,
+            Some(40960),
+            true,
+            Some(&hw),
+        );
+        assert_eq!(mlx.format, HfRepoFormat::Mlx);
+        assert_eq!(mlx.mlx_file_count, 2);
+        assert_eq!(mlx.mlx_fit, FitAssessment::Comfortable);
+        assert_eq!(mlx.recommended_backend, Some(LocalModelBackend::Mlx));
+        assert!(mlx.gated);
+        assert_eq!(mlx.recommended_ctx_sizes, vec![8192, 16384, 32768, 40960]);
     }
 }

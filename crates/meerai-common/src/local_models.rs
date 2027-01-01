@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const LOCAL_MODELS_CONFIG_FILE: &str = "local-models.json";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SharedLocalModelsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llama_cpp_base_url: Option<String>,
@@ -13,6 +13,8 @@ pub struct SharedLocalModelsConfig {
     pub llama_cpp_cache_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mlx_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlx_options: Option<crate::mlx::MlxServerOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hf_download_dir: Option<String>,
 }

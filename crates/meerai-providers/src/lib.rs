@@ -1,4 +1,5 @@
 pub mod hf_download;
+pub mod hf_inspect;
 pub mod llama_server;
 pub mod mlx_server;
 pub mod models;
@@ -9,4 +10,5 @@ pub mod probe;
 mod process_util;
 pub mod providers;
 pub mod secrets;
+pub mod system_probe;
 pub mod wireguard;

@@ -121,6 +121,14 @@ pub struct LlamaCppModelPreset {
     pub top_p: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_gpu_layers: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -149,6 +157,10 @@ impl LlamaCppPresetFile {
             temp: preset.temp.or(defaults_preset.temp),
             top_p: preset.top_p.or(defaults_preset.top_p),
             top_k: preset.top_k.or(defaults_preset.top_k),
+            n_gpu_layers: preset.n_gpu_layers.clone().or(defaults_preset.n_gpu_layers),
+            flash_attn: preset.flash_attn.clone().or(defaults_preset.flash_attn),
+            cache_type_k: preset.cache_type_k.clone().or(defaults_preset.cache_type_k),
+            cache_type_v: preset.cache_type_v.clone().or(defaults_preset.cache_type_v),
         }
     }
 }
@@ -309,6 +321,18 @@ fn apply_preset_kv(preset: &mut LlamaCppModelPreset, key: &str, value: &str) {
                 .filter(|v| v.is_finite() && (0.0..=1.0).contains(v));
         }
         "top-k" => preset.top_k = value.parse::<u32>().ok(),
+        "n-gpu-layers" | "ngl" => {
+            preset.n_gpu_layers = (!value.is_empty()).then(|| value.to_string());
+        }
+        "flash-attn" | "fa" => {
+            preset.flash_attn = (!value.is_empty()).then(|| value.to_string());
+        }
+        "cache-type-k" | "ctk" => {
+            preset.cache_type_k = (!value.is_empty()).then(|| value.to_string());
+        }
+        "cache-type-v" | "ctv" => {
+            preset.cache_type_v = (!value.is_empty()).then(|| value.to_string());
+        }
         _ => {}
     }
 }
@@ -440,6 +464,38 @@ fn preset_entries(preset: &LlamaCppModelPreset) -> Vec<(&'static str, String)> {
     if let Some(top_k) = preset.top_k {
         entries.push(("top-k", top_k.to_string()));
     }
+    if let Some(ngl) = preset
+        .n_gpu_layers
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        entries.push(("n-gpu-layers", ngl.to_string()));
+    }
+    if let Some(fa) = preset
+        .flash_attn
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        entries.push(("flash-attn", fa.to_string()));
+    }
+    if let Some(ctk) = preset
+        .cache_type_k
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        entries.push(("cache-type-k", ctk.to_string()));
+    }
+    if let Some(ctv) = preset
+        .cache_type_v
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        entries.push(("cache-type-v", ctv.to_string()));
+    }
     entries
 }
 
@@ -542,6 +598,10 @@ pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Res
         ("mmproj", preset.mmproj.as_deref()),
         ("hf-repo", preset.hf_repo.as_deref()),
         ("hf-file", preset.hf_file.as_deref()),
+        ("n-gpu-layers", preset.n_gpu_layers.as_deref()),
+        ("flash-attn", preset.flash_attn.as_deref()),
+        ("cache-type-k", preset.cache_type_k.as_deref()),
+        ("cache-type-v", preset.cache_type_v.as_deref()),
     ] {
         if let Some(val) = value {
             validate_preset_value(key, val)?;
@@ -621,6 +681,10 @@ pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Res
                 "hf" | "hfr" => "hf-repo",
                 "hff" => "hf-file",
                 "c" => "ctx-size",
+                "ngl" => "n-gpu-layers",
+                "fa" => "flash-attn",
+                "ctk" => "cache-type-k",
+                "ctv" => "cache-type-v",
                 other => other,
             };
             if sets_local_model && !sets_hf_repo && matches!(canonical_key, "hf-repo" | "hf-file") {

@@ -33,7 +33,84 @@ impl MlxServerRunState {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MlxServerOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_bytes: Option<String>,
+    #[serde(default)]
+    pub trust_remote_code: bool,
+}
+
+impl MlxServerOptions {
+    pub fn is_empty(&self) -> bool {
+        self.max_tokens.is_none()
+            && self.temp.is_none()
+            && self.top_p.is_none()
+            && self.prompt_cache_size.is_none()
+            && self
+                .prompt_cache_bytes
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            && !self.trust_remote_code
+    }
+}
+
+pub fn validate_mlx_server_options(options: &MlxServerOptions) -> Result<MlxServerOptions> {
+    if let Some(max_tokens) = options.max_tokens
+        && max_tokens == 0
+    {
+        bail!("MLX max_tokens must be greater than 0");
+    }
+    if let Some(temp) = options.temp
+        && (!temp.is_finite() || !(0.0..=2.0).contains(&temp))
+    {
+        bail!("MLX temp must be between 0.0 and 2.0");
+    }
+    if let Some(top_p) = options.top_p
+        && (!top_p.is_finite() || !(0.0..=1.0).contains(&top_p))
+    {
+        bail!("MLX top_p must be between 0.0 and 1.0");
+    }
+    let prompt_cache_bytes = match options
+        .prompt_cache_bytes
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => {
+            if raw.starts_with('-') || raw.chars().any(char::is_control) {
+                bail!("Invalid MLX prompt_cache_bytes value '{raw}'");
+            }
+            if !raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+            {
+                bail!("Invalid MLX prompt_cache_bytes value '{raw}'");
+            }
+            Some(raw.to_string())
+        }
+        None => None,
+    };
+    Ok(MlxServerOptions {
+        max_tokens: options.max_tokens,
+        temp: options.temp,
+        top_p: options.top_p,
+        prompt_cache_size: options.prompt_cache_size,
+        prompt_cache_bytes,
+        trust_remote_code: options.trust_remote_code,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MlxServerStatus {
     pub state: MlxServerRunState,
     pub base_url: String,
@@ -48,6 +125,8 @@ pub struct MlxServerStatus {
     pub recent_logs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hf_home: Option<String>,
+    #[serde(default)]
+    pub options: MlxServerOptions,
 }
 
 pub fn mlx_loopback_bind_target(base_url: Option<&str>) -> Result<(String, u16)> {

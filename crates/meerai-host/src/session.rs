@@ -708,12 +708,34 @@ pub trait SessionOpener: Send + Sync {
     async fn start_mlx_server(
         &self,
         _model: Option<String>,
+        _options: Option<meerai_common::mlx::MlxServerOptions>,
     ) -> Result<meerai_common::mlx::MlxServerStatus> {
         anyhow::bail!("starting mlx_lm.server is not supported by this client")
     }
 
+    async fn set_mlx_server_options(
+        &self,
+        _options: meerai_common::mlx::MlxServerOptions,
+    ) -> Result<meerai_common::mlx::MlxServerStatus> {
+        anyhow::bail!("configuring mlx_lm.server options is not supported by this client")
+    }
+
     async fn stop_mlx_server(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
         anyhow::bail!("stopping mlx_lm.server is not supported by this client")
+    }
+
+    async fn probe_system_hardware(
+        &self,
+    ) -> Result<meerai_common::system_probe::SystemHardwareProfile> {
+        anyhow::bail!("hardware probing is not supported by this client")
+    }
+
+    async fn inspect_hf_repo(
+        &self,
+        _repo_id: &str,
+        _revision: Option<&str>,
+    ) -> Result<meerai_common::hf::HfRepoInspection> {
+        anyhow::bail!("Hugging Face repo inspection is not supported by this client")
     }
 
     async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {

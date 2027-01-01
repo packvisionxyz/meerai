@@ -1110,7 +1110,7 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 };
                 let tx = loop_tx.clone();
                 tokio::spawn(async move {
-                    let res = opener.start_mlx_server(model).await;
+                    let res = opener.start_mlx_server(model, None).await;
                     let _ = tx.send(LoopMsg::MlxServerStatusLoaded(res));
                     let _ = tx.send(LoopMsg::ProviderModelsProbed(
                         opener.probe_provider_models("mlx").await,

@@ -2,6 +2,7 @@ pub mod custom_tools;
 pub mod host;
 #[cfg(feature = "hub")]
 pub mod hub;
+pub mod local_models_tool;
 pub mod mcp_auth;
 pub mod runtime;
 pub mod streamer;

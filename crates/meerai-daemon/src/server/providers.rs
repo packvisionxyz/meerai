@@ -107,6 +107,7 @@ pub(super) async fn try_dispatch_provider_route(
                 Ok(handle_get_hf_download_status_with(opener).await)
             }
             "/hf/models" => Ok(handle_get_hf_models_with(opener).await),
+            "/system/hardware" => Ok(handle_probe_system_hardware_with(opener).await),
             _ => Err(req),
         },
         Method::PUT => {
@@ -189,12 +190,20 @@ pub(super) async fn try_dispatch_provider_route(
                         Ok(req) => req,
                         Err(resp) => return Ok(resp),
                     };
+                    let options = body.options.map(mapper::unmap_mlx_server_options);
                     let resp = handle_mlx_action(
                         opener,
                         registry,
-                        MlxServerAction::Start { model: body.model },
+                        MlxServerAction::Start {
+                            model: body.model,
+                            options,
+                        },
                     )
                     .await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/mlx/config" => {
+                    let resp = handle_set_mlx_server_options_with(opener, registry, req).await;
                     return Ok(emit_local_change(style, state, resp));
                 }
                 "/providers/mlx/server/stop" => {
@@ -227,6 +236,9 @@ pub(super) async fn try_dispatch_provider_route(
                 "/hf/models/delete" => {
                     let resp = handle_delete_hf_model_with(opener, registry, req).await;
                     return Ok(emit_local_change(style, state, resp));
+                }
+                "/hf/inspect" => {
+                    return Ok(handle_inspect_hf_repo_with(opener, req).await);
                 }
                 _ => {}
             }
@@ -729,6 +741,10 @@ async fn handle_upsert_llama_server_model_with(
         temp: body.temp,
         top_p: body.top_p,
         top_k: body.top_k,
+        n_gpu_layers: body.n_gpu_layers,
+        flash_attn: body.flash_attn,
+        cache_type_k: body.cache_type_k,
+        cache_type_v: body.cache_type_v,
     };
     match opener.upsert_llama_server_model(preset).await {
         Ok(cfg) => {
@@ -763,7 +779,10 @@ enum LocalServerAction {
 }
 
 enum MlxServerAction {
-    Start { model: Option<String> },
+    Start {
+        model: Option<String>,
+        options: Option<meerai_common::mlx::MlxServerOptions>,
+    },
     Stop,
 }
 
@@ -808,7 +827,7 @@ async fn handle_mlx_action(
     action: MlxServerAction,
 ) -> Response<RespBody> {
     let res = match action {
-        MlxServerAction::Start { model } => opener.start_mlx_server(model).await,
+        MlxServerAction::Start { model, options } => opener.start_mlx_server(model, options).await,
         MlxServerAction::Stop => opener.stop_mlx_server().await,
     };
     let status = match res {
@@ -828,6 +847,49 @@ async fn handle_mlx_action(
             providers,
         },
     )
+}
+
+async fn handle_set_mlx_server_options_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: meerai_protocol::SaveMlxServerOptionsRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let options = mapper::unmap_mlx_server_options(body.options);
+    match opener.set_mlx_server_options(options).await {
+        Ok(status) => {
+            registry.emit_providers_updated();
+            json_response(StatusCode::OK, &mapper::map_mlx_server_status(status))
+        }
+        Err(err) => bad_req(err),
+    }
+}
+
+async fn handle_probe_system_hardware_with(opener: &Arc<dyn SessionOpener>) -> Response<RespBody> {
+    match opener.probe_system_hardware().await {
+        Ok(hw) => json_response(StatusCode::OK, &mapper::map_system_hardware(hw)),
+        Err(err) => internal_err(format!("failed to probe hardware: {err}")),
+    }
+}
+
+async fn handle_inspect_hf_repo_with(
+    opener: &Arc<dyn SessionOpener>,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: meerai_protocol::InspectHfRepoRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    match opener
+        .inspect_hf_repo(&body.repo_id, body.revision.as_deref())
+        .await
+    {
+        Ok(info) => json_response(StatusCode::OK, &mapper::map_hf_repo_inspection(info)),
+        Err(err) => bad_req(err),
+    }
 }
 
 async fn handle_set_llama_server_cache_dir_with(

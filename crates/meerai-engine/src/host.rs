@@ -1027,7 +1027,6 @@ impl SessionHost {
                 .and_then(|f| f(&studio.project_id, &studio.role_id))
         });
         let (effective_skills, mut custom_agents) = if let Some(catalog) = ws_catalog {
-            #[cfg_attr(not(feature = "studio"), allow(unused_mut))]
             let mut skills = catalog.skills;
             #[cfg(feature = "studio")]
             if is_studio_session {
@@ -1035,6 +1034,15 @@ impl SessionHost {
                     &mut skills,
                     &policy_project_root,
                 );
+            }
+            if self.paths.profile != meerai_common::profile::RuntimeProfile::Agent
+                || is_hub_agent
+                || is_studio_session
+            {
+                skills.retain(|skill| {
+                    !(skill.source == meerai_common::definitions::DefinitionSource::Builtin
+                        && skill.id == "local-model-setup")
+                });
             }
             let agents = catalog
                 .agents
@@ -1044,6 +1052,20 @@ impl SessionHost {
                 })
                 .collect();
             (Arc::new(skills), agents)
+        } else if self.paths.profile != meerai_common::profile::RuntimeProfile::Agent
+            || is_hub_agent
+            || is_studio_session
+        {
+            let filtered: Vec<_> = self
+                .skill_catalog
+                .iter()
+                .filter(|skill| {
+                    !(skill.source == meerai_common::definitions::DefinitionSource::Builtin
+                        && skill.id == "local-model-setup")
+                })
+                .cloned()
+                .collect();
+            (Arc::new(filtered), self.custom_agents.clone())
         } else {
             (Arc::clone(&self.skill_catalog), self.custom_agents.clone())
         };
@@ -1338,6 +1360,17 @@ impl SessionHost {
                     initial_tools.push(Box::new(WorkspaceToolset));
                 }
             }
+        }
+        if self.paths.profile == meerai_common::profile::RuntimeProfile::Agent
+            && !is_hub_agent
+            && !is_studio_session
+            && !structurally_read_only
+            && tool_profile.is_none()
+        {
+            initial_tools.push(Box::new(crate::local_models_tool::LocalModelToolset::new(
+                Arc::clone(&self.local_models),
+                Arc::clone(&self.runtime),
+            )));
         }
         initial_tools.push(Box::new(HistoryToolset::new(
             &self.session_config.root,

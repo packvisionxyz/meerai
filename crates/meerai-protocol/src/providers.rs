@@ -288,6 +288,14 @@ pub struct LlamaServerPresetModelDto {
     pub top_p: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_gpu_layers: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +339,14 @@ pub struct UpsertLlamaServerModelRequest {
     pub top_p: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n_gpu_layers: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash_attn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_k: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_type_v: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -464,7 +480,23 @@ pub struct LlamaServerActionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProvidersResponse>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MlxServerOptionsDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_bytes: Option<String>,
+    #[serde(default)]
+    pub trust_remote_code: bool,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MlxServerStatusDto {
     pub state: String,
@@ -480,12 +512,22 @@ pub struct MlxServerStatusDto {
     pub recent_logs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hf_home: Option<String>,
+    #[serde(default)]
+    pub options: MlxServerOptionsDto,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartMlxServerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<MlxServerOptionsDto>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMlxServerOptionsRequest {
+    #[serde(default)]
+    pub options: MlxServerOptionsDto,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -493,4 +535,112 @@ pub struct MlxServerActionResponse {
     pub status: MlxServerStatusDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProvidersResponse>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuDeviceInfoDto {
+    pub name: String,
+    pub vendor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vram_bytes: Option<u64>,
+    #[serde(default)]
+    pub unified_memory: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRuntimeAvailabilityDto {
+    pub binary_found: bool,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_hint: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemHardwareProfileDto {
+    pub os: String,
+    pub arch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_brand: Option<String>,
+    pub cpu_cores: usize,
+    pub is_apple_silicon: bool,
+    pub total_ram_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_ram_bytes: Option<u64>,
+    pub recommended_model_memory_bytes: u64,
+    #[serde(default)]
+    pub gpus: Vec<GpuDeviceInfoDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_disk_bytes: Option<u64>,
+    pub llama_cpp: LocalRuntimeAvailabilityDto,
+    pub mlx: LocalRuntimeAvailabilityDto,
+    pub ollama: LocalRuntimeAvailabilityDto,
+    pub hf_cli: LocalRuntimeAvailabilityDto,
+    pub preferred_backend: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectHfRepoRequest {
+    pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfGgufVariantDto {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant: Option<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub include_patterns: Vec<String>,
+    pub total_bytes: u64,
+    pub split_count: usize,
+    pub fit: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfMmprojFileDto {
+    pub path: String,
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precision: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HfRepoInspectionDto {
+    pub repo_id: String,
+    pub revision: String,
+    pub format: String,
+    #[serde(default)]
+    pub gated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_length: Option<u64>,
+    #[serde(default)]
+    pub gguf_variants: Vec<HfGgufVariantDto>,
+    #[serde(default)]
+    pub mmproj_files: Vec<HfMmprojFileDto>,
+    #[serde(default)]
+    pub draft_files: Vec<String>,
+    #[serde(default)]
+    pub mlx_total_bytes: u64,
+    #[serde(default)]
+    pub mlx_file_count: usize,
+    pub mlx_fit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_backend: Option<String>,
+    #[serde(default)]
+    pub recommended_ctx_sizes: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_quant: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
