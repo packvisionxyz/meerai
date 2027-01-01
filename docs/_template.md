@@ -88,6 +88,7 @@ Copy below this line; remove unused optional sections and keep section order.
 | [hub.md](hub.md) | Hub engine (data model, daemon, inbox, budgets, org, `hub-*` toolset, autonomy kernel, delegation hardening, UI revamp, Flutter v2 plan, Agent/Hub profile split, phases) |
 | [hub-connectors.md](hub-connectors.md) | Generic connector primitive (`.meerai/connectors/*.yml`, `hub_v1`, HTTP adapter, trust, `hub-connector_*`) |
 | [studio.md](studio.md) | Studio (`RuntimeProfile::Studio`, v26, blueprints, governance, `StudioToolset`, threads, Director, Constitution, checkpoints/worktrees, evals, workers/ACP pinning, history retention, multi-repo research, Split Chat-and-Stage UI) |
+| [studio-multimodal-verification.md](studio-multimodal-verification.md) | Studio RITL verification pipeline (pixel/mesh/audio/shader oracles, contact sheets, diff heatmaps, spectrograms, inline `ToolRun::with_images` tools, planned `ToolAudio`/evidence gate) |
 | [acp.md](acp.md) | ACP protocol, `agy` client, `acp-run`, trust boundary, planned presets/M14 |
 | [threat-model.md](threat-model.md) | Assets, trust boundaries, untrusted inputs, controls, SQLite vault/control plane, native LLM proxy/VPN, residual risks |
 | [_template.md](_template.md) | Document standard, status labels, ownership map, and rewrite checklist |

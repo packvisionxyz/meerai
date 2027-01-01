@@ -384,6 +384,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   int boardRevision = 0;
   int crDetailRevision = 0;
   int needsReviewRevision = 0;
+  int projectRevision = 0;
   final ValueNotifier<int> providersRevision = ValueNotifier<int>(0);
 
   void bumpBoardRevision() {
@@ -633,6 +634,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
               boardRevision++;
               crDetailRevision++;
               needsReviewRevision++;
+              projectRevision++;
               providersRevision.value++;
               unawaited(refreshRunningJobs());
               safeNotify();
@@ -689,8 +691,10 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       case 'asset_removed':
         unawaited(_loadAssets());
       case 'project_updated':
+        projectRevision++;
         unawaited(_loadActiveManifest());
         unawaited(refreshProjectRepos());
+        safeNotify();
       case 'providers_updated':
         providersRevision.value++;
         safeNotify();

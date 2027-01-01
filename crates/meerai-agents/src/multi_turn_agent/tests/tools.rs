@@ -306,3 +306,105 @@ async fn tool_returned_webp_image_is_stored_and_projected() {
     });
     assert!(projected_webp);
 }
+
+#[tokio::test]
+async fn tool_images_are_omitted_for_non_vision_models() {
+    struct WebpOnlyToolset;
+
+    #[async_trait::async_trait]
+    impl Toolset for WebpOnlyToolset {
+        fn name(&self) -> String {
+            "img".to_string()
+        }
+
+        fn definition(&self) -> Vec<ToolDefinition> {
+            vec![ToolDefinition {
+                r#type: "function".to_string(),
+                name: "img-load".to_string(),
+                description: "Load preview".to_string(),
+                parameters: serde_json::json!({ "type": "object" }),
+            }]
+        }
+
+        fn contain(&self, fn_name: &str) -> bool {
+            fn_name == "img-load"
+        }
+
+        async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::Text("ok".to_string()))
+        }
+
+        async fn invoke_structured(
+            &self,
+            _fn_name: &str,
+            _args: &str,
+        ) -> Result<ToolRun, ToolError> {
+            Ok(
+                ToolRun::from_output(ToolOutput::Text("ok".to_string())).with_image(ToolImage {
+                    mime_type: "image/png".to_string(),
+                    data_base64: "iVBORw0KGgo=".to_string(),
+                    name: Some("probe.png".to_string()),
+                }),
+            )
+        }
+    }
+
+    let calls = vec![ToolCall {
+        call_id: "c1".to_string(),
+        fn_name: "img-load".to_string(),
+        fn_arguments: serde_json::json!({}),
+        thought_signatures: None,
+    }];
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(calls))],
+        vec![ChatStreamEvent::End(text_end("omitted ok"))],
+    ]));
+
+    let session = memory_session();
+    let policy = PolicyEngine::new(ApprovalMode::Auto);
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "text-only-model",
+        vec![Box::new(WebpOnlyToolset)],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_vision_support_resolver(Arc::new(|_, _| Some(false)));
+    agent.set_harness(harness(&session, policy, HarnessConfig::default()));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("Inspect probe.png", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "omitted ok");
+
+    let has_image_block = session.events().iter().any(|logged| {
+        matches!(
+            &logged.event,
+            SessionEvent::UserMessage { content, .. }
+                if content.iter().any(|b| matches!(b, ContentBlock::Image(_)))
+        )
+    });
+    assert!(!has_image_block);
+
+    let has_omission_note = session.events().iter().any(|logged| {
+        matches!(
+            &logged.event,
+            SessionEvent::UserMessage { content, .. }
+                if content.iter().any(|b| matches!(
+                    b,
+                    ContentBlock::Text(t) if t.contains("probe.png") && t.contains("does not support vision")
+                ))
+        )
+    });
+    assert!(has_omission_note);
+
+    let reqs = streamer.requests.lock().unwrap();
+    assert!(!reqs[1].messages.iter().any(|msg| {
+        msg.content
+            .parts()
+            .iter()
+            .any(|part| matches!(part, genai::chat::ContentPart::Binary(_)))
+    }));
+}

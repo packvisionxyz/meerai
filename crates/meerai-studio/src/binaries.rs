@@ -245,16 +245,27 @@ impl StudioEngine {
         project_id: &str,
         binary_id: &str,
     ) -> Result<StudioBinaryStatus, StudioError> {
+        self.install_project_binary_with_options(project_id, binary_id, false)
+            .await
+    }
+
+    pub async fn install_project_binary_with_options(
+        &self,
+        project_id: &str,
+        binary_id: &str,
+        force_update: bool,
+    ) -> Result<StudioBinaryStatus, StudioError> {
         let project = self.get_project(project_id)?;
         let data_dir = self.data_dir().ok_or_else(|| {
             StudioError::InvalidInput("studio data_dir is not configured".to_string())
         })?;
-        let status = host_bin::install_workspace_binary(
+        let status = host_bin::install_workspace_binary_with_options(
             Path::new(&project.root_path),
             Some(data_dir),
             host_bin::STUDIO_BINARY_IDS,
             STUDIO_GITIGNORE_ENTRIES,
             binary_id,
+            force_update,
         )
         .await
         .map_err(map_binary_err)?;

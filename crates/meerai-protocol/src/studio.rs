@@ -303,6 +303,8 @@ pub struct StudioLivePreviewStatusDto {
     #[serde(default)]
     pub available_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<i64>,
 }
 
@@ -311,6 +313,10 @@ pub struct StudioLivePreviewStatusDto {
 pub struct StartStudioLivePreviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    #[serde(default)]
+    pub build: bool,
+    #[serde(default)]
+    pub operator_confirmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1637,6 +1643,68 @@ pub enum OpenStudioProjectStatus {
     NeedsSetup,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioMigrationActionDto {
+    AutoApply,
+    LlmMergeRequired,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioMigrationItemDto {
+    pub kind: String,
+    pub action: StudioMigrationActionDto,
+    pub rel_path: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<String>,
+    pub applied: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioMigrationReportDto {
+    pub project_id: String,
+    pub from_version: u32,
+    pub to_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_template_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_template_version: Option<u32>,
+    pub up_to_date: bool,
+    pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    pub items: Vec<StudioMigrationItemDto>,
+    pub active_builtin_skills: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateStudioProjectRequest {
+    #[serde(default)]
+    pub apply: bool,
+    #[serde(default)]
+    pub acknowledge_template_version: bool,
+    #[serde(default)]
+    pub invoke_director: bool,
+    #[serde(default)]
+    pub merged_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrateStudioProjectResponse {
+    pub report: StudioMigrationReportDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub director_thread_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenStudioProjectResponse {
@@ -1646,6 +1714,8 @@ pub struct OpenStudioProjectResponse {
     pub has_manifest: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<StudioProjectDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration: Option<StudioMigrationReportDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3006,6 +3076,13 @@ pub struct UpdateStudioNetworkPolicyRequest {
     pub mode: String,
     #[serde(default)]
     pub allowlist: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallStudioBinaryRequest {
+    #[serde(default)]
+    pub force_update: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

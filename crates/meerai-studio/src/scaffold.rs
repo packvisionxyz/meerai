@@ -1,6 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use serde::Deserialize;
 
 pub use meerai_host::{WorkspaceGitAuthor as StudioGitAuthor, detect_default_git_author};
 
@@ -67,6 +71,46 @@ pub(crate) const THREEJS_VITE_CONFIG_TS: &str =
     include_str!("../templates/ts-webgpu/vite.config.ts");
 pub(crate) const THREEJS_TSCONFIG_JSON: &str = include_str!("../templates/ts-webgpu/tsconfig.json");
 pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/ts-webgpu/src/main.ts");
+
+const TEMPLATE_VERSIONS_JSON: &str = include_str!("../templates/versions.json");
+
+#[derive(Clone, Debug, Deserialize)]
+struct TemplateVersionSpec {
+    version: u32,
+    #[serde(default)]
+    changelog: HashMap<String, String>,
+}
+
+static TEMPLATE_VERSIONS: LazyLock<HashMap<String, TemplateVersionSpec>> = LazyLock::new(|| {
+    serde_json::from_str(TEMPLATE_VERSIONS_JSON)
+        .expect("crates/meerai-studio/templates/versions.json must be valid JSON")
+});
+
+pub fn template_version_for(target_runtime: &str) -> Option<u32> {
+    let needle = target_runtime.trim().to_ascii_lowercase();
+    TEMPLATE_VERSIONS.get(&needle).map(|spec| spec.version)
+}
+
+pub fn template_changelog_between(
+    target_runtime: &str,
+    from_version: u32,
+    to_version: u32,
+) -> Vec<(u32, String)> {
+    let needle = target_runtime.trim().to_ascii_lowercase();
+    let Some(spec) = TEMPLATE_VERSIONS.get(&needle) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(u32, String)> = spec
+        .changelog
+        .iter()
+        .filter_map(|(k, v)| {
+            let ver = k.parse::<u32>().ok()?;
+            (ver > from_version && ver <= to_version).then(|| (ver, v.clone()))
+        })
+        .collect();
+    entries.sort_by_key(|(ver, _)| *ver);
+    entries
+}
 
 pub struct StarterTemplateSpec {
     pub id: &'static str,
@@ -434,7 +478,16 @@ pub fn ensure_scaffold_files(
 ) -> Result<Option<String>, StudioError> {
     let manifest_path = root.join(STUDIO_MANIFEST_REL_PATH);
     if !manifest_path.exists() {
-        let rendered = render_manifest_jsonc(manifest)?;
+        let rendered = if manifest.template_version.is_none() {
+            let mut stamped = manifest.clone();
+            stamped.template_version = stamped
+                .target_runtime
+                .as_deref()
+                .and_then(template_version_for);
+            render_manifest_jsonc(&stamped)?
+        } else {
+            render_manifest_jsonc(manifest)?
+        };
         write_file_atomic(&manifest_path, rendered.as_bytes())?;
     }
     let constitution_path = root.join(STUDIO_CONSTITUTION_REL_PATH);

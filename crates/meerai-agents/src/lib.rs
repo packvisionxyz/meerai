@@ -38,7 +38,8 @@ pub use memory::{
     MemoryCapture, MemoryToolset, load_memory_prompt, load_memory_prompt_in_scope,
 };
 pub use multi_turn_agent::{
-    BoxedChatStream, ChatStreamer, MultiTurnAgent, MultiTurnAgentConfig, spawn_worker,
+    BoxedChatStream, ChatStreamer, MultiTurnAgent, MultiTurnAgentConfig, VisionSupportResolver,
+    spawn_worker,
 };
 pub use prompt::{BASE_SYSTEM_PROMPT, compose_system_prompt};
 pub use question::{QUESTION_TOOL, QuestionToolset, format_answers, parse_questions};

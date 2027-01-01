@@ -176,6 +176,40 @@ pub fn render_6_angle_turntable_pngs(
     Ok(out)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderPassMode {
+    #[default]
+    Beauty,
+    Clay,
+    Wireframe,
+    Normal,
+    Depth,
+}
+
+impl RenderPassMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "beauty" | "shaded" | "pbr" => Some(Self::Beauty),
+            "clay" | "silhouette" => Some(Self::Clay),
+            "wireframe" | "wire" => Some(Self::Wireframe),
+            "normal" | "normals" => Some(Self::Normal),
+            "depth" | "z" => Some(Self::Depth),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Beauty => "beauty",
+            Self::Clay => "clay",
+            Self::Wireframe => "wireframe",
+            Self::Normal => "normal",
+            Self::Depth => "depth",
+        }
+    }
+}
+
 pub fn render_mesh_6_angle_turntable_pngs(
     geom: &MeshGeometry,
     background: [u8; 3],
@@ -183,18 +217,30 @@ pub fn render_mesh_6_angle_turntable_pngs(
     width: u32,
     height: u32,
 ) -> Result<Vec<(f32, Vec<u8>)>, RenderError> {
-    let base_color = match colorway.trim().to_ascii_lowercase().as_str() {
-        "obsidian" => [72, 78, 92],
-        "amber" => [226, 162, 72],
-        "emerald" => [68, 196, 134],
-        "cobalt" => [82, 146, 255],
-        _ => [186, 198, 218],
-    };
+    render_mesh_6_angle_turntable_pngs_with_mode(
+        geom,
+        RenderPassMode::Beauty,
+        background,
+        colorway,
+        width,
+        height,
+    )
+}
+
+pub fn render_mesh_6_angle_turntable_pngs_with_mode(
+    geom: &MeshGeometry,
+    mode: RenderPassMode,
+    background: [u8; 3],
+    colorway: &str,
+    width: u32,
+    height: u32,
+) -> Result<Vec<(f32, Vec<u8>)>, RenderError> {
+    let base_color = colorway_rgb(colorway);
     let angles = [0.0f32, 60.0, 120.0, 180.0, 240.0, 300.0];
     let mut out = Vec::with_capacity(6);
     let mut total_bytes = 0usize;
     for yaw_deg in angles {
-        let frame = render_mesh3d_rgba8(
+        let frame = render_mesh3d_rgba8_with_mode(
             geom,
             CameraOrbit {
                 yaw_deg,
@@ -203,6 +249,7 @@ pub fn render_mesh_6_angle_turntable_pngs(
             },
             background,
             base_color,
+            mode,
             width,
             height,
         );
@@ -218,11 +265,41 @@ pub fn render_mesh_6_angle_turntable_pngs(
     Ok(out)
 }
 
+fn colorway_rgb(colorway: &str) -> [u8; 3] {
+    match colorway.trim().to_ascii_lowercase().as_str() {
+        "obsidian" => [72, 78, 92],
+        "amber" => [226, 162, 72],
+        "emerald" => [68, 196, 134],
+        "cobalt" => [82, 146, 255],
+        _ => [186, 198, 218],
+    }
+}
+
 pub fn render_mesh3d_rgba8(
     geom: &MeshGeometry,
     camera: CameraOrbit,
     background: [u8; 3],
     base_color: [u8; 3],
+    width: u32,
+    height: u32,
+) -> Scene3dFrame {
+    render_mesh3d_rgba8_with_mode(
+        geom,
+        camera,
+        background,
+        base_color,
+        RenderPassMode::Beauty,
+        width,
+        height,
+    )
+}
+
+pub fn render_mesh3d_rgba8_with_mode(
+    geom: &MeshGeometry,
+    camera: CameraOrbit,
+    background: [u8; 3],
+    base_color: [u8; 3],
+    mode: RenderPassMode,
     width: u32,
     height: u32,
 ) -> Scene3dFrame {
@@ -273,6 +350,41 @@ pub fn render_mesh3d_rgba8(
         Some((sx, sy, cz))
     };
 
+    if matches!(
+        mode,
+        RenderPassMode::Beauty | RenderPassMode::Clay | RenderPassMode::Wireframe
+    ) {
+        let floor_y = geom.bounds_min[1];
+        for i in -3..=3 {
+            let t = i as f32 * 0.5;
+            let color = if i == 0 { [58, 72, 92] } else { [34, 42, 56] };
+            draw_line_3d(
+                &mut rgba8,
+                &zbuf,
+                w,
+                h,
+                &project,
+                [t, floor_y, -1.5],
+                [t, floor_y, 1.5],
+                color,
+            );
+            draw_line_3d(
+                &mut rgba8,
+                &zbuf,
+                w,
+                h,
+                &project,
+                [-1.5, floor_y, t],
+                [1.5, floor_y, t],
+                color,
+            );
+        }
+    }
+
+    let z_near = (dist - 1.8).max(0.2);
+    let z_far = dist + 1.8;
+    let z_span = (z_far - z_near).max(0.5);
+
     for tri in &geom.triangles {
         let (Some(p0), Some(p1), Some(p2)) =
             (project(tri.v[0]), project(tri.v[1]), project(tri.v[2]))
@@ -305,38 +417,103 @@ pub fn render_mesh3d_rgba8(
                     continue;
                 }
                 zbuf[zi] = depth;
-                let mut n = norm3([
-                    w0 * tri.n[0][0] + w1 * tri.n[1][0] + w2 * tri.n[2][0],
-                    w0 * tri.n[0][1] + w1 * tri.n[1][1] + w2 * tri.n[2][1],
-                    w0 * tri.n[0][2] + w1 * tri.n[1][2] + w2 * tri.n[2][2],
-                ]);
-                let wp = [
-                    w0 * tri.v[0][0] + w1 * tri.v[1][0] + w2 * tri.v[2][0],
-                    w0 * tri.v[0][1] + w1 * tri.v[1][1] + w2 * tri.v[2][1],
-                    w0 * tri.v[0][2] + w1 * tri.v[1][2] + w2 * tri.v[2][2],
-                ];
-                let view_d = norm3([eye[0] - wp[0], eye[1] - wp[1], eye[2] - wp[2]]);
-                if dot3(n, view_d) < 0.0 {
-                    n = [-n[0], -n[1], -n[2]];
-                }
-                let diff = dot3(n, key_l).max(0.0);
-                let hemi = 0.5 + 0.5 * n[1];
-                let ndotv = dot3(n, view_d).max(0.0);
-                let rim = (1.0 - ndotv).powf(3.0) * (dot3(n, rim_l) + 0.45).max(0.0);
-                let half_v = norm3([
-                    key_l[0] + view_d[0],
-                    key_l[1] + view_d[1],
-                    key_l[2] + view_d[2],
-                ]);
-                let spec = dot3(n, half_v).max(0.0).powf(32.0) * 0.25;
                 let idx = zi * 4;
-                for c in 0..3 {
-                    let lin = base_lin[c] * (0.18 + 0.22 * hemi + 0.78 * diff)
-                        + spec
-                        + rim * if c == 2 { 0.42 } else { 0.24 };
-                    let mapped = lin / (lin + 1.0);
-                    let srgb = mapped.clamp(0.0, 1.0).powf(1.0 / 2.2);
-                    rgba8[idx + c] = (srgb * 255.0).round() as u8;
+                match mode {
+                    RenderPassMode::Wireframe => {
+                        let min_w = w0.min(w1).min(w2);
+                        if min_w < 0.045 {
+                            rgba8[idx] = 176;
+                            rgba8[idx + 1] = 238;
+                            rgba8[idx + 2] = 255;
+                        } else {
+                            rgba8[idx] = 24;
+                            rgba8[idx + 1] = 32;
+                            rgba8[idx + 2] = 44;
+                        }
+                    }
+                    RenderPassMode::Normal => {
+                        let n = norm3([
+                            w0 * tri.n[0][0] + w1 * tri.n[1][0] + w2 * tri.n[2][0],
+                            w0 * tri.n[0][1] + w1 * tri.n[1][1] + w2 * tri.n[2][1],
+                            w0 * tri.n[0][2] + w1 * tri.n[1][2] + w2 * tri.n[2][2],
+                        ]);
+                        rgba8[idx] = ((n[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba8[idx + 1] = ((n[1] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba8[idx + 2] = ((n[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                    RenderPassMode::Depth => {
+                        let v = (1.0 - ((depth - z_near) / z_span).clamp(0.0, 1.0)).powf(0.9);
+                        let g = (v * 255.0).round() as u8;
+                        rgba8[idx] = g;
+                        rgba8[idx + 1] = g;
+                        rgba8[idx + 2] = g;
+                    }
+                    RenderPassMode::Beauty | RenderPassMode::Clay => {
+                        let mut n = norm3([
+                            w0 * tri.n[0][0] + w1 * tri.n[1][0] + w2 * tri.n[2][0],
+                            w0 * tri.n[0][1] + w1 * tri.n[1][1] + w2 * tri.n[2][1],
+                            w0 * tri.n[0][2] + w1 * tri.n[1][2] + w2 * tri.n[2][2],
+                        ]);
+                        let wp = [
+                            w0 * tri.v[0][0] + w1 * tri.v[1][0] + w2 * tri.v[2][0],
+                            w0 * tri.v[0][1] + w1 * tri.v[1][1] + w2 * tri.v[2][1],
+                            w0 * tri.v[0][2] + w1 * tri.v[1][2] + w2 * tri.v[2][2],
+                        ];
+                        let view_d = norm3([eye[0] - wp[0], eye[1] - wp[1], eye[2] - wp[2]]);
+                        if dot3(n, view_d) < 0.0 {
+                            n = [-n[0], -n[1], -n[2]];
+                        }
+                        let (albedo_lin, metallic, roughness) =
+                            if mode == RenderPassMode::Beauty && geom.has_material_colors {
+                                let sr = w0 * tri.color[0][0] as f32
+                                    + w1 * tri.color[1][0] as f32
+                                    + w2 * tri.color[2][0] as f32;
+                                let sg = w0 * tri.color[0][1] as f32
+                                    + w1 * tri.color[1][1] as f32
+                                    + w2 * tri.color[2][1] as f32;
+                                let sb = w0 * tri.color[0][2] as f32
+                                    + w1 * tri.color[1][2] as f32
+                                    + w2 * tri.color[2][2] as f32;
+                                (
+                                    [
+                                        (sr / 255.0).clamp(0.0, 1.0).powf(2.2),
+                                        (sg / 255.0).clamp(0.0, 1.0).powf(2.2),
+                                        (sb / 255.0).clamp(0.0, 1.0).powf(2.2),
+                                    ],
+                                    tri.metallic.clamp(0.0, 1.0),
+                                    tri.roughness.clamp(0.05, 1.0),
+                                )
+                            } else {
+                                (base_lin, 0.12, 0.55)
+                            };
+                        let diff = dot3(n, key_l).max(0.0);
+                        let hemi = 0.5 + 0.5 * n[1];
+                        let ndotv = dot3(n, view_d).max(0.0);
+                        let rim = (1.0 - ndotv).powf(3.0) * (dot3(n, rim_l) + 0.45).max(0.0);
+                        let half_v = norm3([
+                            key_l[0] + view_d[0],
+                            key_l[1] + view_d[1],
+                            key_l[2] + view_d[2],
+                        ]);
+                        let spec_pow = (2.0 / (roughness * roughness).max(0.01)).clamp(4.0, 128.0);
+                        let spec_strength = (1.0 - roughness * 0.7) * (0.25 + 0.55 * metallic);
+                        let spec = dot3(n, half_v).max(0.0).powf(spec_pow) * spec_strength;
+                        let diff_scale = 1.0 - 0.55 * metallic;
+                        for c in 0..3 {
+                            let spec_tint = if metallic > 0.3 {
+                                albedo_lin[c] * metallic + (1.0 - metallic)
+                            } else {
+                                1.0
+                            };
+                            let lin = albedo_lin[c]
+                                * (0.18 + 0.22 * hemi + 0.78 * diff * diff_scale)
+                                + spec * spec_tint
+                                + rim * if c == 2 { 0.42 } else { 0.24 };
+                            let mapped = lin / (lin + 1.0);
+                            let srgb = mapped.clamp(0.0, 1.0).powf(1.0 / 2.2);
+                            rgba8[idx + c] = (srgb * 255.0).round() as u8;
+                        }
+                    }
                 }
                 rgba8[idx + 3] = 255;
             }
@@ -347,6 +524,394 @@ pub fn render_mesh3d_rgba8(
         width: w,
         height: h,
         rgba8,
+    }
+}
+
+pub fn render_mesh_contact_sheet_png(
+    geom: &MeshGeometry,
+    mode: RenderPassMode,
+    background: [u8; 3],
+    colorway: &str,
+    cell_w: u32,
+    cell_h: u32,
+    header_label: Option<&str>,
+) -> Result<Vec<u8>, RenderError> {
+    let cw = cell_w.clamp(96, 384);
+    let ch = cell_h.clamp(96, 384);
+    let views: [(&str, CameraOrbit); 6] = [
+        (
+            "FRONT 0",
+            CameraOrbit {
+                yaw_deg: 0.0,
+                pitch_deg: 10.0,
+                distance: 3.6,
+            },
+        ),
+        (
+            "RIGHT 90",
+            CameraOrbit {
+                yaw_deg: 90.0,
+                pitch_deg: 10.0,
+                distance: 3.6,
+            },
+        ),
+        (
+            "BACK 180",
+            CameraOrbit {
+                yaw_deg: 180.0,
+                pitch_deg: 10.0,
+                distance: 3.6,
+            },
+        ),
+        (
+            "LEFT 270",
+            CameraOrbit {
+                yaw_deg: 270.0,
+                pitch_deg: 10.0,
+                distance: 3.6,
+            },
+        ),
+        (
+            "ISO 35",
+            CameraOrbit {
+                yaw_deg: 35.0,
+                pitch_deg: 24.0,
+                distance: 3.8,
+            },
+        ),
+        (
+            "TOP 78",
+            CameraOrbit {
+                yaw_deg: 0.0,
+                pitch_deg: 78.0,
+                distance: 3.8,
+            },
+        ),
+    ];
+    let base_color = colorway_rgb(colorway);
+    let gap = 4u32;
+    let label_h = 16u32;
+    let banner_h = 20u32;
+    let cols = 3u32;
+    let rows = 2u32;
+    let out_w = cols * cw + (cols + 1) * gap;
+    let out_h = banner_h + rows * (ch + label_h) + (rows + 1) * gap;
+    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    fill_rect(
+        &mut out,
+        out_w,
+        out_h,
+        0,
+        0,
+        out_w,
+        out_h,
+        [14, 18, 26, 255],
+    );
+    let title = header_label.map(ToOwned::to_owned).unwrap_or_else(|| {
+        format!(
+            "3D CONTACT SHEET  MODE: {}",
+            mode.as_str().to_ascii_uppercase()
+        )
+    });
+    draw_text(&mut out, out_w, out_h, gap + 2, 6, &title, [230, 238, 252]);
+
+    for (idx, (label, cam)) in views.iter().enumerate() {
+        let mut frame =
+            render_mesh3d_rgba8_with_mode(geom, *cam, background, base_color, mode, cw, ch);
+        if idx == 4 {
+            draw_text(
+                &mut frame.rgba8,
+                cw,
+                ch,
+                6,
+                ch.saturating_sub(12),
+                "X-R Y-U Z-F",
+                [180, 212, 255],
+            );
+        }
+        let col = (idx as u32) % cols;
+        let row = (idx as u32) / cols;
+        let x0 = gap + col * (cw + gap);
+        let y0 = banner_h + gap + row * (ch + label_h + gap);
+        fill_rect(
+            &mut out,
+            out_w,
+            out_h,
+            x0,
+            y0,
+            cw,
+            label_h,
+            [28, 34, 48, 255],
+        );
+        draw_text(
+            &mut out,
+            out_w,
+            out_h,
+            x0 + 4,
+            y0 + 4,
+            label,
+            [220, 234, 255],
+        );
+        blit(
+            &mut out,
+            out_w,
+            out_h,
+            x0,
+            y0 + label_h,
+            cw,
+            ch,
+            &frame.rgba8,
+        );
+    }
+    Ok(encode_rgba8_png(out_w, out_h, &out))
+}
+
+pub fn render_scene3d_contact_sheet_png(
+    spec: &Scene3dSpec,
+    cell_w: u32,
+    cell_h: u32,
+) -> Result<Vec<u8>, RenderError> {
+    let cw = cell_w.clamp(96, 384);
+    let ch = cell_h.clamp(96, 384);
+    let angles: [(&str, f32, f32); 6] = [
+        ("FRONT 0", 0.0, 14.0),
+        ("RIGHT 90", 90.0, 14.0),
+        ("BACK 180", 180.0, 14.0),
+        ("LEFT 270", 270.0, 14.0),
+        ("ISO 35", 35.0, 22.0),
+        ("HIGH 300", 300.0, 32.0),
+    ];
+    let gap = 4u32;
+    let label_h = 16u32;
+    let banner_h = 20u32;
+    let out_w = 3 * cw + 4 * gap;
+    let out_h = banner_h + 2 * (ch + label_h) + 3 * gap;
+    let mut out = vec![0u8; (out_w * out_h * 4) as usize];
+    fill_rect(
+        &mut out,
+        out_w,
+        out_h,
+        0,
+        0,
+        out_w,
+        out_h,
+        [14, 18, 26, 255],
+    );
+    draw_text(
+        &mut out,
+        out_w,
+        out_h,
+        gap + 2,
+        6,
+        &format!("SCENE: {}  NODES: {}", spec.id, spec.nodes.len()),
+        [230, 238, 252],
+    );
+
+    for (idx, (label, yaw_deg, pitch_deg)) in angles.iter().enumerate() {
+        let cam = CameraOrbit {
+            yaw_deg: *yaw_deg,
+            pitch_deg: *pitch_deg,
+            distance: 4.0,
+        };
+        let mut frame = render_scene3d_rgba8(spec, cam, cw, ch);
+        let yaw = cam.yaw_deg.to_radians();
+        let scale = (cw.min(ch) as f32) * 0.6 / cam.distance.max(0.5);
+        for (n_idx, node) in spec.nodes.iter().take(9).enumerate() {
+            let rx = node.center[0] * yaw.cos() - node.center[2] * yaw.sin();
+            let ry = node.center[1];
+            let sx = ((cw as f32 * 0.5) + rx * scale)
+                .round()
+                .clamp(4.0, (cw - 12) as f32) as u32;
+            let sy = ((ch as f32 * 0.5) - ry * scale)
+                .round()
+                .clamp(4.0, (ch - 12) as f32) as u32;
+            fill_rect(&mut frame.rgba8, cw, ch, sx, sy, 9, 10, [16, 20, 28, 255]);
+            draw_text(
+                &mut frame.rgba8,
+                cw,
+                ch,
+                sx + 2,
+                sy + 1,
+                &(n_idx + 1).to_string(),
+                [255, 224, 128],
+            );
+        }
+        let col = (idx as u32) % 3;
+        let row = (idx as u32) / 3;
+        let x0 = gap + col * (cw + gap);
+        let y0 = banner_h + gap + row * (ch + label_h + gap);
+        fill_rect(
+            &mut out,
+            out_w,
+            out_h,
+            x0,
+            y0,
+            cw,
+            label_h,
+            [28, 34, 48, 255],
+        );
+        draw_text(
+            &mut out,
+            out_w,
+            out_h,
+            x0 + 4,
+            y0 + 4,
+            label,
+            [220, 234, 255],
+        );
+        blit(
+            &mut out,
+            out_w,
+            out_h,
+            x0,
+            y0 + label_h,
+            cw,
+            ch,
+            &frame.rgba8,
+        );
+    }
+    Ok(encode_rgba8_png(out_w, out_h, &out))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_line_3d<F>(
+    rgba8: &mut [u8],
+    zbuf: &[f32],
+    w: u32,
+    h: u32,
+    project: &F,
+    a: [f32; 3],
+    b: [f32; 3],
+    color: [u8; 3],
+) where
+    F: Fn([f32; 3]) -> Option<(f32, f32, f32)>,
+{
+    let (Some(p0), Some(p1)) = (project(a), project(b)) else {
+        return;
+    };
+    let steps = (p1.0 - p0.0)
+        .abs()
+        .max((p1.1 - p0.1).abs())
+        .ceil()
+        .clamp(1.0, 1024.0) as i32;
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let x = (p0.0 + (p1.0 - p0.0) * t).round() as i32;
+        let y = (p0.1 + (p1.1 - p0.1) * t).round() as i32;
+        let z = p0.2 + (p1.2 - p0.2) * t;
+        if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
+            let zi = (y as u32 * w + x as u32) as usize;
+            if z < zbuf[zi] {
+                let idx = zi * 4;
+                rgba8[idx] = color[0];
+                rgba8[idx + 1] = color[1];
+                rgba8[idx + 2] = color[2];
+                rgba8[idx + 3] = 255;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(buf: &mut [u8], bw: u32, bh: u32, x: u32, y: u32, w: u32, h: u32, color: [u8; 4]) {
+    let x1 = x.saturating_add(w).min(bw);
+    let y1 = y.saturating_add(h).min(bh);
+    for py in y..y1 {
+        for px in x..x1 {
+            let i = ((py * bw + px) * 4) as usize;
+            if i + 3 < buf.len() {
+                buf[i] = color[0];
+                buf[i + 1] = color[1];
+                buf[i + 2] = color[2];
+                buf[i + 3] = color[3];
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit(dst: &mut [u8], dw: u32, dh: u32, dx: u32, dy: u32, sw: u32, sh: u32, src: &[u8]) {
+    let max_x = sw.min(dw.saturating_sub(dx));
+    let max_y = sh.min(dh.saturating_sub(dy));
+    for y in 0..max_y {
+        let srow = (y * sw * 4) as usize;
+        let drow = (((dy + y) * dw + dx) * 4) as usize;
+        let len = (max_x * 4) as usize;
+        if srow + len <= src.len() && drow + len <= dst.len() {
+            dst[drow..drow + len].copy_from_slice(&src[srow..srow + len]);
+        }
+    }
+}
+
+fn draw_text(buf: &mut [u8], bw: u32, bh: u32, x: u32, y: u32, text: &str, rgb: [u8; 3]) {
+    let mut cx = x;
+    for ch in text.chars() {
+        let glyph = glyph_5x7(ch.to_ascii_uppercase());
+        for (row_idx, &bits) in glyph.iter().enumerate() {
+            for col_idx in 0..5u32 {
+                if (bits & (1 << (4 - col_idx))) != 0 {
+                    fill_rect(
+                        buf,
+                        bw,
+                        bh,
+                        cx + col_idx,
+                        y + row_idx as u32,
+                        1,
+                        1,
+                        [rgb[0], rgb[1], rgb[2], 255],
+                    );
+                }
+            }
+        }
+        cx = cx.saturating_add(6);
+        if cx >= bw {
+            break;
+        }
+    }
+}
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        _ => [0x00; 7],
     }
 }
 
@@ -384,7 +949,7 @@ pub fn encode_rgba8_png(width: u32, height: u32, rgba8: &[u8]) -> Vec<u8> {
         let end = (start + row_bytes).min(rgba8.len());
         raw.extend_from_slice(&rgba8[start..end]);
     }
-    let idat = zlib_stored(&raw);
+    let idat = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
     let mut out = Vec::with_capacity(64 + idat.len());
     out.extend_from_slice(&PNG_SIGNATURE);
 
@@ -400,38 +965,6 @@ pub fn encode_rgba8_png(width: u32, height: u32, rgba8: &[u8]) -> Vec<u8> {
     write_chunk(&mut out, b"IDAT", &idat);
     write_chunk(&mut out, b"IEND", &[]);
     out
-}
-
-fn zlib_stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 16);
-    out.push(0x78);
-    out.push(0x01);
-    let mut offset = 0usize;
-    while offset < data.len() {
-        let len = (data.len() - offset).min(65535);
-        let is_last = offset + len == data.len();
-        out.push(if is_last { 0x01 } else { 0x00 });
-        let l16 = len as u16;
-        out.extend_from_slice(&l16.to_le_bytes());
-        out.extend_from_slice(&(!l16).to_le_bytes());
-        out.extend_from_slice(&data[offset..offset + len]);
-        offset += len;
-    }
-    if data.is_empty() {
-        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF]);
-    }
-    out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let mut a = 1u32;
-    let mut b = 0u32;
-    for &byte in data {
-        a = (a + byte as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
 }
 
 fn crc32(data: &[u8]) -> u32 {
@@ -571,5 +1104,68 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
         glb.extend_from_slice(&bin);
         let glb_geom = crate::gltf_mesh::extract_glb_geometry(&glb).unwrap();
         assert_eq!(glb_geom.triangles.len(), 1);
+
+        let health = crate::gltf_mesh::analyze_obj_geometry_health(obj_src).unwrap();
+        assert!(health.pass);
+        assert!(health.is_watertight);
+        assert_eq!(health.dimensions, [2.0, 2.0, 2.0]);
+        for mode in [
+            RenderPassMode::Beauty,
+            RenderPassMode::Clay,
+            RenderPassMode::Wireframe,
+            RenderPassMode::Normal,
+            RenderPassMode::Depth,
+        ] {
+            let sheet =
+                render_mesh_contact_sheet_png(&geom, mode, [12, 16, 24], "cobalt", 96, 96, None)
+                    .unwrap();
+            assert_eq!(&sheet[..8], &PNG_SIGNATURE);
+        }
+
+        let mut red_mesh = crate::glb_writer::ProceduralMesh::new().with_material(
+            crate::glb_writer::PbrMaterialSpec {
+                base_color: [0.95, 0.12, 0.12, 1.0],
+                metallic: 0.05,
+                roughness: 0.75,
+            },
+        );
+        red_mesh.add_box([0.0, 0.0, 0.0], [0.8, 0.8, 0.8]);
+        let red_glb = red_mesh.to_glb_bytes("red_box").unwrap();
+        let red_geom = crate::gltf_mesh::extract_glb_geometry(&red_glb).unwrap();
+        assert!(red_geom.has_material_colors);
+        let beauty = render_mesh3d_rgba8_with_mode(
+            &red_geom,
+            CameraOrbit::default(),
+            [12, 16, 24],
+            [82, 146, 255],
+            RenderPassMode::Beauty,
+            64,
+            64,
+        );
+        let clay = render_mesh3d_rgba8_with_mode(
+            &red_geom,
+            CameraOrbit::default(),
+            [12, 16, 24],
+            [82, 146, 255],
+            RenderPassMode::Clay,
+            64,
+            64,
+        );
+        let red_px = beauty
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > p[1].saturating_add(60))
+            .count();
+        let clay_red_px = clay
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > p[1].saturating_add(60))
+            .count();
+        assert!(red_px > 100, "expected red PBR pixels, got {red_px}");
+        assert_eq!(clay_red_px, 0);
     }
 }

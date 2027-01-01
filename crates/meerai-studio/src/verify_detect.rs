@@ -191,6 +191,7 @@ pub(crate) fn detect_verify_commands(root: &Path) -> DetectedVerify {
     let mut out = DetectedVerify::default();
     if root.join("Cargo.toml").is_file() {
         out.commands.push("cargo check".to_string());
+        out.commands.push("cargo test".to_string());
     }
     if root.join("go.mod").is_file() {
         out.commands.push("go vet ./...".to_string());
@@ -239,6 +240,21 @@ mod tests {
         assert_eq!(
             detected.commands,
             vec!["bunx tsc --noEmit".to_string(), "bun test".to_string()]
+        );
+    }
+
+    #[test]
+    fn detects_cargo_check_and_test_for_rust_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n",
+        )
+        .unwrap();
+        let detected = detect_verify_commands(dir.path());
+        assert_eq!(
+            detected.commands,
+            vec!["cargo check".to_string(), "cargo test".to_string()]
         );
     }
 }

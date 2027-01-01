@@ -17,6 +17,7 @@
       studio_set_quality,
       studio_step,
       studio_get_state_json,
+      studio_inspect_scene_json,
     } from './pkg/{{crate_name}}.js';
 
     await init();
@@ -25,6 +26,7 @@
       setQuality: (tier) => studio_set_quality(String(tier || 'med')),
       step: (dtSec) => studio_step(Number(dtSec || 0)),
       getState: () => JSON.parse(studio_get_state_json()),
+      inspectScene: () => JSON.parse(studio_inspect_scene_json()),
     };
   </script>
 </body>

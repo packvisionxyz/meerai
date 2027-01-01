@@ -415,6 +415,7 @@ pub fn default_manifest_for_template(
         studio_kind: template.studio_kind,
         modules,
         target_runtime: template.target_runtime.clone(),
+        template_version: None,
         pack_id: Some(template.id.clone()),
         default_provider: None,
         default_model: None,

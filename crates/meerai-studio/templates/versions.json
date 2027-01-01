@@ -1,0 +1,32 @@
+{
+  "ts_webgpu": {
+    "version": 1
+  },
+  "rust_gpu": {
+    "version": 1
+  },
+  "c_webgl": {
+    "version": 1
+  },
+  "ts_fullstack": {
+    "version": 1
+  },
+  "rust_api": {
+    "version": 1
+  },
+  "go_api": {
+    "version": 1
+  },
+  "python_aec": {
+    "version": 1
+  },
+  "python_eda": {
+    "version": 1
+  },
+  "python_hdl": {
+    "version": 1
+  },
+  "polyglot_monorepo": {
+    "version": 1
+  }
+}

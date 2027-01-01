@@ -186,6 +186,20 @@ pub struct StudioBrowserProbeRequest {
     pub measure_frame_times_ms: u32,
     #[serde(default)]
     pub target_fps: Option<f64>,
+    #[serde(default)]
+    pub attach_images: Option<bool>,
+    #[serde(default)]
+    pub contact_sheet: Option<bool>,
+    #[serde(default)]
+    pub filmstrip_frames: u32,
+    #[serde(default)]
+    pub filmstrip_step_ticks: u32,
+    #[serde(default)]
+    pub onion_skin: Option<bool>,
+    #[serde(default)]
+    pub grid_overlay: bool,
+    #[serde(default)]
+    pub capture_audio_ms: u32,
 }
 
 fn default_width() -> u32 {
@@ -226,6 +240,22 @@ pub struct StudioBrowserCapture {
     pub canvas_height: u64,
     pub studio_state: Option<Value>,
     pub dom_metrics: StudioBrowserDomMetrics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_health: Option<meerai_studio_core::qa::PixelHealthReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_audit: Option<meerai_studio_core::qa::SpatialSceneReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioBrowserFilmstripReport {
+    pub frame_count: usize,
+    pub step_ticks: u32,
+    pub loop_seam_delta: f64,
+    pub static_frame_ratio: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_sheet_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onion_skin_rel_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,6 +273,64 @@ pub struct StudioBrowserProbeReport {
     pub flicker_analysis: Option<meerai_studio_core::qa::FlickerAnalysisReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_time_report: Option<meerai_studio_core::qa::FrameTimeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filmstrip: Option<StudioBrowserFilmstripReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_analysis: Option<meerai_studio_core::audio::AudioAnalysisReport>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StudioBrowserProbeOutput {
+    pub report: StudioBrowserProbeReport,
+    pub inline_images: Vec<meerai_core::ToolImage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioShaderProbeRequest {
+    #[serde(default)]
+    pub rel_path: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub stage: Option<String>,
+    #[serde(default)]
+    pub times: Vec<f64>,
+    #[serde(default = "default_shader_probe_width")]
+    pub width: u32,
+    #[serde(default = "default_shader_probe_height")]
+    pub height: u32,
+    #[serde(default)]
+    pub attach_image: Option<bool>,
+}
+
+fn default_shader_probe_width() -> u32 {
+    512
+}
+
+fn default_shader_probe_height() -> u32 {
+    512
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioShaderProbeReport {
+    pub validation: meerai_studio_render::ShaderValidationReport,
+    pub visual_probe_status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub console_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_health: Option<meerai_studio_core::qa::PixelHealthReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temporal_delta: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StudioShaderProbeOutput {
+    pub report: StudioShaderProbeReport,
+    pub inline_images: Vec<meerai_core::ToolImage>,
 }
 
 pub fn current_cft_platform() -> &'static str {
@@ -1928,6 +2016,21 @@ impl StudioEngine {
         workspace_root: Option<&Path>,
         read_only: bool,
     ) -> Result<StudioBrowserProbeReport, StudioError> {
+        let mut req_no_img = req;
+        req_no_img.attach_images = Some(false);
+        Ok(self
+            .probe_browser_url_with_images(project_id, req_no_img, workspace_root, read_only)
+            .await?
+            .report)
+    }
+
+    pub async fn probe_browser_url_with_images(
+        &self,
+        project_id: &str,
+        req: StudioBrowserProbeRequest,
+        workspace_root: Option<&Path>,
+        read_only: bool,
+    ) -> Result<StudioBrowserProbeOutput, StudioError> {
         let project = self.get_project(project_id)?;
         if read_only && req.save_snapshots {
             return Err(StudioError::InvalidInput(
@@ -1992,6 +2095,24 @@ impl StudioEngine {
             .filter(|v| v.is_finite())
             .unwrap_or(1.0)
             .clamp(1.0, 3.0);
+        let attach_images = req.attach_images.unwrap_or(true);
+        let use_contact_sheet = req.contact_sheet.unwrap_or(true);
+        let filmstrip_frames = if req.filmstrip_frames >= 2 {
+            req.filmstrip_frames.clamp(2, 12)
+        } else {
+            0
+        };
+        let filmstrip_step_ticks = req
+            .filmstrip_step_ticks
+            .clamp(1, 120)
+            .max(if req.filmstrip_step_ticks == 0 { 6 } else { 1 });
+        let use_onion_skin = req.onion_skin.unwrap_or(filmstrip_frames >= 2);
+        let grid_overlay = req.grid_overlay;
+        let capture_audio_ms = if req.capture_audio_ms > 0 {
+            req.capture_audio_ms.clamp(100, 5000)
+        } else {
+            0
+        };
         let burst_frames = if req.burst_frames >= 4 {
             req.burst_frames.clamp(4, 30)
         } else {
@@ -2030,6 +2151,14 @@ impl StudioEngine {
             let _ = cdp.call("Page.enable", json!({})).await?;
             let _ = cdp.call("Runtime.enable", json!({})).await?;
             let _ = cdp.call("Log.enable", json!({})).await?;
+            if capture_audio_ms > 0 {
+                let _ = cdp
+                    .call(
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        json!({ "source": WEBAUDIO_TAP_INIT_SCRIPT }),
+                    )
+                    .await;
+            }
             let _ = cdp
                 .call(
                     "Emulation.setDeviceMetricsOverride",
@@ -2053,6 +2182,7 @@ impl StudioEngine {
             };
 
             let mut captures = Vec::with_capacity(cameras.len());
+            let mut captured_pngs: Vec<(String, Vec<u8>)> = Vec::with_capacity(cameras.len());
             for (idx, cam) in cameras.iter().enumerate() {
                 let safe_cam = sanitize_camera_name(cam);
                 if safe_cam != "default" {
@@ -2099,9 +2229,11 @@ impl StudioEngine {
                     const interactive = Array.from(document.querySelectorAll('button,a,input,select'));\
                     const small = interactive.filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (r.width < 44 || r.height < 44); }).length;\
                     let studioState = null;\
+                    let sceneInspect = null;\
                     try {\
                         if (window.__MEERAI_STUDIO__?.getState) studioState = window.__MEERAI_STUDIO__.getState();\
                         else if (window.__MEERAI_PREVIEW__?.getState) studioState = window.__MEERAI_PREVIEW__.getState();\
+                        if (window.__MEERAI_STUDIO__?.inspectScene) sceneInspect = window.__MEERAI_STUDIO__.inspectScene();\
                     } catch (_) {}\
                     return {\
                         title: document.title || '',\
@@ -2110,6 +2242,7 @@ impl StudioEngine {
                         canvasWidth: c ? c.width : 0,\
                         canvasHeight: c ? c.height : 0,\
                         studioState,\
+                        sceneInspect,\
                         domMetrics: {\
                             text_length: (document.body?.innerText || '').trim().length,\
                             broken_images: broken,\
@@ -2200,6 +2333,23 @@ impl StudioEngine {
                     .and_then(|v| serde_json::from_value::<StudioBrowserDomMetrics>(v).ok())
                     .unwrap_or_default();
 
+                let pixel_health = crate::sprite_png::decode_png_rgba8(&png_bytes)
+                    .ok()
+                    .and_then(|(pw, ph, rgba)| {
+                        meerai_studio_core::qa::analyze_rgba8_pixel_health(pw, ph, &rgba).ok()
+                    });
+                let spatial_audit = diag
+                    .get("sceneInspect")
+                    .filter(|v| v.is_object())
+                    .map(|val| {
+                        meerai_studio_core::qa::audit_spatial_scene(
+                            f64::from(width),
+                            f64::from(height),
+                            val,
+                        )
+                    });
+                captured_pngs.push((cam.clone(), png_bytes.clone()));
+
                 captures.push(StudioBrowserCapture {
                     camera: cam.clone(),
                     width_px: info.width,
@@ -2226,6 +2376,8 @@ impl StudioEngine {
                         .filter(|v| !v.is_null())
                         .cloned(),
                     dom_metrics,
+                    pixel_health,
+                    spatial_audit,
                 });
             }
 
@@ -2335,17 +2487,314 @@ impl StudioEngine {
                 None
             };
 
-            Ok(StudioBrowserProbeReport {
-                url,
-                browser_path: binary_path,
-                browser_source: status.source,
-                console_errors: cdp.console_errors,
-                console_warnings: cdp.console_warnings,
-                page_exceptions: cdp.page_exceptions,
-                captures,
-                action_results,
-                flicker_analysis,
-                frame_time_report,
+            let mut inline_images: Vec<meerai_core::ToolImage> = Vec::new();
+            if attach_images {
+                if captured_pngs.len() > 1 && use_contact_sheet {
+                    let mut decoded_frames = Vec::with_capacity(captured_pngs.len());
+                    for (cam_label, bytes) in &captured_pngs {
+                        if let Ok((fw, fh, rgba)) = crate::sprite_png::decode_png_rgba8(bytes) {
+                            decoded_frames.push((cam_label.clone(), fw, fh, rgba));
+                        }
+                    }
+                    if !decoded_frames.is_empty() {
+                        let cols = if decoded_frames.len() <= 2 { 2 } else { 3 };
+                        let (cw, ch) = if height > width { (180, 320) } else { (320, 180) };
+                        let banner = format!("BROWSER PROBE {width}X{height}  FRAMES {}", decoded_frames.len());
+                        if let Ok((sw, sh, mut sheet_rgba)) =
+                            meerai_studio_core::qa::render_contact_sheet_rgba8(
+                                &decoded_frames,
+                                cols,
+                                cw,
+                                ch,
+                                Some(&banner),
+                            )
+                        {
+                            if grid_overlay {
+                                meerai_studio_core::qa::draw_coordinate_grid_overlay_rgba8(
+                                    sw,
+                                    sh,
+                                    &mut sheet_rgba,
+                                );
+                            }
+                            let sheet_png =
+                                meerai_studio_render::encode_rgba8_png(sw, sh, &sheet_rgba);
+                            if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                &sheet_png,
+                                Some("browser_contact_sheet.png".to_string()),
+                            ) {
+                                inline_images.push(img);
+                            }
+                        }
+                    }
+                } else {
+                    for (cam_label, bytes) in captured_pngs.iter().take(4) {
+                        let png_for_inline = if grid_overlay
+                            && let Ok((pw, ph, mut rgba)) =
+                                crate::sprite_png::decode_png_rgba8(bytes)
+                        {
+                            meerai_studio_core::qa::draw_coordinate_grid_overlay_rgba8(
+                                pw, ph, &mut rgba,
+                            );
+                            meerai_studio_render::encode_rgba8_png(pw, ph, &rgba)
+                        } else {
+                            bytes.clone()
+                        };
+                        if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png_for_inline,
+                            Some(format!("probe_{}.png", sanitize_camera_name(cam_label))),
+                        ) {
+                            inline_images.push(img);
+                        }
+                    }
+                }
+            }
+
+            let filmstrip = if filmstrip_frames >= 2 {
+                let mut frames_rgba: Vec<(String, u32, u32, Vec<u8>)> =
+                    Vec::with_capacity(filmstrip_frames as usize);
+                for f_idx in 0..filmstrip_frames {
+                    if f_idx > 0 {
+                        let step_expr = format!(
+                            "(async () => {{\
+                                if (window.__MEERAI_STUDIO__?.step) {{\
+                                    for (let i = 0; i < {filmstrip_step_ticks}; i++) window.__MEERAI_STUDIO__.step({step_dt});\
+                                }}\
+                                await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
+                                return true;\
+                            }})()"
+                        );
+                        let _ = cdp
+                            .call(
+                                "Runtime.evaluate",
+                                json!({ "expression": step_expr, "awaitPromise": true, "returnByValue": true }),
+                            )
+                            .await;
+                    }
+                    if let Ok(shot) = cdp
+                        .call(
+                            "Page.captureScreenshot",
+                            json!({ "format": "png", "fromSurface": true }),
+                        )
+                        .await
+                        && let Some(b64) = shot.get("data").and_then(Value::as_str)
+                        && let Ok(bytes) = BASE64.decode(b64)
+                        && let Ok((fw, fh, rgba)) = crate::sprite_png::decode_png_rgba8(&bytes)
+                    {
+                        frames_rgba.push((
+                            format!("F{} T{}", f_idx, f_idx * filmstrip_step_ticks),
+                            fw,
+                            fh,
+                            rgba,
+                        ));
+                    }
+                }
+                if frames_rgba.len() >= 2 {
+                    let first = &frames_rgba[0];
+                    let last = &frames_rgba[frames_rgba.len() - 1];
+                    let loop_seam_delta = meerai_studio_core::qa::compute_loop_seam_delta(
+                        first.1,
+                        first.2,
+                        &first.3,
+                        last.1,
+                        last.2,
+                        &last.3,
+                    )
+                    .unwrap_or(0.0);
+                    let mut static_pairs = 0usize;
+                    for pair in frames_rgba.windows(2) {
+                        let d = meerai_studio_core::qa::compute_loop_seam_delta(
+                            pair[0].1,
+                            pair[0].2,
+                            &pair[0].3,
+                            pair[1].1,
+                            pair[1].2,
+                            &pair[1].3,
+                        )
+                        .unwrap_or(0.0);
+                        if d < 0.002 {
+                            static_pairs += 1;
+                        }
+                    }
+                    let static_frame_ratio = ((static_pairs as f64 / (frames_rgba.len() - 1) as f64)
+                        * 10000.0)
+                        .round()
+                        / 10000.0;
+                    let cols = if frames_rgba.len() <= 4 { 2 } else { 4 };
+                    let (cw, ch) = if height > width { (135, 240) } else { (240, 135) };
+                    let banner = format!(
+                        "FILMSTRIP {}F  SEAM {:.3}  STATIC {:.0}%",
+                        frames_rgba.len(),
+                        loop_seam_delta,
+                        static_frame_ratio * 100.0
+                    );
+                    let mut contact_sheet_rel_path = None;
+                    if let Ok((sw, sh, sheet_rgba)) =
+                        meerai_studio_core::qa::render_contact_sheet_rgba8(
+                            &frames_rgba,
+                            cols,
+                            cw,
+                            ch,
+                            Some(&banner),
+                        )
+                    {
+                        let sheet_png = meerai_studio_render::encode_rgba8_png(sw, sh, &sheet_rgba);
+                        let sha = sha256_hex(&sheet_png);
+                        match storage {
+                            StudioBrowserCaptureStorage::ProjectRenders => {
+                                let rel = format!("{STUDIO_RENDERS_DIR}/filmstrip_{}.png", &sha[..12]);
+                                let _ = write_file_atomic(&base_root.join(&rel), &sheet_png);
+                                contact_sheet_rel_path = Some(rel);
+                            }
+                            StudioBrowserCaptureStorage::EphemeralTmp => {
+                                let rel = format!("{EPHEMERAL_PROBE_REL_DIR}/filmstrip_{}.png", &sha[..12]);
+                                let _ = write_file_atomic(&base_root.join(&rel), &sheet_png);
+                                contact_sheet_rel_path = Some(rel);
+                            }
+                            StudioBrowserCaptureStorage::None => {}
+                        }
+                        if attach_images
+                            && inline_images.len() < 4
+                            && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                &sheet_png,
+                                Some("filmstrip.png".to_string()),
+                            )
+                        {
+                            inline_images.push(img);
+                        }
+                    }
+                    let mut onion_skin_rel_path = None;
+                    if use_onion_skin {
+                        let onion_inputs: Vec<(u32, u32, Vec<u8>)> = frames_rgba
+                            .iter()
+                            .map(|(_, fw, fh, rgba)| (*fw, *fh, rgba.clone()))
+                            .collect();
+                        if let Ok((ow, oh, onion_rgba)) =
+                            meerai_studio_core::qa::render_onion_skin_rgba8(&onion_inputs)
+                        {
+                            let onion_png =
+                                meerai_studio_render::encode_rgba8_png(ow, oh, &onion_rgba);
+                            let sha = sha256_hex(&onion_png);
+                            match storage {
+                                StudioBrowserCaptureStorage::ProjectRenders => {
+                                    let rel = format!("{STUDIO_RENDERS_DIR}/onion_{}.png", &sha[..12]);
+                                    let _ = write_file_atomic(&base_root.join(&rel), &onion_png);
+                                    onion_skin_rel_path = Some(rel);
+                                }
+                                StudioBrowserCaptureStorage::EphemeralTmp => {
+                                    let rel = format!("{EPHEMERAL_PROBE_REL_DIR}/onion_{}.png", &sha[..12]);
+                                    let _ = write_file_atomic(&base_root.join(&rel), &onion_png);
+                                    onion_skin_rel_path = Some(rel);
+                                }
+                                StudioBrowserCaptureStorage::None => {}
+                            }
+                            if attach_images
+                                && inline_images.len() < 4
+                                && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                    &onion_png,
+                                    Some("onion_skin.png".to_string()),
+                                )
+                            {
+                                inline_images.push(img);
+                            }
+                        }
+                    }
+                    Some(StudioBrowserFilmstripReport {
+                        frame_count: frames_rgba.len(),
+                        step_ticks: filmstrip_step_ticks,
+                        loop_seam_delta,
+                        static_frame_ratio,
+                        contact_sheet_rel_path,
+                        onion_skin_rel_path,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let audio_analysis = if capture_audio_ms > 0 {
+                let wait_expr = format!(
+                    "(async () => {{\
+                        if (!window.__MEERAI_AUDIO_TAP__) return null;\
+                        const snap = window.__MEERAI_AUDIO_TAP__.frameCount();\
+                        if (snap === 0) await new Promise(r => setTimeout(r, {capture_audio_ms}));\
+                        return window.__MEERAI_AUDIO_TAP__.drain();\
+                    }})()"
+                );
+                let val = cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({ "expression": wait_expr, "awaitPromise": true, "returnByValue": true }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|res| res.pointer("/result/value").cloned())
+                    .filter(|v| v.is_object());
+                if let Some(obj) = val
+                    && let Some(b64) = obj.get("pcm16Base64").and_then(Value::as_str)
+                    && !b64.is_empty()
+                    && let Ok(pcm_bytes) = BASE64.decode(b64)
+                    && pcm_bytes.len() >= 4
+                {
+                    let sample_rate = obj
+                        .get("sampleRate")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(44100) as u32;
+                    let channels = obj
+                        .get("channels")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(2)
+                        .clamp(1, 2) as u16;
+                    let samples: Vec<f32> = pcm_bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                        .collect();
+                    let wav = meerai_studio_core::audio::WavBuffer {
+                        sample_rate,
+                        channels,
+                        samples,
+                    };
+                    let report = meerai_studio_core::audio::analyze_audio(&wav);
+                    if attach_images && inline_images.len() < 4 {
+                        let (aw, ah, rgba) =
+                            meerai_studio_core::audio::render_audio_diagnostic_rgba8(
+                                &wav, &report, 640, 420,
+                            );
+                        let png = meerai_studio_render::encode_rgba8_png(aw, ah, &rgba);
+                        if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png,
+                            Some("live_webaudio_diagnostic.png".to_string()),
+                        ) {
+                            inline_images.push(img);
+                        }
+                    }
+                    Some(report)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            Ok(StudioBrowserProbeOutput {
+                report: StudioBrowserProbeReport {
+                    url,
+                    browser_path: binary_path,
+                    browser_source: status.source,
+                    console_errors: cdp.console_errors,
+                    console_warnings: cdp.console_warnings,
+                    page_exceptions: cdp.page_exceptions,
+                    captures,
+                    action_results,
+                    flicker_analysis,
+                    frame_time_report,
+                    filmstrip,
+                    audio_analysis,
+                },
+                inline_images,
             })
         }
         .await;
@@ -2355,6 +2804,444 @@ impl StudioEngine {
             server.shutdown();
         }
         probe_res
+    }
+
+    pub async fn probe_shader_with_images(
+        &self,
+        project_id: &str,
+        req: StudioShaderProbeRequest,
+        workspace_root: Option<&Path>,
+    ) -> Result<StudioShaderProbeOutput, StudioError> {
+        let project = self.get_project(project_id)?;
+        let base_root = workspace_root.unwrap_or_else(|| Path::new(&project.root_path));
+        let rel_path = req
+            .rel_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let source = if let Some(src) = req.source.as_deref() {
+            src.to_string()
+        } else if let Some(rel) = rel_path {
+            let full = crate::indexer::resolve_safe_path(&base_root.to_string_lossy(), rel)?;
+            fs::read_to_string(&full.path)?
+        } else {
+            return Err(StudioError::InvalidInput(
+                "provide either rel_path or source".to_string(),
+            ));
+        };
+        let lower_path = rel_path.unwrap_or_default().to_ascii_lowercase();
+        let kind = req
+            .kind
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| {
+                if lower_path.ends_with(".glsl")
+                    || lower_path.ends_with(".vert")
+                    || lower_path.ends_with(".frag")
+                    || lower_path.ends_with(".comp")
+                {
+                    "glsl".to_string()
+                } else {
+                    "wgsl".to_string()
+                }
+            });
+        let stage = req
+            .stage
+            .as_deref()
+            .and_then(meerai_studio_render::ShaderStageKind::parse)
+            .or_else(|| {
+                if lower_path.ends_with(".vert") {
+                    Some(meerai_studio_render::ShaderStageKind::Vertex)
+                } else if lower_path.ends_with(".comp") {
+                    Some(meerai_studio_render::ShaderStageKind::Compute)
+                } else if lower_path.ends_with(".frag") {
+                    Some(meerai_studio_render::ShaderStageKind::Fragment)
+                } else {
+                    None
+                }
+            });
+        let lang = if kind == "glsl" {
+            meerai_studio_render::ShaderLanguage::Glsl
+        } else {
+            meerai_studio_render::ShaderLanguage::Wgsl
+        };
+        let validation = meerai_studio_render::validate_shader(lang, stage, &source);
+        if !validation.valid {
+            return Ok(StudioShaderProbeOutput {
+                report: StudioShaderProbeReport {
+                    validation,
+                    visual_probe_status: "skipped_static_validation_failed".to_string(),
+                    console_errors: Vec::new(),
+                    pixel_health: None,
+                    temporal_delta: None,
+                    warnings: Vec::new(),
+                },
+                inline_images: Vec::new(),
+            });
+        }
+        if matches!(
+            stage,
+            Some(meerai_studio_render::ShaderStageKind::Vertex)
+                | Some(meerai_studio_render::ShaderStageKind::Compute)
+        ) {
+            return Ok(StudioShaderProbeOutput {
+                report: StudioShaderProbeReport {
+                    validation,
+                    visual_probe_status: "skipped_non_fragment_stage".to_string(),
+                    console_errors: Vec::new(),
+                    pixel_health: None,
+                    temporal_delta: None,
+                    warnings: Vec::new(),
+                },
+                inline_images: Vec::new(),
+            });
+        }
+        let status = self.browser_status();
+        let Some(binary_path) = status.binary_path.clone() else {
+            return Ok(StudioShaderProbeOutput {
+                report: StudioShaderProbeReport {
+                    validation,
+                    visual_probe_status: "skipped_no_chromium".to_string(),
+                    console_errors: Vec::new(),
+                    pixel_health: None,
+                    temporal_delta: None,
+                    warnings: Vec::new(),
+                },
+                inline_images: Vec::new(),
+            });
+        };
+
+        let width = req.width.clamp(256, 1024);
+        let height = req.height.clamp(256, 1024);
+        let times = if req.times.len() >= 4 {
+            [req.times[0], req.times[1], req.times[2], req.times[3]]
+        } else {
+            [0.0, 0.33, 0.66, 1.0]
+        };
+        let mut nonce = [0u8; 6];
+        let _ = getrandom::fill(&mut nonce);
+        let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp_dir = base_root.join(format!(".meerai/tmp/shader_probe_{hex}"));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let html = build_shader_sweep_html(&kind, &source, width, height, times);
+        let _ = write_file_atomic(&tmp_dir.join("index.html"), html.as_bytes());
+        let server = match LoopbackStaticServer::start(tmp_dir.clone()).await {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(err);
+            }
+        };
+        let target_url = format!("http://127.0.0.1:{}/", server.port);
+
+        let guard = match HeadlessBrowserGuard::launch(Path::new(&binary_path), width, height).await
+        {
+            Ok(g) => g,
+            Err(err) => {
+                server.shutdown();
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Ok(StudioShaderProbeOutput {
+                    report: StudioShaderProbeReport {
+                        validation,
+                        visual_probe_status: format!("browser_launch_failed: {err}"),
+                        console_errors: Vec::new(),
+                        pixel_health: None,
+                        temporal_delta: None,
+                        warnings: Vec::new(),
+                    },
+                    inline_images: Vec::new(),
+                });
+            }
+        };
+        let (guard, debug_port) = guard;
+        let run = async {
+            let mut cdp = CdpClient::connect_page(debug_port).await?;
+            let _ = cdp.call("Page.enable", json!({})).await?;
+            let _ = cdp.call("Runtime.enable", json!({})).await?;
+            let _ = cdp
+                .call(
+                    "Emulation.setDeviceMetricsOverride",
+                    json!({ "width": width, "height": height, "deviceScaleFactor": 1.0, "mobile": false }),
+                )
+                .await?;
+            let _ = cdp.call("Page.navigate", json!({ "url": target_url })).await?;
+            cdp.pump_until_load_or_timeout(LOAD_EVENT_TIMEOUT).await;
+            cdp.drain_events_for(Duration::from_millis(800)).await;
+            let state_val = cdp
+                .call(
+                    "Runtime.evaluate",
+                    json!({ "expression": "window.__SHADER_PROBE_STATUS__ || 'unknown'", "returnByValue": true }),
+                )
+                .await
+                .ok()
+                .and_then(|v| v.pointer("/result/value").and_then(Value::as_str).map(ToOwned::to_owned))
+                .unwrap_or_else(|| "unknown".to_string());
+            let shot = cdp
+                .call(
+                    "Page.captureScreenshot",
+                    json!({ "format": "png", "fromSurface": true }),
+                )
+                .await?;
+            let b64 = shot
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or_else(|| StudioError::Internal("missing shader probe screenshot".to_string()))?;
+            let png_bytes = BASE64
+                .decode(b64)
+                .map_err(|e| StudioError::Internal(format!("invalid shader screenshot base64: {e}")))?;
+            let decoded = crate::sprite_png::decode_png_rgba8(&png_bytes).ok();
+            let pixel_health = decoded.as_ref().and_then(|(pw, ph, rgba)| {
+                meerai_studio_core::qa::analyze_rgba8_pixel_health(*pw, *ph, rgba).ok()
+            });
+            let mut temporal_delta = None;
+            let mut warnings = Vec::new();
+            if state_val == "ok"
+                && let Some((pw, ph, rgba)) = decoded.as_ref()
+                && *pw >= 64
+                && *ph >= 64
+            {
+                let hw = pw / 2;
+                let hh = ph / 2;
+                let q = |qx: u32, qy: u32| {
+                    meerai_studio_core::qa::crop_rgba8(
+                        *pw,
+                        *ph,
+                        rgba,
+                        meerai_studio_core::qa::ImageCropRect {
+                            x: qx * hw,
+                            y: qy * hh,
+                            width: hw,
+                            height: hh,
+                        },
+                    )
+                    .ok()
+                };
+                if let Some((_, _, q0)) = q(0, 0) {
+                    let mut max_delta = 0.0f64;
+                    for (qx, qy) in [(1, 0), (0, 1), (1, 1)] {
+                        if let Some((_, _, qi)) = q(qx, qy)
+                            && let Ok(d) = meerai_studio_core::qa::compute_loop_seam_delta(
+                                hw, hh, &q0, hw, hh, &qi,
+                            )
+                        {
+                            max_delta = max_delta.max(d);
+                        }
+                    }
+                    temporal_delta = Some(max_delta);
+                    let time_span = (times[3] - times[0]).abs();
+                    if time_span > 1e-3 && max_delta < 0.001 {
+                        warnings.push("shader output is static across u_time sweep".to_string());
+                    }
+                }
+            }
+            let mut inline_images = Vec::new();
+            if req.attach_image.unwrap_or(true)
+                && state_val == "ok"
+                && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                    &png_bytes,
+                    Some("shader_sweep_2x2.png".to_string()),
+                )
+            {
+                inline_images.push(img);
+            }
+            Ok::<StudioShaderProbeOutput, StudioError>(StudioShaderProbeOutput {
+                report: StudioShaderProbeReport {
+                    validation: validation.clone(),
+                    visual_probe_status: state_val,
+                    console_errors: cdp.console_errors,
+                    pixel_health,
+                    temporal_delta,
+                    warnings,
+                },
+                inline_images,
+            })
+        }
+        .await;
+        guard.shutdown().await;
+        server.shutdown();
+        let _ = fs::remove_dir_all(&tmp_dir);
+        match run {
+            Ok(out) => Ok(out),
+            Err(err) => Ok(StudioShaderProbeOutput {
+                report: StudioShaderProbeReport {
+                    validation,
+                    visual_probe_status: format!("visual_probe_error: {err}"),
+                    console_errors: Vec::new(),
+                    pixel_health: None,
+                    temporal_delta: None,
+                    warnings: Vec::new(),
+                },
+                inline_images: Vec::new(),
+            }),
+        }
+    }
+}
+
+const WEBAUDIO_TAP_INIT_SCRIPT: &str = r#"(() => {
+  if (window.__MEERAI_AUDIO_TAP__) return;
+  const MAX_SAMPLES = 44100 * 5;
+  const chunks = [];
+  let totalFrames = 0;
+  let sampleRate = 44100;
+  let channels = 2;
+  const contexts = [];
+  const origConnect = AudioNode.prototype.connect;
+  function attachTap(ctx, dest) {
+    if (dest.__meeraiTapped) return;
+    dest.__meeraiTapped = true;
+    try {
+      sampleRate = ctx.sampleRate || 44100;
+      const proc = ctx.createScriptProcessor(1024, 2, 2);
+      proc.__meeraiBypass = true;
+      proc.onaudioprocess = (ev) => {
+        if (totalFrames >= MAX_SAMPLES) return;
+        const l = ev.inputBuffer.getChannelData(0);
+        const r = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : l;
+        const take = Math.min(l.length, MAX_SAMPLES - totalFrames);
+        const buf = new Int16Array(take * 2);
+        for (let i = 0; i < take; i++) {
+          const lv = Math.max(-1, Math.min(1, l[i]));
+          const rv = Math.max(-1, Math.min(1, r[i]));
+          buf[i * 2] = Math.round(lv * 32767);
+          buf[i * 2 + 1] = Math.round(rv * 32767);
+        }
+        chunks.push(buf);
+        totalFrames += take;
+      };
+      dest.__meeraiProc = proc;
+      origConnect.call(proc, dest);
+    } catch (_) {}
+  }
+  const OrigCtx = window.AudioContext || window.webkitAudioContext;
+  if (OrigCtx) {
+    const Wrapped = function(...args) {
+      const ctx = new OrigCtx(...args);
+      contexts.push(ctx);
+      attachTap(ctx, ctx.destination);
+      return ctx;
+    };
+    Wrapped.prototype = OrigCtx.prototype;
+    window.AudioContext = Wrapped;
+    if (window.webkitAudioContext) window.webkitAudioContext = Wrapped;
+  }
+  AudioNode.prototype.connect = function(target, ...rest) {
+    if (!this.__meeraiBypass && target && target.context && target === target.context.destination) {
+      attachTap(target.context, target);
+      if (target.__meeraiProc) {
+        try { origConnect.call(this, target.__meeraiProc); } catch (_) {}
+      }
+    }
+    return origConnect.call(this, target, ...rest);
+  };
+  const resumeAll = () => { for (const c of contexts) { try { if (c.state === 'suspended') c.resume(); } catch (_) {} } };
+  window.addEventListener('pointerdown', resumeAll, { passive: true });
+  window.addEventListener('keydown', resumeAll, { passive: true });
+  window.__MEERAI_AUDIO_TAP__ = {
+    frameCount: () => totalFrames,
+    drain: () => {
+      if (totalFrames === 0) return { sampleRate, channels, pcm16Base64: '' };
+      const bytes = new Uint8Array(totalFrames * 4);
+      let off = 0;
+      for (const ch of chunks) {
+        const u8 = new Uint8Array(ch.buffer, ch.byteOffset, ch.byteLength);
+        bytes.set(u8, off);
+        off += u8.byteLength;
+      }
+      chunks.length = 0;
+      totalFrames = 0;
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      return { sampleRate, channels, pcm16Base64: btoa(bin) };
+    }
+  };
+})();"#;
+
+fn build_shader_sweep_html(
+    kind: &str,
+    source: &str,
+    width: u32,
+    height: u32,
+    times: [f64; 4],
+) -> String {
+    let src_json = serde_json::to_string(source).unwrap_or_else(|_| "\"\"".to_string());
+    let times_json =
+        serde_json::to_string(&times).unwrap_or_else(|_| "[0,0.33,0.66,1]".to_string());
+    if kind == "glsl" {
+        format!(
+            "<!doctype html><html><body style='margin:0;background:#10141c;overflow:hidden'>\
+            <canvas id='c' width='{width}' height='{height}'></canvas>\
+            <script>\
+            window.__SHADER_PROBE_STATUS__='pending';\
+            const src={src_json};const times={times_json};\
+            const canvas=document.getElementById('c');\
+            const gl=canvas.getContext('webgl2');\
+            if(!gl){{window.__SHADER_PROBE_STATUS__='no_webgl2';}}else{{\
+              const vsSrc='#version 300 es\\nin vec2 p;out vec2 vUv;void main(){{vUv=p*0.5+0.5;gl_Position=vec4(p,0.0,1.0);}}';\
+              const comp=(t,s)=>{{const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){{throw new Error(gl.getShaderInfoLog(sh)||'compile failed');}}return sh;}};\
+              try{{\
+                const vs=comp(gl.VERTEX_SHADER,vsSrc);\
+                const fs=comp(gl.FRAGMENT_SHADER,src);\
+                const prog=gl.createProgram();gl.attachShader(prog,vs);gl.attachShader(prog,fs);gl.linkProgram(prog);\
+                if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(prog)||'link failed');\
+                gl.useProgram(prog);\
+                const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);\
+                gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);\
+                const loc=gl.getAttribLocation(prog,'p');if(loc>=0){{gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);}}\
+                const uTime=gl.getUniformLocation(prog,'u_time');\
+                const uRes=gl.getUniformLocation(prog,'u_resolution');\
+                const hw=Math.floor({width}/2),hh=Math.floor({height}/2);\
+                gl.enable(gl.SCISSOR_TEST);\
+                for(let i=0;i<4;i++){{\
+                  const x=(i%2)*hw,y=(1-Math.floor(i/2))*hh;\
+                  gl.viewport(x,y,hw,hh);gl.scissor(x,y,hw,hh);\
+                  if(uTime)gl.uniform1f(uTime,times[i]);\
+                  if(uRes)gl.uniform2f(uRes,hw,hh);\
+                  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);\
+                }}\
+                gl.disable(gl.SCISSOR_TEST);\
+                window.__SHADER_PROBE_STATUS__='ok';\
+              }}catch(e){{console.error(String(e));window.__SHADER_PROBE_STATUS__='incompatible_standalone_shader';}}\
+            }}\
+            </script></body></html>"
+        )
+    } else {
+        format!(
+            "<!doctype html><html><body style='margin:0;background:#10141c;overflow:hidden'>\
+            <canvas id='c' width='{width}' height='{height}'></canvas>\
+            <script type='module'>\
+            window.__SHADER_PROBE_STATUS__='pending';\
+            const src={src_json};const times={times_json};\
+            if(!navigator.gpu){{window.__SHADER_PROBE_STATUS__='no_webgpu';}}else{{\
+              try{{\
+                const adapter=await navigator.gpu.requestAdapter();\
+                if(!adapter)throw new Error('no adapter');\
+                const device=await adapter.requestDevice();\
+                const canvas=document.getElementById('c');\
+                const ctx=canvas.getContext('webgpu');\
+                const format=navigator.gpu.getPreferredCanvasFormat();\
+                ctx.configure({{device,format}});\
+                const mod=device.createShaderModule({{code:src}});\
+                const info=await mod.getCompilationInfo();\
+                const errs=info.messages.filter(m=>m.type==='error');\
+                if(errs.length>0)throw new Error(errs.map(m=>m.message).join('; '));\
+                const pipeline=device.createRenderPipeline({{layout:'auto',vertex:{{module:mod,entryPoint:'vs_main'}},fragment:{{module:mod,entryPoint:'fs_main',targets:[{{format}}]}}}});\
+                const hw=Math.floor({width}/2),hh=Math.floor({height}/2);\
+                const enc=device.createCommandEncoder();\
+                const pass=enc.beginRenderPass({{colorAttachments:[{{view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:{{r:0.06,g:0.08,b:0.11,a:1}},storeOp:'store'}}]}});\
+                pass.setPipeline(pipeline);\
+                for(let i=0;i<4;i++){{\
+                  const x=(i%2)*hw,y=Math.floor(i/2)*hh;\
+                  pass.setViewport(x,y,hw,hh,0,1);\
+                  pass.draw(3);\
+                }}\
+                pass.end();device.queue.submit([enc.finish()]);\
+                window.__SHADER_PROBE_STATUS__='ok';\
+              }}catch(e){{console.error(String(e));window.__SHADER_PROBE_STATUS__='incompatible_standalone_shader';}}\
+            }}\
+            </script></body></html>"
+        )
     }
 }
 

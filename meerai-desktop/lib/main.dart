@@ -17,6 +17,7 @@ import 'shell/meerai_shell.dart';
 import 'shell/notification_service.dart';
 import 'shell/tray_bridge.dart';
 import 'ui/settings_window.dart';
+import 'ui/widgets/composer_draft_store.dart';
 
 Future<void> _initializeDesktopServices(
   DaemonController controller,
@@ -61,6 +62,10 @@ Future<void> main(List<String> args) async {
   final desktopConfigRepo = DesktopConfigRepository(
     controller.paths.desktopConfigPath,
   );
+  final draftStore = ComposerDraftStore(
+    storagePath: controller.paths.composerDraftsPath,
+  );
+  await draftStore.load();
   DesktopConfig initialDesktopConfig = const DesktopConfig();
   String? configLoadError;
   try {
@@ -197,6 +202,7 @@ Future<void> main(List<String> args) async {
       attentionNotifier: attentionNotifier,
       initialDesktopConfig: initialDesktopConfig,
       desktopConfigRepository: desktopConfigRepo,
+      draftStore: draftStore,
       onModeChanged: (mode) {
         unawaited(
           _saveDesktopConfig(

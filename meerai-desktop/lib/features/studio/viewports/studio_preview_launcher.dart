@@ -22,8 +22,15 @@ Future<StudioLivePreviewStatus> launchStudioLivePreview(
   StudioApiClient client,
   String projectId, {
   String? dir,
+  bool build = false,
+  bool operatorConfirmed = false,
 }) async {
-  final status = await client.startLivePreview(projectId, dir: dir);
+  final status = await client.startLivePreview(
+    projectId,
+    dir: dir,
+    build: build,
+    operatorConfirmed: operatorConfirmed,
+  );
   final rawUrl = status.url;
   if (rawUrl != null && rawUrl.isNotEmpty) {
     final uri = Uri.tryParse(rawUrl);

@@ -11,10 +11,28 @@ pub enum RenderError {
     LimitExceeded(String),
 }
 
+fn default_tri_colors() -> [[u8; 3]; 3] {
+    [[186, 198, 218]; 3]
+}
+
+fn default_metallic() -> f32 {
+    0.15
+}
+
+fn default_roughness() -> f32 {
+    0.55
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeshTriangle {
     pub v: [[f32; 3]; 3],
     pub n: [[f32; 3]; 3],
+    #[serde(default = "default_tri_colors")]
+    pub color: [[u8; 3]; 3],
+    #[serde(default = "default_metallic")]
+    pub metallic: f32,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,6 +40,26 @@ pub struct MeshGeometry {
     pub triangles: Vec<MeshTriangle>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    #[serde(default)]
+    pub has_material_colors: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeshGeometryHealth {
+    pub triangle_count: usize,
+    pub vertex_count: usize,
+    pub pass: bool,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub dimensions: [f32; 3],
+    pub floor_offset_y: f32,
+    pub nan_or_inf_vertices: usize,
+    pub degenerate_triangles: usize,
+    pub inverted_normal_triangles: usize,
+    pub open_boundary_edges: usize,
+    pub non_manifold_edges: usize,
+    pub is_watertight: bool,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +190,85 @@ pub fn inspect_gaussian_splat(
 }
 
 pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
+    let (triangles, _, has_material_colors) = extract_glb_raw_triangles(bytes)?;
+    Ok(normalize_mesh_geometry(triangles, has_material_colors))
+}
+
+pub fn analyze_glb_geometry_health(bytes: &[u8]) -> Result<MeshGeometryHealth, RenderError> {
+    let (triangles, has_normals, _) = extract_glb_raw_triangles(bytes)?;
+    Ok(compute_mesh_health(&triangles, has_normals))
+}
+
+fn linear_to_srgb_u8(val: f32) -> u8 {
+    let srgb = val.clamp(0.0, 1.0).powf(1.0 / 2.2);
+    (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn mul_rgb(a: [f32; 3], b: [f32; 3]) -> [u8; 3] {
+    [
+        linear_to_srgb_u8(a[0] * b[0]),
+        linear_to_srgb_u8(a[1] * b[1]),
+        linear_to_srgb_u8(a[2] * b[2]),
+    ]
+}
+
+fn read_vertex_colors_linear(
+    bin: &[u8],
+    accessors: &[serde_json::Value],
+    buffer_views: &[serde_json::Value],
+    idx: usize,
+) -> Option<Vec<[f32; 3]>> {
+    let acc = accessors.get(idx)?;
+    let kind = acc.get("type").and_then(|v| v.as_str())?;
+    let comps = match kind {
+        "VEC3" => 3usize,
+        "VEC4" => 4usize,
+        _ => return None,
+    };
+    let comp_type = acc.get("componentType").and_then(|v| v.as_u64())?;
+    let elem_bytes = match comp_type {
+        5121 => 1usize,
+        5123 => 2usize,
+        5126 => 4usize,
+        _ => return None,
+    };
+    let bv_idx = acc.get("bufferView").and_then(|v| v.as_u64())? as usize;
+    let bv = buffer_views.get(bv_idx)?;
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let min_stride = comps * elem_bytes;
+    let stride = bv
+        .get("byteStride")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(min_stride)
+        .max(min_stride);
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base.saturating_add(i.saturating_mul(stride));
+        if off.saturating_add(3 * elem_bytes) > bin.len() {
+            return None;
+        }
+        let mut rgb = [1.0f32; 3];
+        for (c, slot) in rgb.iter_mut().enumerate() {
+            let coff = off + c * elem_bytes;
+            *slot = match comp_type {
+                5121 => bin[coff] as f32 / 255.0,
+                5123 => u16::from_le_bytes([bin[coff], bin[coff + 1]]) as f32 / 65535.0,
+                5126 => {
+                    f32::from_le_bytes([bin[coff], bin[coff + 1], bin[coff + 2], bin[coff + 3]])
+                }
+                _ => 1.0,
+            }
+            .clamp(0.0, 1.0);
+        }
+        out.push(rgb);
+    }
+    Some(out)
+}
+
+fn extract_glb_raw_triangles(bytes: &[u8]) -> Result<(Vec<MeshTriangle>, bool, bool), RenderError> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err(RenderError::InvalidAsset("invalid GLB magic".to_string()));
     }
@@ -209,7 +326,10 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
         .and_then(|v| v.as_array())
         .ok_or_else(|| RenderError::InvalidAsset("GLB contains no bufferViews".to_string()))?;
 
+    let materials = doc.get("materials").and_then(|v| v.as_array());
     let mut triangles = Vec::new();
+    let mut saw_explicit_normals = false;
+    let mut has_material_colors = false;
     for mesh in meshes {
         let Some(prims) = mesh.get("primitives").and_then(|v| v.as_array()) else {
             continue;
@@ -226,6 +346,42 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
                 .get("NORMAL")
                 .and_then(|v| v.as_u64())
                 .and_then(|ni| read_vec3_f32(bin, accessors, buffer_views, ni as usize).ok());
+            if normals.is_some() {
+                saw_explicit_normals = true;
+            }
+            let vertex_colors = attrs
+                .get("COLOR_0")
+                .and_then(|v| v.as_u64())
+                .and_then(|ci| {
+                    read_vertex_colors_linear(bin, accessors, buffer_views, ci as usize)
+                });
+            let mut mat_rgb = [1.0f32, 1.0, 1.0];
+            let mut metallic = default_metallic();
+            let mut roughness = default_roughness();
+            if let Some(mat_idx) = prim.get("material").and_then(|v| v.as_u64())
+                && let Some(mat) = materials.and_then(|m| m.get(mat_idx as usize))
+                && let Some(pbr) = mat.get("pbrMetallicRoughness")
+            {
+                if let Some(factor) = pbr.get("baseColorFactor").and_then(|v| v.as_array())
+                    && factor.len() >= 3
+                {
+                    mat_rgb = [
+                        factor[0].as_f64().unwrap_or(1.0) as f32,
+                        factor[1].as_f64().unwrap_or(1.0) as f32,
+                        factor[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                    has_material_colors = true;
+                }
+                if let Some(m) = pbr.get("metallicFactor").and_then(|v| v.as_f64()) {
+                    metallic = (m as f32).clamp(0.0, 1.0);
+                }
+                if let Some(r) = pbr.get("roughnessFactor").and_then(|v| v.as_f64()) {
+                    roughness = (r as f32).clamp(0.05, 1.0);
+                }
+            }
+            if vertex_colors.is_some() {
+                has_material_colors = true;
+            }
             let indices = if let Some(ii) = prim.get("indices").and_then(|v| v.as_u64()) {
                 read_indices_u32(bin, accessors, buffer_views, ii as usize)?
             } else {
@@ -254,7 +410,29 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
                 } else {
                     [face_n, face_n, face_n]
                 };
-                triangles.push(MeshTriangle { v: [v0, v1, v2], n });
+                let color = if let Some(cs) = &vertex_colors
+                    && i0 < cs.len()
+                    && i1 < cs.len()
+                    && i2 < cs.len()
+                {
+                    [
+                        mul_rgb(mat_rgb, cs[i0]),
+                        mul_rgb(mat_rgb, cs[i1]),
+                        mul_rgb(mat_rgb, cs[i2]),
+                    ]
+                } else if has_material_colors {
+                    let c = mul_rgb(mat_rgb, [1.0, 1.0, 1.0]);
+                    [c, c, c]
+                } else {
+                    default_tri_colors()
+                };
+                triangles.push(MeshTriangle {
+                    v: [v0, v1, v2],
+                    n,
+                    color,
+                    metallic,
+                    roughness,
+                });
             }
         }
     }
@@ -263,13 +441,26 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
             "GLB contains no renderable triangles".to_string(),
         ));
     }
-    Ok(normalize_mesh_geometry(triangles))
+    Ok((triangles, saw_explicit_normals, has_material_colors))
 }
 
 pub fn extract_obj_geometry(raw: &str) -> Result<MeshGeometry, RenderError> {
+    let (triangles, _, has_material_colors) = extract_obj_raw_triangles(raw)?;
+    Ok(normalize_mesh_geometry(triangles, has_material_colors))
+}
+
+pub fn analyze_obj_geometry_health(raw: &str) -> Result<MeshGeometryHealth, RenderError> {
+    let (triangles, has_normals, _) = extract_obj_raw_triangles(raw)?;
+    Ok(compute_mesh_health(&triangles, has_normals))
+}
+
+fn extract_obj_raw_triangles(raw: &str) -> Result<(Vec<MeshTriangle>, bool, bool), RenderError> {
     let mut verts: Vec<[f32; 3]> = Vec::new();
+    let mut vcols: Vec<Option<[u8; 3]>> = Vec::new();
     let mut norms: Vec<[f32; 3]> = Vec::new();
     let mut triangles: Vec<MeshTriangle> = Vec::new();
+    let mut saw_explicit_normals = false;
+    let mut has_material_colors = false;
 
     for line in raw.lines() {
         let t = line.trim();
@@ -280,6 +471,21 @@ pub fn extract_obj_geometry(raw: &str) -> Result<MeshGeometry, RenderError> {
                 .collect();
             if p.len() >= 3 {
                 verts.push([p[0], p[1], p[2]]);
+                if p.len() >= 6 {
+                    let scale = if p[3] > 1.0 || p[4] > 1.0 || p[5] > 1.0 {
+                        1.0
+                    } else {
+                        255.0
+                    };
+                    vcols.push(Some([
+                        (p[3] * scale).round().clamp(0.0, 255.0) as u8,
+                        (p[4] * scale).round().clamp(0.0, 255.0) as u8,
+                        (p[5] * scale).round().clamp(0.0, 255.0) as u8,
+                    ]));
+                    has_material_colors = true;
+                } else {
+                    vcols.push(None);
+                }
             }
         } else if let Some(rest) = t.strip_prefix("vn ") {
             let p: Vec<f32> = rest
@@ -315,10 +521,20 @@ pub fn extract_obj_geometry(raw: &str) -> Result<MeshGeometry, RenderError> {
                 let (v0, n0) = (verts[refs[0].0], refs[0].1.map(|k| norms[k]));
                 let (v1, n1) = (verts[refs[i].0], refs[i].1.map(|k| norms[k]));
                 let (v2, n2) = (verts[refs[i + 1].0], refs[i + 1].1.map(|k| norms[k]));
+                if n0.is_some() && n1.is_some() && n2.is_some() {
+                    saw_explicit_normals = true;
+                }
+                let fallback = [186, 198, 218];
+                let c0 = vcols[refs[0].0].unwrap_or(fallback);
+                let c1 = vcols[refs[i].0].unwrap_or(fallback);
+                let c2 = vcols[refs[i + 1].0].unwrap_or(fallback);
                 let fnrm = compute_face_normal(v0, v1, v2);
                 triangles.push(MeshTriangle {
                     v: [v0, v1, v2],
                     n: [n0.unwrap_or(fnrm), n1.unwrap_or(fnrm), n2.unwrap_or(fnrm)],
+                    color: [c0, c1, c2],
+                    metallic: default_metallic(),
+                    roughness: default_roughness(),
                 });
             }
         }
@@ -328,7 +544,177 @@ pub fn extract_obj_geometry(raw: &str) -> Result<MeshGeometry, RenderError> {
             "OBJ contains no valid faces".to_string(),
         ));
     }
-    Ok(normalize_mesh_geometry(triangles))
+    Ok((triangles, saw_explicit_normals, has_material_colors))
+}
+
+fn quantize_pos(p: [f32; 3]) -> [i64; 3] {
+    [
+        (p[0] * 10_000.0).round() as i64,
+        (p[1] * 10_000.0).round() as i64,
+        (p[2] * 10_000.0).round() as i64,
+    ]
+}
+
+fn round4_f32(v: f32) -> f32 {
+    if v.is_finite() {
+        (v * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    }
+}
+
+fn compute_mesh_health(
+    triangles: &[MeshTriangle],
+    has_explicit_normals: bool,
+) -> MeshGeometryHealth {
+    let mut min_p = [f32::INFINITY; 3];
+    let mut max_p = [f32::NEG_INFINITY; 3];
+    let mut nan_or_inf = 0usize;
+    let mut degenerate = 0usize;
+    let mut inverted = 0usize;
+    let mut verts = std::collections::HashSet::<[i64; 3]>::new();
+    let mut edges = std::collections::HashMap::<([i64; 3], [i64; 3]), usize>::new();
+
+    for tri in triangles {
+        let mut finite_tri = true;
+        for v in &tri.v {
+            if !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
+                nan_or_inf += 1;
+                finite_tri = false;
+                continue;
+            }
+            for k in 0..3 {
+                min_p[k] = min_p[k].min(v[k]);
+                max_p[k] = max_p[k].max(v[k]);
+            }
+            verts.insert(quantize_pos(*v));
+        }
+        if !finite_tri {
+            continue;
+        }
+        let ab = [
+            tri.v[1][0] - tri.v[0][0],
+            tri.v[1][1] - tri.v[0][1],
+            tri.v[1][2] - tri.v[0][2],
+        ];
+        let ac = [
+            tri.v[2][0] - tri.v[0][0],
+            tri.v[2][1] - tri.v[0][1],
+            tri.v[2][2] - tri.v[0][2],
+        ];
+        let cx = ab[1] * ac[2] - ab[2] * ac[1];
+        let cy = ab[2] * ac[0] - ab[0] * ac[2];
+        let cz = ab[0] * ac[1] - ab[1] * ac[0];
+        let double_area = (cx * cx + cy * cy + cz * cz).sqrt();
+        if double_area < 2e-10 {
+            degenerate += 1;
+        } else if has_explicit_normals {
+            let fnrm = [cx / double_area, cy / double_area, cz / double_area];
+            let avg_n = [
+                (tri.n[0][0] + tri.n[1][0] + tri.n[2][0]) / 3.0,
+                (tri.n[0][1] + tri.n[1][1] + tri.n[2][1]) / 3.0,
+                (tri.n[0][2] + tri.n[1][2] + tri.n[2][2]) / 3.0,
+            ];
+            let nlen = (avg_n[0] * avg_n[0] + avg_n[1] * avg_n[1] + avg_n[2] * avg_n[2]).sqrt();
+            if nlen > 1e-5 {
+                let dot = (avg_n[0] * fnrm[0] + avg_n[1] * fnrm[1] + avg_n[2] * fnrm[2]) / nlen;
+                if dot < -0.05 {
+                    inverted += 1;
+                }
+            }
+        }
+        let q = [
+            quantize_pos(tri.v[0]),
+            quantize_pos(tri.v[1]),
+            quantize_pos(tri.v[2]),
+        ];
+        for (a, b) in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+            if a == b {
+                continue;
+            }
+            let key = if a <= b { (a, b) } else { (b, a) };
+            *edges.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    if !min_p[0].is_finite() {
+        min_p = [0.0; 3];
+        max_p = [0.0; 3];
+    }
+    let bounds_min = [
+        round4_f32(min_p[0]),
+        round4_f32(min_p[1]),
+        round4_f32(min_p[2]),
+    ];
+    let bounds_max = [
+        round4_f32(max_p[0]),
+        round4_f32(max_p[1]),
+        round4_f32(max_p[2]),
+    ];
+    let dimensions = [
+        round4_f32(bounds_max[0] - bounds_min[0]),
+        round4_f32(bounds_max[1] - bounds_min[1]),
+        round4_f32(bounds_max[2] - bounds_min[2]),
+    ];
+    let open_boundary_edges = edges.values().filter(|&&c| c == 1).count();
+    let non_manifold_edges = edges.values().filter(|&&c| c > 2).count();
+    let is_watertight =
+        open_boundary_edges == 0 && non_manifold_edges == 0 && !triangles.is_empty();
+
+    let mut warnings = Vec::new();
+    let mut hard_fail = false;
+    if triangles.is_empty() {
+        hard_fail = true;
+        warnings.push("mesh has zero triangles".to_string());
+    }
+    if nan_or_inf > 0 {
+        hard_fail = true;
+        warnings.push(format!("{nan_or_inf} NaN/Inf vertex coordinate(s)"));
+    }
+    if inverted > triangles.len() / 10 && inverted > 0 {
+        hard_fail = true;
+        warnings.push(format!(
+            "{inverted} triangle(s) have inverted vertex normals"
+        ));
+    } else if inverted > 0 {
+        warnings.push(format!(
+            "{inverted} triangle(s) have inverted vertex normals"
+        ));
+    }
+    if degenerate > 0 {
+        warnings.push(format!("{degenerate} degenerate zero-area triangle(s)"));
+    }
+    if open_boundary_edges > 0 {
+        warnings.push(format!(
+            "{open_boundary_edges} open boundary edge(s) (non-watertight)"
+        ));
+    }
+    if non_manifold_edges > 0 {
+        warnings.push(format!("{non_manifold_edges} non-manifold edge(s)"));
+    }
+    if bounds_min[1].abs() > 0.05 {
+        warnings.push(format!(
+            "mesh bottom sits at y={:.3} (offset from y=0 floor plane)",
+            bounds_min[1]
+        ));
+    }
+
+    MeshGeometryHealth {
+        triangle_count: triangles.len(),
+        vertex_count: verts.len(),
+        pass: !hard_fail,
+        bounds_min,
+        bounds_max,
+        dimensions,
+        floor_offset_y: bounds_min[1],
+        nan_or_inf_vertices: nan_or_inf,
+        degenerate_triangles: degenerate,
+        inverted_normal_triangles: inverted,
+        open_boundary_edges,
+        non_manifold_edges,
+        is_watertight,
+        warnings,
+    }
 }
 
 fn resolve_obj_index(idx: isize, len: usize) -> Option<usize> {
@@ -472,7 +858,10 @@ fn compute_face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn normalize_mesh_geometry(mut triangles: Vec<MeshTriangle>) -> MeshGeometry {
+fn normalize_mesh_geometry(
+    mut triangles: Vec<MeshTriangle>,
+    has_material_colors: bool,
+) -> MeshGeometry {
     let mut min_p = [f32::INFINITY; 3];
     let mut max_p = [f32::NEG_INFINITY; 3];
     for tri in &triangles {
@@ -508,5 +897,6 @@ fn normalize_mesh_geometry(mut triangles: Vec<MeshTriangle>) -> MeshGeometry {
         triangles,
         bounds_min: out_min,
         bounds_max: out_max,
+        has_material_colors,
     }
 }

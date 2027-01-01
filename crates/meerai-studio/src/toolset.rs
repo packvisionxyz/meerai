@@ -38,6 +38,7 @@ pub struct StudioToolset {
     modules: HashSet<StudioModule>,
     read_only: bool,
     workspace_root: Option<PathBuf>,
+    verification_tools_used: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 impl StudioToolset {
@@ -54,6 +55,7 @@ impl StudioToolset {
             modules,
             read_only: false,
             workspace_root: None,
+            verification_tools_used: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
     }
 
@@ -78,7 +80,31 @@ impl StudioToolset {
             modules: modules.into_iter().collect(),
             read_only: false,
             workspace_root: None,
+            verification_tools_used: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
+    }
+
+    fn record_verification_tool(&self, fn_name: &str) {
+        if matches!(
+            fn_name,
+            "studio_browser_probe"
+                | "studio_inspect_image"
+                | "studio_compare_renders"
+                | "studio_inspect_3d"
+                | "studio_probe_shader"
+                | "studio_validate_shader"
+                | "studio_inspect_audio"
+                | "studio_inspect_video"
+        ) && let Ok(mut used) = self.verification_tools_used.lock()
+        {
+            used.insert(fn_name.to_string());
+        }
+    }
+
+    fn has_used_multimodal_verification(&self) -> bool {
+        self.verification_tools_used
+            .lock()
+            .is_ok_and(|used| !used.is_empty())
     }
 
     pub fn with_read_only(mut self, read_only: bool) -> Self {
@@ -155,11 +181,16 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_migrate_project",
-                "Inspect or apply Studio project migrations with a safety checkpoint and LLM merge guidance.",
+                "Inspect or apply Studio project migrations with a safety checkpoint, LLM merge guidance, and optional scoped git commit for merged_paths.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "apply": {"type": "boolean"}
+                        "apply": {"type": "boolean"},
+                        "acknowledge_template_version": {"type": "boolean"},
+                        "merged_paths": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        }
                     }
                 }),
             ),
@@ -184,13 +215,82 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_inspect_3d",
-                "Inspect a .glb, .obj, .ply, or .spz 3D asset inside the project and return node, mesh, material, animation, or splat counts.",
+                "Inspect a .glb, .obj, .ply, or .spz 3D asset, returning metadata, world-space geometry_health, and an optional 6-angle labeled contact sheet PNG.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "rel_path": {"type": "string"}
+                        "rel_path": {"type": "string"},
+                        "render_contact_sheet": {"type": "boolean", "description": "When true, render an ephemeral 6-angle labeled contact sheet PNG and attach it inline (allowed in readonly)."},
+                        "render_mode": {"type": "string", "enum": ["beauty", "clay", "wireframe", "normal", "depth"], "description": "Render pass for contact sheet (default beauty). Providing this implies render_contact_sheet=true."},
+                        "cell_size": {"type": "integer", "description": "Cell dimension in px for contact sheet (96-384, default 192)."},
+                        "colorway": {"type": "string", "description": "Optional neutral colorway tint (cobalt, amber, emerald, obsidian)."}
                     },
                     "required": ["rel_path"]
+                }),
+            ),
+            tool_def(
+                "studio_inspect_image",
+                "Inspect a project image (.png/.webp/.jpg/.gif), run pixel-health checks (voids, black borders, dark blocks, entropy, saturation, aliasing), optionally crop or overlay a coordinate grid, and attach it inline.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "attach_image": {"type": "boolean", "description": "Attach image inline for visual inspection (default true)."},
+                        "crop": {
+                            "type": "object",
+                            "description": "Optional pixel crop rect for 1:1 zoom inspection.",
+                            "properties": {
+                                "x": {"type": "integer"},
+                                "y": {"type": "integer"},
+                                "width": {"type": "integer"},
+                                "height": {"type": "integer"}
+                            },
+                            "required": ["x", "y", "width", "height"]
+                        },
+                        "grid_overlay": {"type": "boolean", "description": "Overlay labeled A1..F4 coordinate grid and pixel rulers on the inline image."}
+                    },
+                    "required": ["rel_path"],
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "studio_compare_renders",
+                "Compare a baseline/reference image against a candidate render (SSIM, PSNR, luminance/saturation delta, palette L1 distance) with optional crop and coordinate grid, and attach a 3-panel REF/ACTUAL/DIFF PNG.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "baseline_rel_path": {"type": "string"},
+                        "candidate_rel_path": {"type": "string"},
+                        "threshold": {"type": "integer", "description": "Per-channel diff threshold 0-255 (default 12)."},
+                        "attach_image": {"type": "boolean", "description": "Attach diff sheet (or both raw images if non-PNG without ffmpeg) inline (default true)."},
+                        "crop": {
+                            "type": "object",
+                            "description": "Optional pixel crop rect applied to both images before comparison.",
+                            "properties": {
+                                "x": {"type": "integer"},
+                                "y": {"type": "integer"},
+                                "width": {"type": "integer"},
+                                "height": {"type": "integer"}
+                            },
+                            "required": ["x", "y", "width", "height"]
+                        },
+                        "grid_overlay": {"type": "boolean", "description": "Overlay labeled A1..F4 coordinate grid on the diff sheet."}
+                    },
+                    "required": ["baseline_rel_path", "candidate_rel_path"],
+                    "additionalProperties": false
+                }),
+            ),
+            tool_def(
+                "studio_inspect_audio",
+                "Analyze a project audio file (.wav directly; .mp3/.ogg/.flac/.m4a via optional ffmpeg) for LUFS, peak, clipping, silence, DC, phase, centroid, and loop seam, and attach a 2D spectrogram + waveform diagnostic PNG.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "attach_image": {"type": "boolean", "description": "Attach diagnostic spectrogram/waveform PNG inline (default true)."}
+                    },
+                    "required": ["rel_path"],
+                    "additionalProperties": false
                 }),
             ),
             tool_def(
@@ -588,7 +688,8 @@ impl StudioToolset {
                         "verdict": {"type": "string", "enum": ["approve", "request_changes", "escalate"]},
                         "summary": {"type": "string"},
                         "feedback": {"type": "array", "items": {"type": "string"}},
-                        "target_role": {"type": "string"}
+                        "target_role": {"type": "string"},
+                        "unverified_reason": {"type": "string", "description": "Required only when approving a visual/3D/shader/audio CR without running multimodal inspection tools because tooling is unavailable."}
                     },
                     "required": ["change_request_id", "verdict", "summary"]
                 }),
@@ -841,7 +942,14 @@ impl StudioToolset {
                         "mobile": {"type": "boolean", "description": "Enable mobile viewport emulation (default false)."},
                         "burst_frames": {"type": "integer", "description": "Capture 4-30 consecutive frames for temporal flicker and tile-pop analysis."},
                         "measure_frame_times_ms": {"type": "integer", "description": "Measure requestAnimationFrame deltas for 100-5000 ms to grade p99 and hitches."},
-                        "target_fps": {"type": "number", "description": "Target frame rate for frame-time budget grading (15-240, default 60)."}
+                        "target_fps": {"type": "number", "description": "Target frame rate for frame-time budget grading (15-240, default 60)."},
+                        "attach_images": {"type": "boolean", "description": "Attach captured screenshot(s) or contact sheet inline for VLM inspection (default true)."},
+                        "contact_sheet": {"type": "boolean", "description": "Stitch multiple camera captures into one labeled contact sheet PNG (default true)."},
+                        "filmstrip_frames": {"type": "integer", "description": "Capture 2-12 deterministic animation frames into a labeled filmstrip + loop-seam check."},
+                        "filmstrip_step_ticks": {"type": "integer", "description": "Simulation ticks between filmstrip frames (default 6)."},
+                        "onion_skin": {"type": "boolean", "description": "Render and attach a tinted onion-skin motion-arc composite when filmstrip_frames >= 2 (default true)."},
+                        "grid_overlay": {"type": "boolean", "description": "Overlay labeled A1..F4 coordinate grid and pixel rulers on inline probe images."},
+                        "capture_audio_ms": {"type": "integer", "description": "Capture live WebAudio output (100-5000 ms) via destination tap, run DSP analysis, and attach 2D spectrogram PNG."}
                     }
                 }),
             ),
@@ -907,11 +1015,12 @@ impl StudioToolset {
         if self.has_module(StudioModule::Audio) {
             defs.push(tool_def(
                 "studio_audio_bounce",
-                "Bounce a DAW project spec to WAV with LUFS metrics.",
+                "Bounce a DAW project spec to WAV with LUFS/DSP health metrics and an optional 2D spectrogram diagnostic PNG.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "raw_daw": {"type": "string"}
+                        "raw_daw": {"type": "string"},
+                        "attach_image": {"type": "boolean", "description": "Attach diagnostic spectrogram/waveform PNG inline (default true)."}
                     },
                     "required": ["raw_daw"]
                 }),
@@ -1021,6 +1130,23 @@ impl StudioToolset {
                     }
                 }),
             ));
+            defs.push(tool_def(
+                "studio_probe_shader",
+                "Validate a WGSL/GLSL shader with naga and optionally render a headless 2x2 time-sweep PNG with pixel-health checks.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "source": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["wgsl", "glsl"]},
+                        "stage": {"type": "string", "enum": ["vertex", "fragment", "compute"]},
+                        "times": {"type": "array", "items": {"type": "number"}},
+                        "width": {"type": "integer"},
+                        "height": {"type": "integer"},
+                        "attach_image": {"type": "boolean"}
+                    }
+                }),
+            ));
         }
 
         if self.has_module(StudioModule::Game)
@@ -1031,11 +1157,15 @@ impl StudioToolset {
         {
             defs.push(tool_def(
                 "studio_capture_turntable",
-                "Render a 6-angle 3D turntable into studio/renders/ and record snapshot entries.",
+                "Render a 6-angle 3D turntable into studio/renders/, record snapshots, and attach a labeled contact sheet PNG.",
                 json!({
                     "type": "object",
                     "properties": {
                         "asset_id": {"type": "string"},
+                        "rel_path": {"type": "string"},
+                        "render_mode": {"type": "string", "enum": ["beauty", "clay", "wireframe", "normal", "depth"]},
+                        "contact_sheet": {"type": "boolean"},
+                        "attach_image": {"type": "boolean"},
                         "scene_spec": {
                             "type": "object",
                             "properties": {
@@ -1060,8 +1190,7 @@ impl StudioToolset {
                         },
                         "width": {"type": "integer"},
                         "height": {"type": "integer"}
-                    },
-                    "required": ["scene_spec"]
+                    }
                 }),
             ));
         }
@@ -1285,6 +1414,42 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
         )
 }
 
+fn diff_requires_multimodal_evidence(paths: &[&str]) -> bool {
+    const EXTS: [&str; 15] = [
+        ".wgsl",
+        ".glsl",
+        ".vert",
+        ".frag",
+        ".glb",
+        ".obj",
+        ".wav",
+        ".mp3",
+        ".ogg",
+        ".svg",
+        ".png",
+        ".webp",
+        ".vfx.json",
+        ".pixelspec.json",
+        ".daw.json",
+    ];
+    const PREFIXES: [&str; 9] = [
+        "src/render/",
+        "src/hud/",
+        "src/ui/",
+        "src/audio/",
+        "assets/models/",
+        "assets/sprites/",
+        "assets/vfx/",
+        "assets/audio/",
+        "studio/renders/",
+    ];
+    paths.iter().any(|raw| {
+        let lower = raw.replace('\\', "/").to_ascii_lowercase();
+        EXTS.iter().any(|ext| lower.ends_with(ext))
+            || PREFIXES.iter().any(|pref| lower.starts_with(pref))
+    })
+}
+
 pub fn studio_lazy_toolset(engine: StudioEngine, project_id: impl Into<String>) -> LazyToolset {
     LazyToolset::new(Box::new(StudioToolset::new(engine, project_id)))
 }
@@ -1424,11 +1589,682 @@ impl Toolset for StudioToolset {
             .await
             {
                 Ok(out) => {
+                    self.record_verification_tool("studio_inspect_video");
                     let text = serde_json::to_string_pretty(&out.report)
                         .unwrap_or_else(|_| "{}".to_string());
                     Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(out.images))
                 }
                 Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+            };
+        }
+        if fn_name == "studio_browser_probe" {
+            let req = match serde_json::from_value::<crate::StudioBrowserProbeRequest>(parsed) {
+                Ok(req) => req,
+                Err(err) => {
+                    return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                        "invalid browser probe request: {err}"
+                    ))));
+                }
+            };
+            return match self
+                .engine
+                .probe_browser_url_with_images(
+                    &self.project_id,
+                    req,
+                    self.workspace_root.as_deref(),
+                    self.read_only,
+                )
+                .await
+            {
+                Ok(out) => {
+                    self.record_verification_tool("studio_browser_probe");
+                    let text = serde_json::to_value(&out.report)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(out.inline_images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio_probe_shader" {
+            let req = match serde_json::from_value::<crate::StudioShaderProbeRequest>(parsed) {
+                Ok(req) => req,
+                Err(err) => {
+                    return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                        "invalid shader probe request: {err}"
+                    ))));
+                }
+            };
+            return match self
+                .engine
+                .probe_shader_with_images(&self.project_id, req, self.workspace_root.as_deref())
+                .await
+            {
+                Ok(out) => {
+                    self.record_verification_tool("studio_probe_shader");
+                    let text = serde_json::to_value(&out.report)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(out.inline_images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio_inspect_image" {
+            let rel = parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if rel.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "rel_path is required".to_string(),
+                )));
+            }
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let grid_overlay = parsed
+                .get("grid_overlay")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let crop_rect = parsed.get("crop").and_then(|v| {
+                serde_json::from_value::<meerai_studio_core::qa::ImageCropRect>(v.clone()).ok()
+            });
+            let root = match self.workspace_root.as_deref() {
+                Some(ws) => ws.to_path_buf(),
+                None => match self.engine.get_project(&self.project_id) {
+                    Ok(proj) => PathBuf::from(proj.root_path),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                },
+            };
+            let safe = match crate::indexer::resolve_safe_path(&root.to_string_lossy(), rel) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let ffmpeg = self
+                .engine
+                .data_dir()
+                .and_then(|dd| crate::visual_qa::resolve_project_ffmpeg(&root, dd));
+            let mut note: Option<String> = None;
+            let decoded = crate::visual_qa::decode_image_file_rgba8(&safe.path, ffmpeg.as_deref());
+            let mut images = Vec::new();
+            let pixel_health = match decoded {
+                Ok((w, h, rgba)) => {
+                    let (dw, dh, mut work_rgba) = if let Some(crop) = crop_rect {
+                        match meerai_studio_core::qa::crop_rgba8(w, h, &rgba, crop) {
+                            Ok(c) => c,
+                            Err(err) => {
+                                return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string())));
+                            }
+                        }
+                    } else {
+                        (w, h, rgba)
+                    };
+                    let health =
+                        meerai_studio_core::qa::analyze_rgba8_pixel_health(dw, dh, &work_rgba).ok();
+                    if attach && (crop_rect.is_some() || grid_overlay) {
+                        if grid_overlay {
+                            meerai_studio_core::qa::draw_coordinate_grid_overlay_rgba8(
+                                dw,
+                                dh,
+                                &mut work_rgba,
+                            );
+                        }
+                        let png = meerai_studio_render::encode_rgba8_png(dw, dh, &work_rgba);
+                        if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png,
+                            Some(format!("inspect_{rel}")),
+                        ) {
+                            images.push(img);
+                        }
+                    }
+                    health
+                }
+                Err(err) => {
+                    note = Some(err);
+                    None
+                }
+            };
+            if attach && images.is_empty() {
+                match crate::visual_qa::load_raw_tool_image(&safe.path, Some(rel.to_string())) {
+                    Ok(img) => images.push(img),
+                    Err(err) => {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(err)));
+                    }
+                }
+            }
+            self.record_verification_tool("studio_inspect_image");
+            let body = json!({
+                "rel_path": rel,
+                "pixel_health": pixel_health,
+                "note": note,
+            });
+            return Ok(ToolRun::from_output(ToolOutput::Text(body.to_string())).with_images(images));
+        }
+        if fn_name == "studio_compare_renders" {
+            let base_rel = parsed
+                .get("baseline_rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let cand_rel = parsed
+                .get("candidate_rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if base_rel.is_empty() || cand_rel.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "baseline_rel_path and candidate_rel_path are required".to_string(),
+                )));
+            }
+            let threshold = parsed
+                .get("threshold")
+                .and_then(Value::as_u64)
+                .unwrap_or(12)
+                .min(255) as u8;
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let grid_overlay = parsed
+                .get("grid_overlay")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let crop_rect = parsed.get("crop").and_then(|v| {
+                serde_json::from_value::<meerai_studio_core::qa::ImageCropRect>(v.clone()).ok()
+            });
+            let root = match self.workspace_root.as_deref() {
+                Some(ws) => ws.to_path_buf(),
+                None => match self.engine.get_project(&self.project_id) {
+                    Ok(proj) => PathBuf::from(proj.root_path),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                },
+            };
+            let root_s = root.to_string_lossy();
+            let base_safe = match crate::indexer::resolve_safe_path(&root_s, base_rel) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let cand_safe = match crate::indexer::resolve_safe_path(&root_s, cand_rel) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let ffmpeg = self
+                .engine
+                .data_dir()
+                .and_then(|dd| crate::visual_qa::resolve_project_ffmpeg(&root, dd));
+            let base_dec =
+                crate::visual_qa::decode_image_file_rgba8(&base_safe.path, ffmpeg.as_deref());
+            let cand_dec =
+                crate::visual_qa::decode_image_file_rgba8(&cand_safe.path, ffmpeg.as_deref());
+            return match (base_dec, cand_dec) {
+                (Ok((bw, bh, b_rgba)), Ok((cw, ch, c_rgba))) => {
+                    let (bw, bh, b_rgba) = if let Some(crop) = crop_rect {
+                        match meerai_studio_core::qa::crop_rgba8(bw, bh, &b_rgba, crop) {
+                            Ok(c) => c,
+                            Err(err) => {
+                                return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string())));
+                            }
+                        }
+                    } else {
+                        (bw, bh, b_rgba)
+                    };
+                    let (cw, ch, c_rgba) = if let Some(crop) = crop_rect {
+                        match meerai_studio_core::qa::crop_rgba8(cw, ch, &c_rgba, crop) {
+                            Ok(c) => c,
+                            Err(err) => {
+                                return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string())));
+                            }
+                        }
+                    } else {
+                        (cw, ch, c_rgba)
+                    };
+                    let report = meerai_studio_core::qa::compare_rgba8_visual(
+                        bw, bh, &b_rgba, cw, ch, &c_rgba, threshold,
+                    );
+                    match report {
+                        Ok(rep) => {
+                            let mut images = Vec::new();
+                            if attach
+                                && let Ok((dw, dh, mut diff_rgba)) =
+                                    meerai_studio_core::qa::render_visual_diff_sheet_rgba8(
+                                        bw, bh, &b_rgba, cw, ch, &c_rgba, threshold,
+                                    )
+                            {
+                                if grid_overlay {
+                                    meerai_studio_core::qa::draw_coordinate_grid_overlay_rgba8(
+                                        dw,
+                                        dh,
+                                        &mut diff_rgba,
+                                    );
+                                }
+                                let png =
+                                    meerai_studio_render::encode_rgba8_png(dw, dh, &diff_rgba);
+                                if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                    &png,
+                                    Some("visual_diff_sheet.png".to_string()),
+                                ) {
+                                    images.push(img);
+                                }
+                            }
+                            self.record_verification_tool("studio_compare_renders");
+                            let text = serde_json::to_value(&rep)
+                                .unwrap_or_else(|_| json!({}))
+                                .to_string();
+                            Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(images))
+                        }
+                        Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                    }
+                }
+                (Err(b_err), c_res) => {
+                    let mut images = Vec::new();
+                    if attach {
+                        if let Ok(img) = crate::visual_qa::load_raw_tool_image(
+                            &base_safe.path,
+                            Some(base_rel.to_string()),
+                        ) {
+                            images.push(img);
+                        }
+                        if let Ok(img) = crate::visual_qa::load_raw_tool_image(
+                            &cand_safe.path,
+                            Some(cand_rel.to_string()),
+                        ) {
+                            images.push(img);
+                        }
+                    }
+                    let note = match c_res {
+                        Ok(_) => b_err,
+                        Err(c_err) => format!("{b_err}; {c_err}"),
+                    };
+                    let body = json!({
+                        "baseline_rel_path": base_rel,
+                        "candidate_rel_path": cand_rel,
+                        "metrics_available": false,
+                        "note": format!("{note}; attached raw images for direct visual comparison"),
+                    });
+                    Ok(
+                        ToolRun::from_output(ToolOutput::Text(body.to_string()))
+                            .with_images(images),
+                    )
+                }
+                (Ok(_), Err(c_err)) => {
+                    let mut images = Vec::new();
+                    if attach {
+                        if let Ok(img) = crate::visual_qa::load_raw_tool_image(
+                            &base_safe.path,
+                            Some(base_rel.to_string()),
+                        ) {
+                            images.push(img);
+                        }
+                        if let Ok(img) = crate::visual_qa::load_raw_tool_image(
+                            &cand_safe.path,
+                            Some(cand_rel.to_string()),
+                        ) {
+                            images.push(img);
+                        }
+                    }
+                    let body = json!({
+                        "baseline_rel_path": base_rel,
+                        "candidate_rel_path": cand_rel,
+                        "metrics_available": false,
+                        "note": format!("{c_err}; attached raw images for direct visual comparison"),
+                    });
+                    Ok(
+                        ToolRun::from_output(ToolOutput::Text(body.to_string()))
+                            .with_images(images),
+                    )
+                }
+            };
+        }
+        if fn_name == "studio_inspect_audio" {
+            let rel = parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if rel.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "rel_path is required".to_string(),
+                )));
+            }
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let root = match self.workspace_root.as_deref() {
+                Some(ws) => ws.to_path_buf(),
+                None => match self.engine.get_project(&self.project_id) {
+                    Ok(proj) => PathBuf::from(proj.root_path),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                },
+            };
+            let safe = match crate::indexer::resolve_safe_path(&root.to_string_lossy(), rel) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let ffmpeg = self
+                .engine
+                .data_dir()
+                .and_then(|dd| crate::visual_qa::resolve_project_ffmpeg(&root, dd));
+            return match crate::visual_qa::decode_wav_or_ffmpeg(&safe.path, ffmpeg.as_deref()) {
+                Ok(wav) => {
+                    let report = meerai_studio_core::audio::analyze_audio(&wav);
+                    let mut images = Vec::new();
+                    if attach {
+                        let (cw, ch, rgba) =
+                            meerai_studio_core::audio::render_audio_diagnostic_rgba8(
+                                &wav, &report, 640, 420,
+                            );
+                        let png = meerai_studio_render::encode_rgba8_png(cw, ch, &rgba);
+                        if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png,
+                            Some("audio_diagnostic.png".to_string()),
+                        ) {
+                            images.push(img);
+                        }
+                    }
+                    let text = serde_json::to_value(&report)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    self.record_verification_tool("studio_inspect_audio");
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+            };
+        }
+        if fn_name == "studio_inspect_3d" {
+            let rel = parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if rel.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "rel_path is required".to_string(),
+                )));
+            }
+            let root = match self.workspace_root.as_deref() {
+                Some(ws) => ws.to_path_buf(),
+                None => match self.engine.get_project(&self.project_id) {
+                    Ok(proj) => PathBuf::from(proj.root_path),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                },
+            };
+            let safe = match crate::indexer::resolve_safe_path(&root.to_string_lossy(), rel) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let bytes = match std::fs::read(&safe.path) {
+                Ok(b) => b,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let explicit_mode = parsed.get("render_mode").and_then(Value::as_str);
+            let want_sheet = parsed
+                .get("render_contact_sheet")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || explicit_mode.is_some();
+            let mode = explicit_mode
+                .and_then(meerai_studio_render::RenderPassMode::parse)
+                .unwrap_or(meerai_studio_render::RenderPassMode::Beauty);
+            let cell_size = parsed
+                .get("cell_size")
+                .and_then(Value::as_u64)
+                .unwrap_or(192)
+                .clamp(96, 384) as u32;
+            let colorway = parsed
+                .get("colorway")
+                .and_then(Value::as_str)
+                .unwrap_or("cobalt");
+            let lower = rel.to_ascii_lowercase();
+            let mut images = Vec::new();
+            let out_val = if lower.ends_with(".glb") {
+                let summary = match meerai_studio_render::inspect_glb(&bytes) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                };
+                let health = meerai_studio_render::analyze_glb_geometry_health(&bytes).ok();
+                if want_sheet
+                    && let Ok(geom) = meerai_studio_render::extract_glb_geometry(&bytes)
+                    && let Ok(png) = meerai_studio_render::render_mesh_contact_sheet_png(
+                        &geom,
+                        mode,
+                        [14, 18, 26],
+                        colorway,
+                        cell_size,
+                        cell_size,
+                        Some(&format!(
+                            "GLB {}  MODE: {}",
+                            rel.rsplit('/').next().unwrap_or(rel),
+                            mode.as_str().to_ascii_uppercase()
+                        )),
+                    )
+                    && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some(format!("mesh_contact_{}.png", mode.as_str())),
+                    )
+                {
+                    images.push(img);
+                }
+                let mut v = serde_json::to_value(summary).unwrap_or(json!({}));
+                if let Some(h) = health
+                    && let Some(obj) = v.as_object_mut()
+                {
+                    obj.insert(
+                        "geometry_health".to_string(),
+                        serde_json::to_value(h).unwrap_or(json!({})),
+                    );
+                }
+                v
+            } else if lower.ends_with(".obj") {
+                let text = match std::str::from_utf8(&bytes) {
+                    Ok(t) => t,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                };
+                let summary = match meerai_studio_render::inspect_obj(text) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                };
+                let health = meerai_studio_render::analyze_obj_geometry_health(text).ok();
+                if want_sheet
+                    && let Ok(geom) = meerai_studio_render::extract_obj_geometry(text)
+                    && let Ok(png) = meerai_studio_render::render_mesh_contact_sheet_png(
+                        &geom,
+                        mode,
+                        [14, 18, 26],
+                        colorway,
+                        cell_size,
+                        cell_size,
+                        Some(&format!(
+                            "OBJ {}  MODE: {}",
+                            rel.rsplit('/').next().unwrap_or(rel),
+                            mode.as_str().to_ascii_uppercase()
+                        )),
+                    )
+                    && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some(format!("mesh_contact_{}.png", mode.as_str())),
+                    )
+                {
+                    images.push(img);
+                }
+                let mut v = serde_json::to_value(summary).unwrap_or(json!({}));
+                if let Some(h) = health
+                    && let Some(obj) = v.as_object_mut()
+                {
+                    obj.insert(
+                        "geometry_health".to_string(),
+                        serde_json::to_value(h).unwrap_or(json!({})),
+                    );
+                }
+                v
+            } else if lower.ends_with(".spz") || lower.ends_with(".ply") {
+                let fmt = if lower.ends_with(".spz") {
+                    "spz"
+                } else {
+                    "ply"
+                };
+                match meerai_studio_render::inspect_gaussian_splat(fmt, &bytes) {
+                    Ok(s) => serde_json::to_value(s).unwrap_or(json!({})),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                }
+            } else {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                    "unsupported 3D format for '{rel}' (expected .glb, .obj, .ply, or .spz)"
+                ))));
+            };
+            self.record_verification_tool("studio_inspect_3d");
+            return Ok(
+                ToolRun::from_output(ToolOutput::Text(out_val.to_string())).with_images(images)
+            );
+        }
+        if fn_name == "studio_capture_turntable" {
+            let asset_id = parsed
+                .get("asset_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let rel_path = parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let scene_spec = match parsed.get("scene_spec").cloned() {
+                Some(val) if !val.is_null() => {
+                    match serde_json::from_value::<meerai_studio_render::Scene3dSpec>(val) {
+                        Ok(spec) => Some(spec),
+                        Err(err) => {
+                            return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                                "invalid scene_spec: {err}"
+                            ))));
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let render_mode = parsed
+                .get("render_mode")
+                .and_then(Value::as_str)
+                .and_then(meerai_studio_render::RenderPassMode::parse)
+                .unwrap_or(meerai_studio_render::RenderPassMode::Beauty);
+            let want_sheet = parsed
+                .get("contact_sheet")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let width = parsed.get("width").and_then(Value::as_u64).unwrap_or(512) as u32;
+            let height = parsed.get("height").and_then(Value::as_u64).unwrap_or(512) as u32;
+            let engine = self.engine.clone();
+            let project_id = self.project_id.clone();
+            let res = match tokio::task::spawn_blocking(move || {
+                engine.capture_turntable_with_options(
+                    &project_id,
+                    asset_id.as_deref(),
+                    rel_path.as_deref(),
+                    scene_spec.as_ref(),
+                    render_mode,
+                    want_sheet,
+                    width,
+                    height,
+                )
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            return match res {
+                Ok((records, sheet_png)) => {
+                    let mut images = Vec::new();
+                    if attach
+                        && let Some(png) = sheet_png
+                        && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png,
+                            Some("turntable_contact_sheet.png".to_string()),
+                        )
+                    {
+                        images.push(img);
+                    }
+                    let body = json!({ "snapshots": records }).to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(body)).with_images(images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio_audio_bounce" {
+            let raw = parsed
+                .get("raw_daw")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return match self
+                .engine
+                .bounce_daw_project(&self.project_id, None, Some(raw), None)
+            {
+                Ok(out) => {
+                    let mut images = Vec::new();
+                    if attach
+                        && let Ok(project) = self.engine.get_project(&self.project_id)
+                        && let Ok(daw) = meerai_studio_core::audio::parse_daw_project(raw)
+                    {
+                        let mut clip_buffers = std::collections::BTreeMap::new();
+                        for track in &daw.tracks {
+                            for clip in &track.clips {
+                                if clip_buffers.contains_key(&clip.asset_rel_path) {
+                                    continue;
+                                }
+                                if let Ok(safe) = crate::indexer::resolve_safe_path(
+                                    &project.root_path,
+                                    &clip.asset_rel_path,
+                                ) && let Ok(bytes) = std::fs::read(&safe.path)
+                                    && let Ok(wav) = meerai_studio_core::audio::decode_wav(&bytes)
+                                {
+                                    clip_buffers.insert(clip.asset_rel_path.clone(), wav);
+                                }
+                            }
+                        }
+                        if let Ok(bounced) =
+                            meerai_studio_core::audio::bounce_daw_to_wav(&daw, &clip_buffers)
+                            && let Ok(wav) =
+                                meerai_studio_core::audio::decode_wav(&bounced.wav_bytes)
+                        {
+                            let (cw, ch, rgba) =
+                                meerai_studio_core::audio::render_audio_diagnostic_rgba8(
+                                    &wav,
+                                    &out.analysis,
+                                    640,
+                                    420,
+                                );
+                            let png = meerai_studio_render::encode_rgba8_png(cw, ch, &rgba);
+                            if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                &png,
+                                Some("audio_bounce_diagnostic.png".to_string()),
+                            ) {
+                                images.push(img);
+                            }
+                        }
+                    }
+                    let body = json!({
+                        "wav_size_bytes": out.wav_size_bytes,
+                        "sha256": out.sha256,
+                        "integrated_lufs": out.analysis.integrated_lufs,
+                        "true_peak_dbtp": out.analysis.true_peak_dbtp,
+                        "health": out.analysis.health,
+                    })
+                    .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(body)).with_images(images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
             };
         }
         let result: Result<Value, String> = (async {
@@ -1665,13 +2501,36 @@ impl Toolset for StudioToolset {
                         .get("apply")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    let acknowledge_template_version = parsed
+                        .get("acknowledge_template_version")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let merged_paths = parsed
+                        .get("merged_paths")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     let engine = self.engine.clone();
                     let project_id = self.project_id.clone();
-                    tokio::task::spawn_blocking(move || engine.migrate_project(&project_id, apply))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(|report| serde_json::to_value(report).unwrap_or(json!({})))
-                        .map_err(|e| e.to_string())
+                    tokio::task::spawn_blocking(move || {
+                        engine.migrate_project_with_options(
+                            &project_id,
+                            crate::StudioMigrateOptions {
+                                apply,
+                                acknowledge_template_version,
+                                merged_paths,
+                            },
+                        )
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|report| serde_json::to_value(report).unwrap_or(json!({})))
+                    .map_err(|e| e.to_string())
                 }
                 "studio_list_board" => {
                     let milestone_id = parsed
@@ -3393,6 +4252,28 @@ impl Toolset for StudioToolset {
                             Err(err) => return Err(err.to_string()),
                         };
                         let resolved_cr_id = cr.id.as_str();
+                        let unverified_reason = parsed
+                            .get("unverified_reason")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if verdict == StudioReviewVerdict::Approved
+                            && self.read_only
+                            && unverified_reason.is_empty()
+                            && !self.has_used_multimodal_verification()
+                        {
+                            let changed_paths: Vec<String> = self
+                                .engine
+                                .diff_change_request(&self.project_id, resolved_cr_id, false)
+                                .map(|d| d.files.into_iter().map(|f| f.path).collect())
+                                .unwrap_or_default();
+                            let refs: Vec<&str> = changed_paths.iter().map(String::as_str).collect();
+                            if diff_requires_multimodal_evidence(&refs) {
+                                return Err(
+                                    "evidence gate: this CR modifies visual, 3D, shader, or audio files; run at least one inspection tool (studio_browser_probe, studio_compare_renders, studio_inspect_image, studio_inspect_3d, studio_probe_shader, or studio_inspect_audio) before approving, pass unverified_reason only if tooling is unavailable, or escalate".to_string(),
+                                );
+                            }
+                        }
                         let outcome = StudioCrReviewOutcome {
                             verdict,
                             summary: summary.to_string(),
@@ -3533,23 +4414,6 @@ impl Toolset for StudioToolset {
                     self.engine
                         .export_timeline_otio(&self.project_id, None, Some(raw))
                         .map(|otio_json| json!({ "otio_json": otio_json }))
-                        .map_err(|e| e.to_string())
-                }
-                "studio_audio_bounce" => {
-                    let raw = parsed
-                        .get("raw_daw")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    self.engine
-                        .bounce_daw_project(&self.project_id, None, Some(raw), None)
-                        .map(|out| {
-                            json!({
-                                "wav_size_bytes": out.wav_size_bytes,
-                                "sha256": out.sha256,
-                                "integrated_lufs": out.analysis.integrated_lufs,
-                                "true_peak_dbtp": out.analysis.true_peak_dbtp,
-                            })
-                        })
                         .map_err(|e| e.to_string())
                 }
                 "studio_design_audit" => {
@@ -3864,23 +4728,6 @@ impl Toolset for StudioToolset {
                     .list_snapshots(&self.project_id, 50)
                     .map(|snaps| json!({ "snapshots": snaps }))
                     .map_err(|e| e.to_string()),
-                "studio_browser_probe" => {
-                    match serde_json::from_value::<crate::StudioBrowserProbeRequest>(parsed.clone())
-                    {
-                        Err(err) => Err(format!("invalid browser probe request: {err}")),
-                        Ok(req) => self
-                            .engine
-                            .probe_browser_url_with_root(
-                                &self.project_id,
-                                req,
-                                self.workspace_root.as_deref(),
-                                self.read_only,
-                            )
-                            .await
-                            .map(|report| serde_json::to_value(report).unwrap_or(json!({})))
-                            .map_err(|e| e.to_string()),
-                    }
-                }
                 "studio_validate_shader" => {
                     let rel_path = parsed
                         .get("rel_path")
@@ -3963,91 +4810,6 @@ impl Toolset for StudioToolset {
                             other => Err(format!("unsupported shader/vfx kind '{other}'")),
                         }
                     })
-                }
-                "studio_capture_turntable" => {
-                    let asset_id = parsed
-                        .get("asset_id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned);
-                    let spec_val = parsed
-                        .get("scene_spec")
-                        .cloned()
-                        .ok_or_else(|| "scene_spec is required".to_string());
-                    let width = parsed
-                        .get("width")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(512) as u32;
-                    let height = parsed
-                        .get("height")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(512) as u32;
-                    match spec_val {
-                        Err(err) => Err(err),
-                        Ok(val) => {
-                            match serde_json::from_value::<meerai_studio_render::Scene3dSpec>(val) {
-                                Err(err) => Err(format!("invalid scene_spec: {err}")),
-                                Ok(scene_spec) => {
-                                    let engine = self.engine.clone();
-                                    let project_id = self.project_id.clone();
-                                    tokio::task::spawn_blocking(move || {
-                                        engine.capture_turntable_snapshots(
-                                            &project_id,
-                                            asset_id.as_deref(),
-                                            &scene_spec,
-                                            width,
-                                            height,
-                                        )
-                                    })
-                                    .await
-                                    .map_err(|e| e.to_string())?
-                                    .map(|records| json!({ "snapshots": records }))
-                                    .map_err(|e| e.to_string())
-                                }
-                            }
-                        }
-                    }
-                }
-                "studio_inspect_3d" => {
-                    let rel = parsed
-                        .get("rel_path")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .trim();
-                    if rel.is_empty() {
-                        Err("rel_path is required".to_string())
-                    } else {
-                        let project = self
-                            .engine
-                            .get_project(&self.project_id)
-                            .map_err(|e| e.to_string())?;
-                        let full = crate::indexer::resolve_safe_path(&project.root_path, rel)
-                            .map_err(|e| e.to_string())?;
-                        let bytes = std::fs::read(&full.path).map_err(|e| e.to_string())?;
-                        let lower = rel.to_ascii_lowercase();
-                        if lower.ends_with(".glb") {
-                            meerai_studio_render::inspect_glb(&bytes)
-                                .map(|s| serde_json::to_value(s).unwrap_or(json!({})))
-                                .map_err(|e| e.to_string())
-                        } else if lower.ends_with(".obj") {
-                            let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-                            meerai_studio_render::inspect_obj(text)
-                                .map(|s| serde_json::to_value(s).unwrap_or(json!({})))
-                                .map_err(|e| e.to_string())
-                        } else if lower.ends_with(".spz") || lower.ends_with(".ply") {
-                            let fmt = if lower.ends_with(".spz") {
-                                "spz"
-                            } else {
-                                "ply"
-                            };
-                            meerai_studio_render::inspect_gaussian_splat(fmt, &bytes)
-                                .map(|s| serde_json::to_value(s).unwrap_or(json!({})))
-                                .map_err(|e| e.to_string())
-                        } else {
-                            Err(format!("unsupported 3D format for '{rel}' (expected .glb, .obj, .ply, or .spz)"))
-                        }
-                    }
                 }
                 "studio_apply_codegen" => {
                     let runtime = parsed.get("target_runtime").and_then(Value::as_str);
@@ -4156,7 +4918,12 @@ impl Toolset for StudioToolset {
         })
         .await;
         match result {
-            Ok(val) => Ok(ToolRun::from_output(ToolOutput::Text(val.to_string()))),
+            Ok(val) => {
+                if fn_name == "studio_validate_shader" {
+                    self.record_verification_tool(fn_name);
+                }
+                Ok(ToolRun::from_output(ToolOutput::Text(val.to_string())))
+            }
             Err(msg) => Ok(ToolRun::from_output(ToolOutput::Fail(msg))),
         }
     }
@@ -6142,5 +6909,262 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(refused_create, ToolOutput::Fail(ref s) if s.contains("already applied")));
+    }
+
+    #[tokio::test]
+    async fn readonly_multimodal_qa_tools_return_oracles_and_inline_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "MultimodalQA".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game, StudioModule::Audio]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let mut img_a = vec![0u8; 64 * 64 * 4];
+        let mut img_b = vec![0u8; 64 * 64 * 4];
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let i = ((y * 64 + x) * 4) as usize;
+                img_a[i] = ((x * 4) % 255) as u8;
+                img_a[i + 1] = ((y * 4) % 255) as u8;
+                img_a[i + 2] = 160;
+                img_a[i + 3] = 255;
+                img_b[i] = img_a[i].saturating_sub(60);
+                img_b[i + 1] = img_a[i + 1];
+                img_b[i + 2] = 80;
+                img_b[i + 3] = 255;
+            }
+        }
+        std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
+        std::fs::write(
+            dir.path().join("studio/renders/baseline/ref.png"),
+            meerai_studio_render::encode_rgba8_png(64, 64, &img_a),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("studio/renders/baseline/cand.png"),
+            meerai_studio_render::encode_rgba8_png(64, 64, &img_b),
+        )
+        .unwrap();
+
+        let sr = 44100u32;
+        let samples: Vec<f32> = (0..11025)
+            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.4)
+            .collect();
+        let wav_bytes =
+            meerai_studio_core::audio::encode_wav_pcm16(&meerai_studio_core::audio::WavBuffer {
+                sample_rate: sr,
+                channels: 1,
+                samples,
+            });
+        std::fs::create_dir_all(dir.path().join("assets/audio")).unwrap();
+        std::fs::write(dir.path().join("assets/audio/cue.wav"), wav_bytes).unwrap();
+
+        let obj = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nf 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        std::fs::create_dir_all(dir.path().join("assets/models")).unwrap();
+        std::fs::write(dir.path().join("assets/models/cube.obj"), obj).unwrap();
+
+        let ro = StudioToolset::new(engine, &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true)
+            .with_workspace_root(dir.path().to_path_buf());
+
+        let img_run = ro
+            .invoke_structured(
+                "studio_inspect_image",
+                r#"{"rel_path":"studio/renders/baseline/ref.png"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(img_run.images.len(), 1);
+        assert!(matches!(img_run.output, ToolOutput::Text(ref s) if s.contains("\"pass\":true")));
+
+        let cmp_run = ro
+            .invoke_structured(
+                "studio_compare_renders",
+                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cmp_run.images.len(), 1);
+        assert!(
+            matches!(cmp_run.output, ToolOutput::Text(ref s) if s.contains("palette_l1_distance"))
+        );
+
+        let aud_run = ro
+            .invoke_structured(
+                "studio_inspect_audio",
+                r#"{"rel_path":"assets/audio/cue.wav"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(aud_run.images.len(), 1);
+        assert!(
+            matches!(aud_run.output, ToolOutput::Text(ref s) if s.contains("spectral_centroid_hz"))
+        );
+
+        let mesh_run = ro
+            .invoke_structured(
+                "studio_inspect_3d",
+                r#"{"rel_path":"assets/models/cube.obj","render_contact_sheet":true,"render_mode":"wireframe"}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mesh_run.images.len(), 1);
+        assert!(
+            matches!(mesh_run.output, ToolOutput::Text(ref s) if s.contains("\"is_watertight\":true"))
+        );
+
+        let bad_shader = ro
+            .invoke_structured(
+                "studio_probe_shader",
+                r#"{"kind":"wgsl","source":"fn broken("}"#,
+            )
+            .await
+            .unwrap();
+        assert!(bad_shader.images.is_empty());
+        assert!(
+            matches!(bad_shader.output, ToolOutput::Text(ref s) if s.contains("skipped_static_validation_failed"))
+        );
+
+        let template_wgsl = include_str!("../templates/rust-gpu/src/shader.wgsl");
+        let wgsl_report = meerai_studio_render::validate_wgsl(template_wgsl);
+        assert!(
+            wgsl_report.valid,
+            "template shader invalid: {wgsl_report:?}"
+        );
+
+        let crop_grid = ro
+            .invoke_structured(
+                "studio_inspect_image",
+                r#"{"rel_path":"studio/renders/baseline/ref.png","crop":{"x":8,"y":8,"width":32,"height":32},"grid_overlay":true}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(crop_grid.images.len(), 1);
+        assert!(
+            matches!(crop_grid.output, ToolOutput::Text(ref s) if s.contains("\"width\":32") && s.contains("largest_dark_block_ratio"))
+        );
+
+        let cmp_grid = ro
+            .invoke_structured(
+                "studio_compare_renders",
+                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png","crop":{"x":0,"y":0,"width":32,"height":32},"grid_overlay":true}"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cmp_grid.images.len(), 1);
+        assert!(
+            matches!(cmp_grid.output, ToolOutput::Text(ref s) if s.contains("\"compared_width\":32"))
+        );
+    }
+
+    #[tokio::test]
+    async fn evidence_gate_blocks_blind_approval_of_visual_cr_until_inspected() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/render")).unwrap();
+        std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "EvidenceGate".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let base_cp = engine
+            .create_checkpoint(
+                &proj.id,
+                "base".to_string(),
+                Some("base".to_string()),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        std::fs::write(
+            dir.path().join("src/render/scene.ts"),
+            "export const ok = true;\n",
+        )
+        .unwrap();
+        let img = vec![140u8; 32 * 32 * 4];
+        std::fs::write(
+            dir.path().join("studio/renders/baseline/frame.png"),
+            meerai_studio_render::encode_rgba8_png(32, 32, &img),
+        )
+        .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Update scene render",
+                "Adjust lighting",
+                vec!["Scene renders".to_string()],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    base_checkpoint_id: Some(Some(base_cp.id)),
+                    owned_paths: Some(vec!["src/render/scene.ts".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let ro = StudioToolset::new(engine, &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true)
+            .with_workspace_root(dir.path().to_path_buf());
+
+        let blocked = ro
+            .invoke(
+                "studio_submit_cr_review",
+                &json!({
+                    "change_request_id": cr.id,
+                    "verdict": "approve",
+                    "summary": "Looks good from code reading"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(blocked, ToolOutput::Fail(ref s) if s.contains("evidence gate")));
+
+        let _ = ro
+            .invoke_structured(
+                "studio_inspect_image",
+                r#"{"rel_path":"studio/renders/baseline/frame.png"}"#,
+            )
+            .await
+            .unwrap();
+
+        let allowed = ro
+            .invoke(
+                "studio_submit_cr_review",
+                &json!({
+                    "change_request_id": cr.id,
+                    "verdict": "approve",
+                    "summary": "Inspected live frame"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(allowed, ToolOutput::Text(ref s) if s.contains("\"approved\"")));
     }
 }

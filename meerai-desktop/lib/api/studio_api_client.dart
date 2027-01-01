@@ -278,6 +278,123 @@ class StudioProjectInfo {
   }
 }
 
+class StudioMigrationItemInfo {
+  const StudioMigrationItemInfo({
+    required this.kind,
+    required this.action,
+    required this.relPath,
+    required this.summary,
+    this.guidance,
+    required this.applied,
+  });
+
+  final String kind;
+  final String action;
+  final String relPath;
+  final String summary;
+  final String? guidance;
+  final bool applied;
+
+  bool get isLlmMergeRequired => action == 'llm_merge_required';
+
+  factory StudioMigrationItemInfo.fromJson(Map<String, dynamic> json) {
+    return StudioMigrationItemInfo(
+      kind: json['kind']?.toString() ?? '',
+      action: json['action']?.toString() ?? 'auto_apply',
+      relPath: json['relPath']?.toString() ?? '',
+      summary: json['summary']?.toString() ?? '',
+      guidance: json['guidance']?.toString(),
+      applied: json['applied'] == true,
+    );
+  }
+}
+
+class StudioMigrationReportInfo {
+  const StudioMigrationReportInfo({
+    required this.projectId,
+    required this.fromVersion,
+    required this.toVersion,
+    this.targetRuntime,
+    this.fromTemplateVersion,
+    this.toTemplateVersion,
+    required this.upToDate,
+    required this.dryRun,
+    this.checkpointId,
+    this.commitSha,
+    required this.items,
+    required this.activeBuiltinSkills,
+  });
+
+  final String projectId;
+  final int fromVersion;
+  final int toVersion;
+  final String? targetRuntime;
+  final int? fromTemplateVersion;
+  final int? toTemplateVersion;
+  final bool upToDate;
+  final bool dryRun;
+  final String? checkpointId;
+  final String? commitSha;
+  final List<StudioMigrationItemInfo> items;
+  final List<String> activeBuiltinSkills;
+
+  List<StudioMigrationItemInfo> get pendingItems =>
+      items.where((item) => !item.applied).toList(growable: false);
+
+  bool get hasLlmMergeItems =>
+      pendingItems.any((item) => item.isLlmMergeRequired);
+
+  String get versionKey =>
+      '$fromVersion->$toVersion|${targetRuntime ?? ''}:${fromTemplateVersion ?? 0}->${toTemplateVersion ?? 0}';
+
+  factory StudioMigrationReportInfo.fromJson(Map<String, dynamic> json) {
+    final rawItems = json['items'] as List<dynamic>? ?? const [];
+    final rawSkills = json['activeBuiltinSkills'] as List<dynamic>? ?? const [];
+    return StudioMigrationReportInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      fromVersion: (json['fromVersion'] as num?)?.toInt() ?? 1,
+      toVersion: (json['toVersion'] as num?)?.toInt() ?? 1,
+      targetRuntime: json['targetRuntime']?.toString(),
+      fromTemplateVersion: (json['fromTemplateVersion'] as num?)?.toInt(),
+      toTemplateVersion: (json['toTemplateVersion'] as num?)?.toInt(),
+      upToDate: json['upToDate'] == true,
+      dryRun: json['dryRun'] == true,
+      checkpointId: json['checkpointId']?.toString(),
+      commitSha: json['commitSha']?.toString(),
+      items: rawItems
+          .whereType<Map>()
+          .map(
+            (e) =>
+                StudioMigrationItemInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+      activeBuiltinSkills: rawSkills.map((e) => e.toString()).toList(),
+    );
+  }
+}
+
+class StudioMigrateProjectResult {
+  const StudioMigrateProjectResult({
+    required this.report,
+    this.directorThreadId,
+  });
+
+  final StudioMigrationReportInfo report;
+  final String? directorThreadId;
+
+  factory StudioMigrateProjectResult.fromJson(Map<String, dynamic> json) {
+    final reportJson = json['report'];
+    return StudioMigrateProjectResult(
+      report: StudioMigrationReportInfo.fromJson(
+        reportJson is Map
+            ? Map<String, dynamic>.from(reportJson)
+            : const <String, dynamic>{},
+      ),
+      directorThreadId: json['directorThreadId']?.toString(),
+    );
+  }
+}
+
 class StudioOpenProjectResult {
   const StudioOpenProjectResult({
     required this.status,
@@ -285,6 +402,7 @@ class StudioOpenProjectResult {
     required this.suggestedName,
     required this.hasManifest,
     this.project,
+    this.migration,
   });
 
   final String status;
@@ -292,11 +410,13 @@ class StudioOpenProjectResult {
   final String suggestedName;
   final bool hasManifest;
   final StudioProjectInfo? project;
+  final StudioMigrationReportInfo? migration;
 
   bool get needsSetup => status == 'needs_setup';
 
   factory StudioOpenProjectResult.fromJson(Map<String, dynamic> json) {
     final projectJson = json['project'];
+    final migrationJson = json['migration'];
     return StudioOpenProjectResult(
       status: json['status']?.toString() ?? 'needs_setup',
       rootPath: json['rootPath']?.toString() ?? '',
@@ -304,6 +424,11 @@ class StudioOpenProjectResult {
       hasManifest: json['hasManifest'] == true,
       project: projectJson is Map
           ? StudioProjectInfo.fromJson(Map<String, dynamic>.from(projectJson))
+          : null,
+      migration: migrationJson is Map
+          ? StudioMigrationReportInfo.fromJson(
+              Map<String, dynamic>.from(migrationJson),
+            )
           : null,
     );
   }
@@ -642,6 +767,40 @@ class StudioApiClient
       'openProject',
     );
     return StudioOpenProjectResult.fromJson(json);
+  }
+
+  Future<StudioMigrationReportInfo> fetchProjectMigration(
+    String projectId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/migration',
+      ),
+      'fetchProjectMigration',
+    );
+    return StudioMigrationReportInfo.fromJson(json);
+  }
+
+  Future<StudioMigrateProjectResult> migrateProject(
+    String projectId, {
+    bool apply = true,
+    bool invokeDirector = true,
+    bool acknowledgeTemplateVersion = false,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/migrate',
+        body: {
+          'apply': apply,
+          'invokeDirector': invokeDirector,
+          'acknowledgeTemplateVersion': acknowledgeTemplateVersion,
+        },
+      ),
+      'migrateProject',
+    );
+    return StudioMigrateProjectResult.fromJson(json);
   }
 
   Future<StudioDirListing> listProjectFiles(
@@ -1675,13 +1834,14 @@ class StudioApiClient
 
   Future<StudioBinaryStatusInfo> installProjectBinary(
     String projectId,
-    String binaryId,
-  ) async {
+    String binaryId, {
+    bool forceUpdate = false,
+  }) async {
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries/${Uri.encodeComponent(binaryId)}/install',
-        body: const <String, dynamic>{},
+        body: {if (forceUpdate) 'forceUpdate': true},
         timeout: const Duration(seconds: 150),
       ),
       'installProjectBinary',
@@ -3842,12 +4002,19 @@ class StudioApiClient
   Future<StudioLivePreviewStatus> startLivePreview(
     String projectId, {
     String? dir,
+    bool build = false,
+    bool operatorConfirmed = false,
   }) async {
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview/start',
-        body: {if (dir != null && dir.isNotEmpty) 'dir': dir},
+        body: {
+          if (dir != null && dir.isNotEmpty) 'dir': dir,
+          if (build) 'build': true,
+          if (operatorConfirmed) 'operatorConfirmed': true,
+        },
+        timeout: build ? const Duration(seconds: 310) : null,
       ),
       'startLivePreview',
     );
@@ -5541,6 +5708,7 @@ class StudioLivePreviewStatus {
     this.url,
     this.dir,
     this.availableDirs = const [],
+    this.buildCommand,
     this.startedAtMs,
   });
 
@@ -5548,10 +5716,12 @@ class StudioLivePreviewStatus {
   final String? url;
   final String? dir;
   final List<String> availableDirs;
+  final String? buildCommand;
   final int? startedAtMs;
 
   factory StudioLivePreviewStatus.fromJson(Map<String, dynamic> json) {
     final rawDirs = json['availableDirs'];
+    final rawBuild = json['buildCommand']?.toString().trim();
     return StudioLivePreviewStatus(
       running: json['running'] == true,
       url: json['url']?.toString(),
@@ -5559,6 +5729,7 @@ class StudioLivePreviewStatus {
       availableDirs: rawDirs is List
           ? rawDirs.map((e) => e.toString()).toList(growable: false)
           : const [],
+      buildCommand: (rawBuild != null && rawBuild.isNotEmpty) ? rawBuild : null,
       startedAtMs: (json['startedAtMs'] as num?)?.toInt(),
     );
   }

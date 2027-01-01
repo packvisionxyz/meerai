@@ -2865,6 +2865,7 @@ dependencies = [
 name = "meerai-studio-render"
 version = "0.4.1"
 dependencies = [
+ "miniz_oxide",
  "naga",
  "serde",
  "serde_json",

@@ -27,10 +27,50 @@ const initialQuality = (params.get('quality') as QualityTier) || 'med';
 const seed = Number.parseInt(params.get('seed') || '42', 10) || 42;
 const rng = mulberry32(seed);
 
+function createProceduralNoiseTexture(size: number, contrast: number, seedOffset: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const localRng = mulberry32(seed + seedOffset);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = Math.round(128 + (localRng() - 0.5) * contrast);
+    const v = Math.max(0, Math.min(255, n));
+    img.data[i] = v;
+    img.data[i + 1] = v;
+    img.data[i + 2] = v;
+    img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  return tex;
+}
+
+function createSkyGradientTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, '#18243c');
+  grad.addColorStop(0.55, '#2b3e5e');
+  grad.addColorStop(1.0, '#1e2532');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 4, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const container = document.getElementById('app')!;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0e1014);
-scene.fog = new THREE.FogExp2(0x0e1014, 0.045);
+const horizonColor = new THREE.Color(0x222c3f);
+scene.background = createSkyGradientTexture();
+scene.fog = new THREE.FogExp2(horizonColor.getHex(), 0.042);
 
 const camera = new THREE.PerspectiveCamera(
   50,
@@ -60,23 +100,57 @@ const rimLight = new THREE.DirectionalLight(0x6ea8fe, 0.9);
 rimLight.position.set(-4, 3, -4);
 scene.add(rimLight);
 
+const floorNoise = createProceduralNoiseTexture(128, 72, 17);
 const floor = new THREE.Mesh(
   new THREE.CircleGeometry(14, 48),
-  new THREE.MeshStandardMaterial({ color: 0x161a24, roughness: 0.88, metalness: 0.08 }),
+  new THREE.MeshStandardMaterial({
+    color: 0x263042,
+    roughness: 0.85,
+    metalness: 0.08,
+    roughnessMap: floorNoise,
+    bumpMap: floorNoise,
+    bumpScale: 0.025,
+  }),
 );
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
 
-const grid = new THREE.GridHelper(12, 12, 0x3b4252, 0x1f2430);
+const grid = new THREE.GridHelper(12, 12, 0x4b5870, 0x2d3648);
 grid.position.y = 0.005;
 scene.add(grid);
 
-const hero = new THREE.Mesh(
-  new THREE.IcosahedronGeometry(0.75, 1),
-  new THREE.MeshStandardMaterial({ color: 0x6ea8fe, roughness: 0.35, metalness: 0.25 }),
+const contactCanvas = document.createElement('canvas');
+contactCanvas.width = 64;
+contactCanvas.height = 64;
+const cctx = contactCanvas.getContext('2d')!;
+const cgrad = cctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+cgrad.addColorStop(0, 'rgba(6, 10, 18, 0.58)');
+cgrad.addColorStop(1, 'rgba(6, 10, 18, 0.0)');
+cctx.fillStyle = cgrad;
+cctx.fillRect(0, 0, 64, 64);
+const contactTex = new THREE.CanvasTexture(contactCanvas);
+const contactShadow = new THREE.Mesh(
+  new THREE.PlaneGeometry(2.1, 2.1),
+  new THREE.MeshBasicMaterial({ map: contactTex, transparent: true, depthWrite: false }),
 );
-hero.position.y = 0.95;
+contactShadow.rotation.x = -Math.PI / 2;
+contactShadow.position.y = 0.008;
+scene.add(contactShadow);
+
+const heroNoise = createProceduralNoiseTexture(128, 56, 97);
+const hero = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.75, 2),
+  new THREE.MeshStandardMaterial({
+    color: 0x6ea8fe,
+    roughness: 0.42,
+    metalness: 0.25,
+    roughnessMap: heroNoise,
+    bumpMap: heroNoise,
+    bumpScale: 0.02,
+  }),
+);
+hero.position.y = 0.75;
 hero.castShadow = true;
 scene.add(hero);
 
@@ -111,7 +185,30 @@ function step(dtSec: number) {
   const clamped = Math.min(Math.max(dtSec, 0), 0.1);
   simTime += clamped;
   hero.rotation.y = simTime * 0.6;
-  hero.position.y = 0.95 + Math.sin(simTime * 2) * 0.08;
+  hero.position.y = 0.75 + Math.abs(Math.sin(simTime * 1.8)) * 0.04;
+}
+
+function boxPayload(id: string, obj: THREE.Object3D, grounded: boolean, groundY = 0) {
+  const box = new THREE.Box3().setFromObject(obj);
+  return {
+    id,
+    min: [box.min.x, box.min.y, box.min.z],
+    max: [box.max.x, box.max.y, box.max.z],
+    grounded,
+    groundY,
+  };
+}
+
+function inspectScene() {
+  return {
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+    drawCalls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    hudRects: [],
+    entities: [
+      boxPayload('hero', hero, true, 0),
+    ],
+  };
 }
 
 function getState() {
@@ -132,11 +229,12 @@ declare global {
       setQuality: (tier: QualityTier) => void;
       step: (dtSec: number) => void;
       getState: () => ReturnType<typeof getState>;
+      inspectScene: () => ReturnType<typeof inspectScene>;
     };
   }
 }
 
-window.__MEERAI_STUDIO__ = { setCamera, setQuality, step, getState };
+window.__MEERAI_STUDIO__ = { setCamera, setQuality, step, getState, inspectScene };
 
 setCamera(activeCam);
 setQuality(activeQuality);

@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 use crate::error::StudioError;
 use crate::scaffold::{
     StudioGitAuthor, ensure_scaffold_files, manifest_path, new_project_id, read_manifest_sha256,
-    write_file_atomic,
+    template_version_for, write_file_atomic,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 128;
@@ -261,6 +261,7 @@ pub struct StudioLivePreviewStatus {
     pub url: Option<String>,
     pub dir: Option<String>,
     pub available_dirs: Vec<String>,
+    pub build_command: Option<String>,
     pub started_at_ms: Option<i64>,
 }
 
@@ -296,7 +297,7 @@ struct StudioEngineInner {
     events: broadcast::Sender<StudioEvent>,
     chat_sessions: Mutex<HashMap<String, (SessionId, String)>>,
     forwarded_sessions: Mutex<HashSet<String>>,
-    notified_migration_sessions: Mutex<HashMap<String, u32>>,
+    notified_migration_sessions: Mutex<HashMap<String, (u32, u32)>>,
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     retention_task: Mutex<Option<tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
@@ -476,12 +477,113 @@ impl StudioEngine {
             .remove(job_id);
     }
 
+    fn preview_build_command(&self, root: &Path) -> Option<String> {
+        crate::environment::detect_preview_build_command(root)
+            .filter(|cmd| crate::environment::classify_service_command(cmd).is_none())
+    }
+
+    async fn run_preview_build(
+        &self,
+        project_id: &str,
+        root: &Path,
+        command: &str,
+    ) -> Result<(), StudioError> {
+        let cwd = std::fs::canonicalize(root)?;
+        let cmd_str = command.to_string();
+        let env_map = self.project_shell_env(project_id);
+        let output =
+            tokio::task::spawn_blocking(move || -> Result<std::process::Output, StudioError> {
+                use std::process::{Command, Stdio};
+                let mut proc = if cfg!(windows) {
+                    let mut c = Command::new("cmd");
+                    c.args(["/C", &cmd_str]);
+                    c
+                } else {
+                    let mut c = Command::new("sh");
+                    c.args(["-c", &cmd_str]);
+                    c
+                };
+                proc.current_dir(&cwd)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                for (k, v) in env_map {
+                    proc.env(k, v);
+                }
+                let mut child = proc.spawn().map_err(|e| {
+                    StudioError::Io(format!("failed to start preview build '{cmd_str}': {e}"))
+                })?;
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => {
+                            return child.wait_with_output().map_err(|e| {
+                                StudioError::Io(format!("failed to read preview build output: {e}"))
+                            });
+                        }
+                        Ok(None) => {
+                            if std::time::Instant::now() >= deadline {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return Err(StudioError::Io(format!(
+                                    "preview build '{cmd_str}' timed out after 300s"
+                                )));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        Err(e) => {
+                            return Err(StudioError::Io(format!(
+                                "failed while waiting for preview build: {e}"
+                            )));
+                        }
+                    }
+                }
+            })
+            .await
+            .map_err(|e| StudioError::Io(format!("preview build task failed: {e}")))??;
+        if output.status.success() {
+            return Ok(());
+        }
+        let mut combined = String::new();
+        combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        if !output.stderr.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&String::from_utf8_lossy(&output.stderr));
+        }
+        let tail = {
+            let trimmed = combined.trim();
+            let count = trimmed.chars().count();
+            if count > 2000 {
+                let start = trimmed
+                    .char_indices()
+                    .nth(count - 2000)
+                    .map_or(0, |(i, _)| i);
+                format!("…{}", &trimmed[start..])
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let code = output
+            .status
+            .code()
+            .map_or_else(|| "signal".to_string(), |c| c.to_string());
+        Err(StudioError::Io(if tail.is_empty() {
+            format!("preview build '{command}' failed (exit {code})")
+        } else {
+            format!("preview build '{command}' failed (exit {code}): {tail}")
+        }))
+    }
+
     pub fn get_live_preview_status(
         &self,
         project_id: &str,
     ) -> Result<StudioLivePreviewStatus, StudioError> {
         let project = self.get_project(project_id)?;
-        let available_dirs = crate::browser::available_preview_dirs(Path::new(&project.root_path));
+        let root = Path::new(&project.root_path);
+        let available_dirs = crate::browser::available_preview_dirs(root);
+        let build_command = self.preview_build_command(root);
         let servers = self
             .inner
             .preview_servers
@@ -493,6 +595,7 @@ impl StudioEngine {
                 url: Some(format!("http://127.0.0.1:{}/", entry.port)),
                 dir: Some(entry.dir_rel.clone()),
                 available_dirs,
+                build_command,
                 started_at_ms: Some(entry.started_at_ms),
             });
         }
@@ -501,6 +604,7 @@ impl StudioEngine {
             url: None,
             dir: None,
             available_dirs,
+            build_command,
             started_at_ms: None,
         })
     }
@@ -509,9 +613,25 @@ impl StudioEngine {
         &self,
         project_id: &str,
         requested_dir: Option<&str>,
+        build: bool,
+        operator_confirmed: bool,
     ) -> Result<StudioLivePreviewStatus, StudioError> {
         let project = self.get_project(project_id)?;
         let root = Path::new(&project.root_path);
+        let build_command = self.preview_build_command(root);
+        if build {
+            if !operator_confirmed {
+                return Err(StudioError::ApprovalRequired(
+                    crate::game::PLAYTEST_NON_SANDBOXED_DISCLOSURE.to_string(),
+                ));
+            }
+            let Some(cmd) = build_command.as_deref() else {
+                return Err(StudioError::InvalidInput(
+                    "No preview build command detected (expected just web/build, make web/build, or package.json build script).".to_string(),
+                ));
+            };
+            self.run_preview_build(project_id, root, cmd).await?;
+        }
         let (serve_root, dir_rel) = crate::browser::resolve_preview_dir(root, requested_dir)?;
         let available_dirs = crate::browser::available_preview_dirs(root);
         {
@@ -528,6 +648,7 @@ impl StudioEngine {
                     url: Some(format!("http://127.0.0.1:{}/", existing.port)),
                     dir: Some(existing.dir_rel.clone()),
                     available_dirs,
+                    build_command,
                     started_at_ms: Some(existing.started_at_ms),
                 });
             }
@@ -553,6 +674,7 @@ impl StudioEngine {
             url: Some(format!("http://127.0.0.1:{port}/")),
             dir: Some(dir_rel),
             available_dirs,
+            build_command,
             started_at_ms: Some(started_at_ms),
         })
     }
@@ -562,17 +684,20 @@ impl StudioEngine {
         project_id: &str,
     ) -> Result<StudioLivePreviewStatus, StudioError> {
         let project = self.get_project(project_id)?;
+        let root = Path::new(&project.root_path);
         self.inner
             .preview_servers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(project_id);
-        let available_dirs = crate::browser::available_preview_dirs(Path::new(&project.root_path));
+        let available_dirs = crate::browser::available_preview_dirs(root);
+        let build_command = self.preview_build_command(root);
         Ok(StudioLivePreviewStatus {
             running: false,
             url: None,
             dir: None,
             available_dirs,
+            build_command,
             started_at_ms: None,
         })
     }
@@ -724,18 +849,31 @@ impl StudioEngine {
         }
     }
 
-    pub(crate) fn has_notified_migration_version(&self, session_id: &str, to_version: u32) -> bool {
+    pub(crate) fn has_notified_migration_version(
+        &self,
+        session_id: &str,
+        to_schema_version: u32,
+        to_template_version: u32,
+    ) -> bool {
         self.inner
             .notified_migration_sessions
             .lock()
             .ok()
             .and_then(|map| map.get(session_id).copied())
-            .is_some_and(|version| version >= to_version)
+            .is_some_and(|version| version >= (to_schema_version, to_template_version))
     }
 
-    pub(crate) fn mark_migration_notified(&self, session_id: &str, to_version: u32) {
+    pub(crate) fn mark_migration_notified(
+        &self,
+        session_id: &str,
+        to_schema_version: u32,
+        to_template_version: u32,
+    ) {
         if let Ok(mut map) = self.inner.notified_migration_sessions.lock() {
-            map.insert(session_id.to_string(), to_version);
+            map.insert(
+                session_id.to_string(),
+                (to_schema_version, to_template_version),
+            );
         }
     }
 
@@ -1013,6 +1151,10 @@ impl StudioEngine {
             manifest.target_runtime =
                 (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none")).then_some(trimmed);
         }
+        manifest.template_version = manifest
+            .target_runtime
+            .as_deref()
+            .and_then(template_version_for);
 
         let manifest_sha256 = if input.scaffold {
             let sha = ensure_scaffold_files(&canonical_root, &template, &manifest, git_author)?;

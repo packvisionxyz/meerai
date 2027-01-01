@@ -1092,15 +1092,20 @@ impl StudioEngine {
         role_id: &str,
         trimmed_prompt: &str,
         display_owned: Option<String>,
-    ) -> (String, Option<String>, Option<u32>) {
+    ) -> (String, Option<String>, Option<(u32, u32)>) {
         if role_id != "director" {
             return (trimmed_prompt.to_string(), display_owned, None);
         }
         let Ok(report) = self.check_project_migration(project_id) else {
             return (trimmed_prompt.to_string(), display_owned, None);
         };
+        let migration_key = (report.to_version, report.to_template_version.unwrap_or(0));
         if report.up_to_date
-            || self.has_notified_migration_version(session_id.as_str(), report.to_version)
+            || self.has_notified_migration_version(
+                session_id.as_str(),
+                migration_key.0,
+                migration_key.1,
+            )
         {
             return (trimmed_prompt.to_string(), display_owned, None);
         }
@@ -1115,7 +1120,7 @@ impl StudioEngine {
         let effective_display = display_owned
             .or_else(|| (!trimmed_prompt.is_empty()).then(|| trimmed_prompt.to_string()))
             .or_else(|| Some("Attached context".to_string()));
-        (effective_prompt, effective_display, Some(report.to_version))
+        (effective_prompt, effective_display, Some(migration_key))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1306,8 +1311,12 @@ impl StudioEngine {
                 attachments,
             )
             .map_err(|err| StudioError::Conflict(err.to_string()))?;
-        if let Some(to_version) = mark_migration_version {
-            self.mark_migration_notified(session_id.as_str(), to_version);
+        if let Some((to_schema_version, to_template_version)) = mark_migration_version {
+            self.mark_migration_notified(
+                session_id.as_str(),
+                to_schema_version,
+                to_template_version,
+            );
         }
         let provisional_title = if is_placeholder_thread_title(&thread.title) {
             provisional_thread_title(&title_source).map(|provisional| {

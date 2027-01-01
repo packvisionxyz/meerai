@@ -14,7 +14,8 @@ use meerai_protocol::studio::{
     ExecuteStudioCrRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
     ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
     LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
-    McpLabToolBudgetDto, MotionReframeRequest, MotionReframeResponse, MoveStudioCrSubtaskRequest,
+    McpLabToolBudgetDto, MigrateStudioProjectRequest, MigrateStudioProjectResponse,
+    MotionReframeRequest, MotionReframeResponse, MoveStudioCrSubtaskRequest,
     OpenStudioProjectRequest, OpenStudioProjectResponse, OpenStudioProjectStatus, OtelSpanDto,
     PackAtlasRequest, PackAtlasResponse, PhysicsBodyStateDto, PhysicsSimulateRequest,
     PhysicsSimulateResponse, PixelDiffBoxDto, ProposeStudioConstitutionRequest,
@@ -42,18 +43,18 @@ use meerai_protocol::studio::{
     StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
     StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
     StudioMcpProjectRequest, StudioMediaProviderDto, StudioMediaProvidersResponse,
-    StudioMilestoneDto, StudioMilestonesResponse, StudioNeedsReviewApprovalDto,
-    StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
-    StudioNetworkPolicyDto, StudioPacksResponse, StudioPermissionRequestDto,
-    StudioPermissionRequestsResponse, StudioPlaytestLogsResponse, StudioPlaytestRunDto,
-    StudioProjectDto, StudioProjectFilesResponse, StudioProjectGovernanceRequest,
-    StudioProjectLinkDto, StudioProjectLinksResponse, StudioProjectsResponse,
-    StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto, StudioReviewsResponse,
-    StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse, StudioSnapshotDto,
-    StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto, StudioTemplateDto,
-    StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse, StudioTicketCommitDto,
-    StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto, StudioWorkersResponse,
-    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
+    StudioMigrationActionDto, StudioMigrationItemDto, StudioMigrationReportDto, StudioMilestoneDto,
+    StudioMilestonesResponse, StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto,
+    StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse, StudioNetworkPolicyDto,
+    StudioPacksResponse, StudioPermissionRequestDto, StudioPermissionRequestsResponse,
+    StudioPlaytestLogsResponse, StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
+    StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
+    StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
+    StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
+    StudioSnapshotDto, StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto,
+    StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse,
+    StudioTicketCommitDto, StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto,
+    StudioWorkersResponse, TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
     TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
     TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
     UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
@@ -76,7 +77,8 @@ use meerai_studio::{
     SaveStudioMediaProviderInput, Scene3dNode, Scene3dSpec, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioError, StudioEvent, StudioExecutionMode, StudioGitAuthor,
-    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioIssuePriority, StudioMigrateOptions, StudioMigrationAction, StudioMigrationItemKind,
+    StudioMigrationReport, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
     StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
     StudioSubtaskStatus, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
     UpdateStudioWorkerInput, WcagTarget, detect_default_git_author,
@@ -448,6 +450,19 @@ async fn dispatch_get(
                 return match mount.engine.read_manifest(id) {
                     Ok(doc) => json_response(StatusCode::OK, &map_manifest(doc)),
                     Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/migration") {
+                let engine = mount.engine.clone();
+                let project_id = id.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    engine.check_project_migration(&project_id)
+                })
+                .await;
+                return match res {
+                    Ok(Ok(report)) => json_response(StatusCode::OK, &map_migration_report(report)),
+                    Ok(Err(err)) => studio_err_response(err),
+                    Err(err) => internal_error(&format!("migration check task failed: {err}")),
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/chat") {
@@ -1197,16 +1212,7 @@ async fn dispatch_get(
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/live-preview") {
                 return match mount.engine.get_live_preview_status(id) {
-                    Ok(status) => json_response(
-                        StatusCode::OK,
-                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
-                            running: status.running,
-                            url: status.url,
-                            dir: status.dir,
-                            available_dirs: status.available_dirs,
-                            started_at_ms: status.started_at_ms,
-                        },
-                    ),
+                    Ok(status) => json_response(StatusCode::OK, &map_live_preview_status(status)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -1253,6 +1259,17 @@ async fn dispatch_post(
                     let _ = mount
                         .engine
                         .reconcile_interrupted_change_requests(&project.id);
+                    let migration = {
+                        let engine = mount.engine.clone();
+                        let project_id = project.id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            engine.check_project_migration(&project_id)
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(map_migration_report)
+                    };
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -1261,6 +1278,7 @@ async fn dispatch_post(
                             suggested_name: project.name.clone(),
                             has_manifest: true,
                             project: Some(map_project(project)),
+                            migration,
                         },
                     )
                 }
@@ -1270,6 +1288,17 @@ async fn dispatch_post(
                     let _ = mount
                         .engine
                         .reconcile_interrupted_change_requests(&project.id);
+                    let migration = {
+                        let engine = mount.engine.clone();
+                        let project_id = project.id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            engine.check_project_migration(&project_id)
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(map_migration_report)
+                    };
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -1278,6 +1307,7 @@ async fn dispatch_post(
                             suggested_name: project.name.clone(),
                             has_manifest: true,
                             project: Some(map_project(project)),
+                            migration,
                         },
                     )
                 }
@@ -1292,6 +1322,7 @@ async fn dispatch_post(
                         suggested_name,
                         has_manifest: false,
                         project: None,
+                        migration: None,
                     },
                 ),
                 Err(err) => studio_err_response(err),
@@ -2703,19 +2734,15 @@ async fn dispatch_post(
                     };
                 return match mount
                     .engine
-                    .start_live_preview(project_id, body.dir.as_deref())
+                    .start_live_preview(
+                        project_id,
+                        body.dir.as_deref(),
+                        body.build,
+                        body.operator_confirmed,
+                    )
                     .await
                 {
-                    Ok(status) => json_response(
-                        StatusCode::OK,
-                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
-                            running: status.running,
-                            url: status.url,
-                            dir: status.dir,
-                            available_dirs: status.available_dirs,
-                            started_at_ms: status.started_at_ms,
-                        },
-                    ),
+                    Ok(status) => json_response(StatusCode::OK, &map_live_preview_status(status)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -2724,16 +2751,7 @@ async fn dispatch_post(
             {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.stop_live_preview(project_id) {
-                    Ok(status) => json_response(
-                        StatusCode::OK,
-                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
-                            running: status.running,
-                            url: status.url,
-                            dir: status.dir,
-                            available_dirs: status.available_dirs,
-                            started_at_ms: status.started_at_ms,
-                        },
-                    ),
+                    Ok(status) => json_response(StatusCode::OK, &map_live_preview_status(status)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3180,10 +3198,14 @@ async fn dispatch_post(
             if let Some((project_id, binary_id)) =
                 extract_project_pair(path, "/binaries/", "/install")
             {
-                super::drain_body(req.into_body()).await;
+                let body: meerai_protocol::studio::InstallStudioBinaryRequest =
+                    match parse_optional_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
                 return match mount
                     .engine
-                    .install_project_binary(project_id, binary_id)
+                    .install_project_binary_with_options(project_id, binary_id, body.force_update)
                     .await
                 {
                     Ok(status) => json_response(StatusCode::OK, &map_binary_status(status)),
@@ -3279,6 +3301,78 @@ async fn dispatch_post(
                     Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
                     Err(err) => studio_err_response(err),
                 };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/migrate") {
+                let body: MigrateStudioProjectRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let apply = body.apply;
+                let acknowledge_template_version = body.acknowledge_template_version;
+                let merged_paths = body.merged_paths;
+                let report = match tokio::task::spawn_blocking(move || {
+                    engine.migrate_project_with_options(
+                        &pid,
+                        StudioMigrateOptions {
+                            apply,
+                            acknowledge_template_version,
+                            merged_paths,
+                        },
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(report)) => report,
+                    Ok(Err(err)) => return studio_err_response(err),
+                    Err(err) => return internal_error(&format!("migration task failed: {err}")),
+                };
+                let director_thread_id = if body.invoke_director && !report.up_to_date {
+                    let title = match report.to_template_version {
+                        Some(tv) => format!("Project migration (template v{tv})"),
+                        None => "Studio project migration".to_string(),
+                    };
+                    let thread = match mount.engine.create_thread(
+                        project_id,
+                        meerai_store::StudioThreadKind::Director,
+                        Some("director"),
+                        None,
+                        Some(&title),
+                    ) {
+                        Ok(t) => t,
+                        Err(err) => return studio_err_response(err),
+                    };
+                    let migration_prompt = "Merge the remaining llm_merge_required migration items safely while preserving project gameplay, architecture, and CONSTITUTION.md rules. Verify the build/preview, then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<all relative paths you edited>]) to finalize template_version and commit the migration changes.";
+                    let display_label = "Migrate project to latest Studio template";
+                    if let Err(err) = mount
+                        .engine
+                        .send_thread_prompt(
+                            project_id,
+                            &thread.id,
+                            migration_prompt,
+                            Some(display_label),
+                            None,
+                            None,
+                            None,
+                            Vec::new(),
+                        )
+                        .await
+                    {
+                        let _ = mount.engine.delete_thread(project_id, &thread.id).await;
+                        return studio_err_response(err);
+                    }
+                    Some(thread.id)
+                } else {
+                    None
+                };
+                return json_response(
+                    StatusCode::OK,
+                    &MigrateStudioProjectResponse {
+                        report: map_migration_report(report),
+                        director_thread_id,
+                    },
+                );
             }
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/constitution/propose")
@@ -5843,6 +5937,19 @@ fn map_pack_to_dto(p: meerai_studio::StudioPackSpec) -> StudioTemplateDto {
     }
 }
 
+fn map_live_preview_status(
+    status: meerai_studio::StudioLivePreviewStatus,
+) -> meerai_protocol::studio::StudioLivePreviewStatusDto {
+    meerai_protocol::studio::StudioLivePreviewStatusDto {
+        running: status.running,
+        url: status.url,
+        dir: status.dir,
+        available_dirs: status.available_dirs,
+        build_command: status.build_command,
+        started_at_ms: status.started_at_ms,
+    }
+}
+
 fn map_project(project: StudioProject) -> StudioProjectDto {
     StudioProjectDto {
         id: project.id,
@@ -5868,6 +5975,56 @@ fn parse_modules(raw_list: &[String]) -> Result<Vec<StudioModule>, String> {
         .iter()
         .map(|item| StudioModule::parse(item).map_err(|err| err.to_string()))
         .collect()
+}
+
+fn migration_item_kind_str(kind: StudioMigrationItemKind) -> &'static str {
+    match kind {
+        StudioMigrationItemKind::ManifestVersion => "manifest_version",
+        StudioMigrationItemKind::TemplateVersion => "template_version",
+        StudioMigrationItemKind::IssueKeyPrefix => "issue_key_prefix",
+        StudioMigrationItemKind::MissingDirs => "missing_dirs",
+        StudioMigrationItemKind::AgentsDoc => "agents_doc",
+        StudioMigrationItemKind::WorkersGuide => "workers_guide",
+        StudioMigrationItemKind::ProjectStructureDoc => "project_structure_doc",
+        StudioMigrationItemKind::PackageName => "package_name",
+        StudioMigrationItemKind::TsConfig => "ts_config",
+        StudioMigrationItemKind::ViteConfig => "vite_config",
+        StudioMigrationItemKind::ThreeJsStarter => "three_js_starter",
+        StudioMigrationItemKind::VfxSchemaUpgrade => "vfx_schema_upgrade",
+    }
+}
+
+fn map_migration_report(report: StudioMigrationReport) -> StudioMigrationReportDto {
+    StudioMigrationReportDto {
+        project_id: report.project_id,
+        from_version: report.from_version,
+        to_version: report.to_version,
+        target_runtime: report.target_runtime,
+        from_template_version: report.from_template_version,
+        to_template_version: report.to_template_version,
+        up_to_date: report.up_to_date,
+        dry_run: report.dry_run,
+        checkpoint_id: report.checkpoint_id,
+        commit_sha: report.commit_sha,
+        items: report
+            .items
+            .into_iter()
+            .map(|item| StudioMigrationItemDto {
+                kind: migration_item_kind_str(item.kind).to_string(),
+                action: match item.action {
+                    StudioMigrationAction::AutoApply => StudioMigrationActionDto::AutoApply,
+                    StudioMigrationAction::LlmMergeRequired => {
+                        StudioMigrationActionDto::LlmMergeRequired
+                    }
+                },
+                rel_path: item.rel_path,
+                summary: item.summary,
+                guidance: item.guidance,
+                applied: item.applied,
+            })
+            .collect(),
+        active_builtin_skills: report.active_builtin_skills,
+    }
 }
 
 fn map_manifest(doc: meerai_studio::StudioManifestDocument) -> StudioManifestResponse {

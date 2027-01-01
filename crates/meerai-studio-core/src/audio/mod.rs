@@ -5,7 +5,8 @@ pub mod transcript;
 pub mod wav;
 
 pub use analysis::{
-    AudioAnalysisReport, analyze_audio, compute_spectrogram_bins, compute_waveform_peaks,
+    AudioAnalysisReport, AudioHealthMetrics, analyze_audio, compute_spectrogram_bins,
+    compute_waveform_peaks, render_audio_diagnostic_rgba8,
 };
 pub use daw::{
     DawBounceResult, DawClip, DawDspNode, DawProject, DawRippleCut, DawStemOutput, DawTrack,

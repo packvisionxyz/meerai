@@ -643,12 +643,43 @@ fn detect_package_services(root: &Path, out: &mut Vec<DetectedService>) {
     }
 }
 
+fn parse_cargo_toml_bins(raw: &str) -> (bool, bool, Vec<String>) {
+    let mut is_workspace = false;
+    let mut has_default_run = false;
+    let mut bins = Vec::new();
+    let mut section = "";
+    for raw_line in raw.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line;
+            if line == "[workspace]" {
+                is_workspace = true;
+            }
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim().trim_matches('"').trim_matches('\'');
+        if section == "[package]" && key == "default-run" && !val.is_empty() {
+            has_default_run = true;
+        } else if section == "[[bin]]" && key == "name" && !val.is_empty() {
+            bins.push(val.to_string());
+        }
+    }
+    (is_workspace, has_default_run, bins)
+}
+
 fn detect_rust_services(root: &Path, out: &mut Vec<DetectedService>) {
     let cargo_path = root.join("Cargo.toml");
     let Ok(raw) = fs::read_to_string(&cargo_path) else {
         return;
     };
-    let is_workspace = raw.contains("[workspace]");
+    let (is_workspace, has_default_run, bins) = parse_cargo_toml_bins(&raw);
     if is_workspace {
         push_service(
             out,
@@ -663,6 +694,22 @@ fn detect_rust_services(root: &Path, out: &mut Vec<DetectedService>) {
                 blocked_reason: None,
             },
         );
+    } else if bins.len() > 1 && !has_default_run {
+        for bin in bins {
+            push_service(
+                out,
+                DetectedService {
+                    id: format!("cargo_run_{}", sanitize_id(&bin)),
+                    label: format!("Cargo run ({bin})"),
+                    kind: ServiceKind::RustBinary,
+                    command: format!("cargo run --bin {bin}"),
+                    cwd_rel: ".".to_string(),
+                    requires: vec!["cargo".to_string()],
+                    destructive: false,
+                    blocked_reason: None,
+                },
+            );
+        }
     } else {
         push_service(
             out,
@@ -723,11 +770,9 @@ fn detect_flutter_services(root: &Path, out: &mut Vec<DetectedService>) {
     }
 }
 
-fn detect_make_targets(root: &Path, out: &mut Vec<DetectedService>) {
-    let Ok(raw) = fs::read_to_string(root.join("Makefile")) else {
-        return;
-    };
+fn parse_make_target_names(raw: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
     for line in raw.lines() {
         if line.starts_with('\t') || line.starts_with(' ') || line.starts_with('#') {
             continue;
@@ -739,11 +784,50 @@ fn detect_make_targets(root: &Path, out: &mut Vec<DetectedService>) {
             continue;
         }
         let name = target.trim();
+        if !name.is_empty() && seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+fn parse_just_recipe_names(raw: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') || line.starts_with('#') {
+            continue;
+        }
+        let Some((head, _)) = line.split_once(':') else {
+            continue;
+        };
+        let name = head.split_whitespace().next().unwrap_or("");
+        if !name.is_empty() && seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+fn detect_make_targets(root: &Path, out: &mut Vec<DetectedService>) {
+    let Ok(raw) = fs::read_to_string(root.join("Makefile")) else {
+        return;
+    };
+    for name in parse_make_target_names(&raw) {
         if matches!(
-            name,
-            "dev" | "up" | "down" | "start" | "serve" | "run" | "preview" | "check" | "test"
-        ) && seen.insert(name.to_string())
-        {
+            name.as_str(),
+            "dev"
+                | "up"
+                | "down"
+                | "start"
+                | "serve"
+                | "run"
+                | "preview"
+                | "web"
+                | "build"
+                | "check"
+                | "test"
+        ) {
             push_service(
                 out,
                 DetectedService {
@@ -765,20 +849,21 @@ fn detect_just_recipes(root: &Path, out: &mut Vec<DetectedService>) {
     let Ok(raw) = fs::read_to_string(root.join("justfile")) else {
         return;
     };
-    let mut seen = BTreeSet::new();
-    for line in raw.lines() {
-        if line.starts_with(' ') || line.starts_with('\t') || line.starts_with('#') {
-            continue;
-        }
-        let Some((head, _)) = line.split_once(':') else {
-            continue;
-        };
-        let name = head.split_whitespace().next().unwrap_or("");
+    for name in parse_just_recipe_names(&raw) {
         if matches!(
-            name,
-            "dev" | "up" | "down" | "start" | "serve" | "run" | "preview" | "check" | "test"
-        ) && seen.insert(name.to_string())
-        {
+            name.as_str(),
+            "dev"
+                | "up"
+                | "down"
+                | "start"
+                | "serve"
+                | "run"
+                | "preview"
+                | "web"
+                | "build"
+                | "check"
+                | "test"
+        ) {
             push_service(
                 out,
                 DetectedService {
@@ -794,6 +879,40 @@ fn detect_just_recipes(root: &Path, out: &mut Vec<DetectedService>) {
             );
         }
     }
+}
+
+pub(crate) fn detect_preview_build_command(root: &Path) -> Option<String> {
+    let just_recipes = fs::read_to_string(root.join("justfile"))
+        .map(|raw| parse_just_recipe_names(&raw))
+        .unwrap_or_default();
+    if just_recipes.iter().any(|r| r == "web") {
+        return Some("just web".to_string());
+    }
+    let make_targets = fs::read_to_string(root.join("Makefile"))
+        .map(|raw| parse_make_target_names(&raw))
+        .unwrap_or_default();
+    if make_targets.iter().any(|t| t == "web") {
+        return Some("make web".to_string());
+    }
+    if let Ok(raw) = fs::read_to_string(root.join("package.json"))
+        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
+        && doc
+            .get("scripts")
+            .and_then(Value::as_object)
+            .and_then(|s| s.get("build"))
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        let (_, runner) = package_runner(root);
+        return Some(format!("{runner} build"));
+    }
+    if just_recipes.iter().any(|r| r == "build") {
+        return Some("just build".to_string());
+    }
+    if make_targets.iter().any(|t| t == "build") {
+        return Some("make build".to_string());
+    }
+    None
 }
 
 fn detect_prerequisites(
@@ -1097,5 +1216,33 @@ mod tests {
         assert!(abs.ends_with("apps/web"));
         assert!(resolve_safe_service_cwd(dir.path(), Some("../outside")).is_err());
         assert!(resolve_safe_service_cwd(dir.path(), Some("/etc")).is_err());
+    }
+
+    #[test]
+    fn detects_multi_bin_rust_and_just_web_build() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"towers\"\n\n[[bin]]\nname = \"towers\"\npath = \"src/main.rs\"\n\n[[bin]]\nname = \"mesh_gen\"\npath = \"src/bin/mesh_gen.rs\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("justfile"),
+            "dev:\n    cargo run --bin towers\n\nweb:\n    wasm-bindgen\n\nbuild:\n    cargo build\n",
+        )
+        .unwrap();
+        let mut services = Vec::new();
+        detect_rust_services(dir.path(), &mut services);
+        detect_just_recipes(dir.path(), &mut services);
+        let cmds: Vec<&str> = services.iter().map(|s| s.command.as_str()).collect();
+        assert!(cmds.contains(&"cargo run --bin towers"));
+        assert!(cmds.contains(&"cargo run --bin mesh_gen"));
+        assert!(!cmds.contains(&"cargo run"));
+        assert!(cmds.contains(&"just web"));
+        assert!(cmds.contains(&"just build"));
+        assert_eq!(
+            detect_preview_build_command(dir.path()).as_deref(),
+            Some("just web")
+        );
     }
 }

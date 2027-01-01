@@ -487,4 +487,9 @@ mod web_probe {
             )
         })
     }
+
+    #[wasm_bindgen]
+    pub fn studio_inspect_scene_json() -> String {
+        "{\"hudRects\":[],\"entities\":[{\"id\":\"hero\",\"min\":[-1.0,0.0,-1.0],\"max\":[1.0,2.0,1.0],\"grounded\":true,\"groundY\":0.0}]}".to_string()
+    }
 }

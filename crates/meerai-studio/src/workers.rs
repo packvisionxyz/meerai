@@ -1271,6 +1271,9 @@ impl StudioEngine {
             "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium)."
         };
         lines.push(browser_line.to_string());
+        lines.push(
+            "- Multimodal QA tools (allowed in readonly): `studio_inspect_image`, `studio_compare_renders` (3-panel REF/ACTUAL/DIFF + palette/SSIM), `studio_inspect_audio` (DSP health + 2D spectrogram), `studio_inspect_3d` (`render_contact_sheet: true`, `render_mode: beauty|wireframe|normal|depth`), and `studio_probe_shader` (naga + 2x2 sweep).".to_string(),
+        );
         let prereq_guidance = if is_readonly {
             "For missing template prerequisites, report them via `studio_escalate` with the exact install command/URL from the toolchain `install_hint`."
         } else {
@@ -1890,7 +1893,7 @@ impl StudioEngine {
             )
         } else if is_readonly {
             format!(
-                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request, probe apps via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`), record findings with studio_create_review, resolve verified pins with studio_update_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
+                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request; inspect visuals/audio via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`, plus inline images, pixel_health, and optional filmstrip), studio_inspect_image, studio_compare_renders, studio_inspect_audio, studio_inspect_3d(render_contact_sheet: true), and studio_probe_shader; record findings with studio_create_review, resolve verified pins with studio_update_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
             )
         } else {
             format!("\n\n{}", prompt::STUDIO_CR_WORKER_RULES)

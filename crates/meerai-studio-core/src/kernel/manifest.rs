@@ -304,6 +304,8 @@ pub struct StudioManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_runtime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,

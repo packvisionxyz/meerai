@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use meerai_studio_core::kernel::{
     CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_AGENTS_MD_REL_PATH, STUDIO_MANIFEST_REL_PATH,
@@ -13,7 +14,7 @@ use crate::error::StudioError;
 use crate::scaffold::{
     PROJECT_STRUCTURE_DOC, THREEJS_MAIN_TS, THREEJS_TSCONFIG_JSON, THREEJS_VITE_CONFIG_TS,
     find_starter_template, render_workers_guide, render_workspace_agents_md, safe_package_name,
-    write_file_atomic,
+    template_changelog_between, template_version_for, write_file_atomic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,7 @@ pub enum StudioMigrationAction {
 #[serde(rename_all = "snake_case")]
 pub enum StudioMigrationItemKind {
     ManifestVersion,
+    TemplateVersion,
     IssueKeyPrefix,
     MissingDirs,
     AgentsDoc,
@@ -49,16 +51,70 @@ pub struct StudioMigrationItem {
     pub applied: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StudioMigrateOptions {
+    pub apply: bool,
+    pub acknowledge_template_version: bool,
+    pub merged_paths: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioMigrationReport {
     pub project_id: String,
     pub from_version: u32,
     pub to_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_template_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_template_version: Option<u32>,
     pub up_to_date: bool,
     pub dry_run: bool,
     pub checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
     pub items: Vec<StudioMigrationItem>,
     pub active_builtin_skills: Vec<String>,
+}
+
+fn validate_merged_paths(raw_paths: &[String]) -> Result<Vec<String>, StudioError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let normalized = raw.trim().replace('\\', "/");
+        let stripped = normalized.strip_prefix("./").unwrap_or(&normalized);
+        if stripped.is_empty() {
+            continue;
+        }
+        let path = Path::new(stripped);
+        let mut first_segment: Option<&str> = None;
+        for comp in path.components() {
+            match comp {
+                Component::Normal(seg) => {
+                    if first_segment.is_none() {
+                        first_segment = seg.to_str();
+                    }
+                }
+                _ => {
+                    return Err(StudioError::InvalidInput(format!(
+                        "invalid merged path '{raw}'"
+                    )));
+                }
+            }
+        }
+        if matches!(first_segment, Some(".git" | ".meerai"))
+            || crate::indexer::is_sensitive_rel_path(stripped)
+        {
+            return Err(StudioError::InvalidInput(format!(
+                "merged path '{raw}' is not allowed"
+            )));
+        }
+        if seen.insert(stripped.to_string()) {
+            out.push(stripped.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn is_untouched_legacy_threejs_main(source: &str) -> bool {
@@ -122,10 +178,22 @@ pub(crate) fn format_director_migration_notice(report: &StudioMigrationReport) -
         return None;
     }
     let mut lines = Vec::with_capacity(pending.len().min(MAX_NOTICE_ITEMS) + 3);
-    lines.push(format!(
-        "[Studio Migration Check: v{} -> v{}]",
-        report.from_version, report.to_version
-    ));
+    if let (Some(rt), Some(from_tv), Some(to_tv)) = (
+        report.target_runtime.as_deref(),
+        report.from_template_version,
+        report.to_template_version,
+    ) && from_tv < to_tv
+    {
+        lines.push(format!(
+            "[Studio Migration Check: schema v{} -> v{}, template {} v{} -> v{}]",
+            report.from_version, report.to_version, rt, from_tv, to_tv
+        ));
+    } else {
+        lines.push(format!(
+            "[Studio Migration Check: v{} -> v{}]",
+            report.from_version, report.to_version
+        ));
+    }
     lines.push(meerai_core::prompt::STUDIO_DIRECTOR_MIGRATION_NOTICE.to_string());
     for item in pending.iter().take(MAX_NOTICE_ITEMS) {
         let tag = match item.action {
@@ -163,17 +231,46 @@ impl StudioEngine {
         project_id: &str,
         apply: bool,
     ) -> Result<StudioMigrationReport, StudioError> {
+        self.migrate_project_with_options(
+            project_id,
+            StudioMigrateOptions {
+                apply,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn migrate_project_with_options(
+        &self,
+        project_id: &str,
+        options: StudioMigrateOptions,
+    ) -> Result<StudioMigrationReport, StudioError> {
+        let apply = options.apply;
+        let acknowledge_template_version = options.acknowledge_template_version;
+        let validated_merged_paths = validate_merged_paths(&options.merged_paths)?;
         let project = self.get_project(project_id)?;
         let root = PathBuf::from(&project.root_path);
         let manifest_doc = self.read_manifest(project_id)?;
         let mut manifest = manifest_doc.manifest;
         let from_version = manifest.studio_schema_version;
         let to_version = CURRENT_STUDIO_SCHEMA_VERSION;
+        let target_runtime = manifest.target_runtime.clone();
+        let (from_template_version, to_template_version) = match target_runtime.as_deref() {
+            Some(rt) => match template_version_for(rt) {
+                Some(current_tv) => (
+                    Some(manifest.template_version.unwrap_or(1)),
+                    Some(current_tv),
+                ),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
         let expected_guide = render_workers_guide(&manifest.modules);
         let expected_pkg_name = safe_package_name(&manifest.project_name);
 
         let mut items = Vec::new();
         let mut update_manifest = false;
+        let mut update_template_version: Option<u32> = None;
         let mut create_dirs: Vec<String> = Vec::new();
         let mut write_agents_doc = false;
         let mut write_structure_doc = false;
@@ -266,7 +363,7 @@ impl StudioEngine {
                             "Merge current Studio layout entries into customized docs/PROJECT_STRUCTURE.md."
                                 .to_string(),
                         guidance: Some(
-                            "Preserve custom project documentation while adding any missing Studio paths (studio.jsonc, CONSTITUTION.md, studio/plan.json, studio/reviews.json, docs/WORKERS_GUIDE.md)."
+                            "Preserve custom project documentation while adding any missing Studio paths (studio.jsonc, CONSTITUTION.md, studio/plan.json, studio/reviews.json, docs/WORKERS_GUIDE.md). Then call studio_migrate_project(apply: true, merged_paths: [\"docs/PROJECT_STRUCTURE.md\"])."
                                 .to_string(),
                         ),
                         applied: false,
@@ -352,7 +449,7 @@ impl StudioEngine {
         }
 
         let main_path = root.join("src/main.ts");
-        if manifest.target_runtime.as_deref() == Some("ts_webgpu")
+        if target_runtime.as_deref() == Some("ts_webgpu")
             && main_path.is_file()
             && let Ok(main_src) = fs::read_to_string(&main_path)
             && !main_src.contains("__MEERAI_STUDIO__")
@@ -376,7 +473,7 @@ impl StudioEngine {
                     rel_path: "src/main.ts".to_string(),
                     summary: "Customized src/main.ts lacks __MEERAI_STUDIO__ QA hooks.".to_string(),
                     guidance: Some(
-                        "Preserve existing gameplay and CONSTITUTION.md rules; merge ACESFilmicToneMapping, SRGBColorSpace, ?cam=hero|wide|closeup|overhead, ?quality=low|med|high, ?seed=<n>, and window.__MEERAI_STUDIO__."
+                        "Preserve existing gameplay and CONSTITUTION.md rules; merge ACESFilmicToneMapping, SRGBColorSpace, ?cam=hero|wide|closeup|overhead, ?quality=low|med|high, ?seed=<n>, window.__MEERAI_STUDIO__, and inspectScene(). Then call studio_migrate_project(apply: true, merged_paths: [<edited paths>])."
                             .to_string(),
                     ),
                     applied: false,
@@ -405,7 +502,7 @@ impl StudioEngine {
                         legacy_vfx.len()
                     ),
                     guidance: Some(
-                        "Add gpu_tier ('low'|'medium'|'high'), optional parts timeline, audio_cue_ms, and flipbook metadata, then run studio_validate_shader."
+                        "Add gpu_tier ('low'|'medium'|'high'), optional parts timeline, audio_cue_ms, and flipbook metadata, then run studio_validate_shader and call studio_migrate_project(apply: true, merged_paths: [<edited paths>])."
                             .to_string(),
                     ),
                     applied: false,
@@ -413,16 +510,93 @@ impl StudioEngine {
             }
         }
 
+        if let (Some(rt), Some(from_tv), Some(to_tv)) = (
+            target_runtime.as_deref(),
+            from_template_version,
+            to_template_version,
+        ) && from_tv < to_tv
+            && !acknowledge_template_version
+        {
+            let changelog = template_changelog_between(rt, from_tv, to_tv);
+            let extra_notes: Vec<String> = changelog
+                .into_iter()
+                .map(|(ver, note)| format!("v{ver}: {note}"))
+                .collect();
+            if !extra_notes.is_empty() {
+                if let Some(item) = items.iter_mut().find(|item| {
+                    item.action == StudioMigrationAction::LlmMergeRequired
+                        && item.kind == StudioMigrationItemKind::ThreeJsStarter
+                }) {
+                    let base = item.guidance.take().unwrap_or_default();
+                    item.guidance = Some(format!(
+                        "{base} Additional template changes: {}.",
+                        extra_notes.join(" ")
+                    ));
+                } else {
+                    items.push(StudioMigrationItem {
+                        kind: StudioMigrationItemKind::TemplateVersion,
+                        action: StudioMigrationAction::LlmMergeRequired,
+                        rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+                        summary: format!(
+                            "Template '{rt}' updated from v{from_tv} to v{to_tv}."
+                        ),
+                        guidance: Some(format!(
+                            "Review and merge template changes while preserving CONSTITUTION.md rules: {}. Then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<edited paths>]).",
+                            extra_notes.join(" ")
+                        )),
+                        applied: false,
+                    });
+                }
+            }
+        }
+
+        let has_pending_template_merge = items.iter().any(|item| {
+            item.action == StudioMigrationAction::LlmMergeRequired
+                && matches!(
+                    item.kind,
+                    StudioMigrationItemKind::ThreeJsStarter
+                        | StudioMigrationItemKind::TemplateVersion
+                )
+        });
+        if let Some(target_tv) = to_template_version
+            && manifest.template_version != Some(target_tv)
+            && !has_pending_template_merge
+        {
+            let from_tv = from_template_version.unwrap_or(1);
+            update_manifest = true;
+            update_template_version = Some(target_tv);
+            items.push(StudioMigrationItem {
+                kind: StudioMigrationItemKind::TemplateVersion,
+                action: StudioMigrationAction::AutoApply,
+                rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+                summary: format!(
+                    "Update template_version from {from_tv} to {target_tv} in studio.jsonc."
+                ),
+                guidance: None,
+                applied: false,
+            });
+        }
+
         let has_auto = items
             .iter()
             .any(|item| item.action == StudioMigrationAction::AutoApply);
         let mut checkpoint_id = None;
+        let mut commit_sha = None;
+        let mut migrated_paths = Vec::new();
 
         if apply && has_auto {
+            let checkpoint_label = if let Some(target_tv) = update_template_version {
+                format!(
+                    "Pre-migration schema v{from_version} -> v{to_version}, template v{} -> v{target_tv}",
+                    from_template_version.unwrap_or(1)
+                )
+            } else {
+                format!("Pre-migration v{from_version} -> v{to_version}")
+            };
             checkpoint_id = self
                 .create_checkpoint(
                     project_id,
-                    format!("Pre-migration v{from_version} -> v{to_version}"),
+                    checkpoint_label,
                     Some("studio_migrate_project".to_string()),
                     None,
                     vec!["migration".to_string()],
@@ -430,7 +604,6 @@ impl StudioEngine {
                 .ok()
                 .map(|cp| cp.id);
 
-            let mut migrated_paths = Vec::new();
             for dir in &create_dirs {
                 let full_dir = root.join(dir);
                 fs::create_dir_all(&full_dir)?;
@@ -487,6 +660,7 @@ impl StudioEngine {
             }
             if update_manifest {
                 manifest.studio_schema_version = to_version;
+                manifest.template_version = update_template_version.or(manifest.template_version);
                 let rendered = render_manifest_jsonc(&manifest)?;
                 write_file_atomic(&root.join(STUDIO_MANIFEST_REL_PATH), rendered.as_bytes())?;
                 migrated_paths.push(STUDIO_MANIFEST_REL_PATH.to_string());
@@ -496,17 +670,34 @@ impl StudioEngine {
                     item.applied = true;
                 }
             }
-            let _ = self.reindex_project(project_id);
-            let _ = self.auto_commit_studio_files(
-                project_id,
-                StudioCommitType::Chore,
-                "studio",
-                &format!("migrate project to schema v{to_version}"),
-                &migrated_paths,
-            );
-            self.emit(StudioEvent::ProjectUpdated {
-                project_id: project.id.clone(),
-            });
+        }
+
+        if apply {
+            migrated_paths.extend(validated_merged_paths.iter().cloned());
+            if !migrated_paths.is_empty() {
+                let _ = self.reindex_project(project_id);
+                let commit_msg = if let Some(target_tv) = update_template_version {
+                    format!("migrate project to schema v{to_version} and template v{target_tv}")
+                } else if !has_auto && !validated_merged_paths.is_empty() {
+                    to_template_version
+                        .map(|tv| format!("complete template v{tv} migration merge"))
+                        .unwrap_or_else(|| "complete project migration merge".to_string())
+                } else {
+                    format!("migrate project to schema v{to_version}")
+                };
+                commit_sha = self
+                    .auto_commit_studio_files(
+                        project_id,
+                        StudioCommitType::Chore,
+                        "studio",
+                        &commit_msg,
+                        &migrated_paths,
+                    )
+                    .map(|report| report.commit_oid);
+                self.emit(StudioEvent::ProjectUpdated {
+                    project_id: project.id.clone(),
+                });
+            }
         }
 
         let active_builtin_skills =
@@ -520,11 +711,190 @@ impl StudioEngine {
             project_id: project.id,
             from_version,
             to_version,
+            target_runtime,
+            from_template_version,
+            to_template_version,
             up_to_date,
             dry_run: !apply,
             checkpoint_id,
+            commit_sha,
             items,
             active_builtin_skills,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use meerai_common::secrets::MemorySecretStore;
+    use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
+    use meerai_session::{SessionId, SessionSummary, TurnId};
+    use meerai_store::{Store, StudioModule};
+
+    use super::*;
+    use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};
+    use crate::scaffold::{built_in_starter_templates, template_version_for};
+
+    struct DummyOpener;
+
+    #[meerai_core::async_trait]
+    impl SessionOpener for DummyOpener {
+        async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+        async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn fork_session(
+            &self,
+            _id: &SessionId,
+            _turn: &TurnId,
+        ) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    fn make_test_engine() -> (tempfile::TempDir, StudioEngine) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        (tmp, engine)
+    }
+
+    #[test]
+    fn template_version_migration_handles_customized_and_untouched_starters() {
+        for spec in built_in_starter_templates() {
+            assert_eq!(
+                template_version_for(spec.id),
+                Some(1),
+                "starter template '{}' should start at version 1 in templates/versions.json",
+                spec.id
+            );
+        }
+
+        let (tmp, engine) = make_test_engine();
+
+        let ts_dir = tmp.path().join("ts_v1");
+        let ts_proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "CustomTs".to_string(),
+                root_path: ts_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: Some("ts_webgpu".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+        let mut ts_manifest = engine.read_manifest(&ts_proj.id).unwrap().manifest;
+        assert_eq!(ts_manifest.template_version, Some(1));
+
+        ts_manifest.template_version = None;
+        fs::write(
+            ts_dir.join(STUDIO_MANIFEST_REL_PATH),
+            render_manifest_jsonc(&ts_manifest).unwrap(),
+        )
+        .unwrap();
+        let missing_check = engine.check_project_migration(&ts_proj.id).unwrap();
+        assert!(!missing_check.up_to_date);
+        assert!(missing_check.items.iter().any(|item| {
+            item.kind == StudioMigrationItemKind::TemplateVersion
+                && item.action == StudioMigrationAction::AutoApply
+        }));
+        let missing_apply = engine.migrate_project(&ts_proj.id, true).unwrap();
+        assert!(missing_apply.up_to_date);
+        assert_eq!(
+            engine
+                .read_manifest(&ts_proj.id)
+                .unwrap()
+                .manifest
+                .template_version,
+            Some(1)
+        );
+
+        let rs_dir = tmp.path().join("rs_v0");
+        let rs_proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "CustomRs".to_string(),
+                root_path: rs_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: Some("rust_gpu".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+        let mut rs_manifest = engine.read_manifest(&rs_proj.id).unwrap().manifest;
+        assert_eq!(rs_manifest.template_version, Some(1));
+        rs_manifest.template_version = Some(0);
+        fs::write(
+            rs_dir.join(STUDIO_MANIFEST_REL_PATH),
+            render_manifest_jsonc(&rs_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let rs_check = engine.check_project_migration(&rs_proj.id).unwrap();
+        assert!(!rs_check.up_to_date);
+        assert_eq!(rs_check.from_template_version, Some(0));
+        assert_eq!(rs_check.to_template_version, Some(1));
+        let notice = format_director_migration_notice(&rs_check).unwrap();
+        assert!(notice.contains("template rust_gpu v0 -> v1"));
+
+        let rs_apply = engine.migrate_project(&rs_proj.id, true).unwrap();
+        assert!(rs_apply.up_to_date);
+        assert_eq!(
+            engine
+                .read_manifest(&rs_proj.id)
+                .unwrap()
+                .manifest
+                .template_version,
+            Some(1)
+        );
+
+        let escape_err = engine.migrate_project_with_options(
+            &rs_proj.id,
+            StudioMigrateOptions {
+                apply: true,
+                acknowledge_template_version: false,
+                merged_paths: vec!["../escape.txt".to_string()],
+            },
+        );
+        assert!(matches!(escape_err, Err(StudioError::InvalidInput(_))));
+
+        fs::write(rs_dir.join("src/main.rs"), "fn main() { /* migrated */ }\n").unwrap();
+        let merged = engine
+            .migrate_project_with_options(
+                &rs_proj.id,
+                StudioMigrateOptions {
+                    apply: true,
+                    acknowledge_template_version: false,
+                    merged_paths: vec!["src/main.rs".to_string()],
+                },
+            )
+            .unwrap();
+        assert!(merged.up_to_date);
+        assert!(merged.commit_sha.is_some());
+        let changes = engine.list_project_git_changes(&rs_proj.id).unwrap();
+        assert!(!changes.entries.iter().any(|e| e.path == "src/main.rs"));
     }
 }

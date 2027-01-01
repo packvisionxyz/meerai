@@ -138,6 +138,11 @@ class _StudioModeViewState extends State<StudioModeView> {
   List<StudioChangeRequestInfo> _pausedTickets = const [];
   final Map<String, Set<String>> _dismissedPausedIdsByProject = {};
   String? _continuingPausedId;
+  StudioMigrationReportInfo? _migrationReport;
+  String? _migrationLoadedProjectId;
+  int _migrationLoadedRevision = -1;
+  final Map<String, String> _dismissedMigrationKeyByProject = {};
+  bool _migratingProject = false;
   List<AgentFileChange> _gitChanges = const [];
   String? _gitChangesLoadedProjectId;
   int _gitChangesLoadedRevision = -1;
@@ -320,6 +325,136 @@ class _StudioModeViewState extends State<StudioModeView> {
     } finally {
       if (mounted) setState(() => _continuingPausedId = null);
     }
+  }
+
+  Future<void> _loadProjectMigration(StudioProjectInfo project) async {
+    final client = _controller.client;
+    if (client == null) return;
+    _migrationLoadedProjectId = project.id;
+    _migrationLoadedRevision = _controller.projectRevision;
+    try {
+      final report = await client.fetchProjectMigration(project.id);
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() => _migrationReport = report);
+    } catch (_) {}
+  }
+
+  Future<void> _runProjectMigration(
+    StudioProjectInfo project,
+    StudioMigrationReportInfo report,
+  ) async {
+    final client = _controller.client;
+    if (client == null || _migratingProject) return;
+    setState(() => _migratingProject = true);
+    try {
+      final result = await client.migrateProject(
+        project.id,
+        apply: true,
+        invokeDirector: report.hasLlmMergeItems,
+      );
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() => _migrationReport = result.report);
+      if (result.directorThreadId != null) {
+        await _loadProjectThreads(project);
+        if (!mounted || _controller.activeProject?.id != project.id) return;
+        setState(() {
+          _activeThreadByScope['chat'] = result.directorThreadId;
+        });
+        _controller.selectTab('chat');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Applied safe updates and started Director migration.',
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Project migrated to the latest template.'),
+          ),
+        );
+      }
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Migration failed: $err')));
+    } finally {
+      if (mounted) setState(() => _migratingProject = false);
+    }
+  }
+
+  Widget? _buildMigrationBanner(
+    BuildContext context,
+    StudioProjectInfo? project,
+  ) {
+    if (project == null) return null;
+    final report = _migrationReport;
+    if (report == null ||
+        report.projectId != project.id ||
+        report.upToDate ||
+        report.pendingItems.isEmpty) {
+      return null;
+    }
+    if (_dismissedMigrationKeyByProject[project.id] == report.versionKey) {
+      return null;
+    }
+    final pendingCount = report.pendingItems.length;
+    final label = report.hasLlmMergeItems
+        ? 'Migrate with Director'
+        : 'Apply Updates';
+    final versionDetail =
+        (report.targetRuntime != null &&
+            report.fromTemplateVersion != null &&
+            report.toTemplateVersion != null &&
+            report.fromTemplateVersion! < report.toTemplateVersion!)
+        ? 'Template ${report.targetRuntime} v${report.fromTemplateVersion} -> v${report.toTemplateVersion}'
+        : 'Schema v${report.fromVersion} -> v${report.toVersion}';
+    final message = report.hasLlmMergeItems
+        ? '$versionDetail available ($pendingCount pending item${pendingCount == 1 ? '' : 's'}). Safe updates apply with a checkpoint; Director will merge customized files.'
+        : '$versionDetail available ($pendingCount safe update${pendingCount == 1 ? '' : 's'}).';
+
+    return NoticeBanner(
+      key: const Key('studio-migration-banner'),
+      tone: AppTone.info,
+      icon: Icons.system_update_alt,
+      message: message,
+      actions: [
+        FilledButton.icon(
+          key: const Key('studio-migration-apply-btn'),
+          style: AppButtonStyles.compactFilled(context),
+          onPressed: _migratingProject
+              ? null
+              : () => unawaited(_runProjectMigration(project, report)),
+          icon: Icon(
+            report.hasLlmMergeItems
+                ? Icons.auto_fix_high
+                : Icons.upgrade_outlined,
+            size: 14,
+          ),
+          label: Text(label),
+        ),
+      ],
+      onDismiss: () {
+        setState(() {
+          _dismissedMigrationKeyByProject[project.id] = report.versionKey;
+        });
+      },
+    );
+  }
+
+  Widget? _buildTopBanners(BuildContext context, StudioProjectInfo? project) {
+    final banners = <Widget>[
+      ?_buildMigrationBanner(context, project),
+      ?_buildPausedTicketsBanner(context, project),
+    ];
+    if (banners.isEmpty) return null;
+    if (banners.length == 1) return banners.first;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: banners,
+    );
   }
 
   Widget? _buildPausedTicketsBanner(
@@ -962,6 +1097,9 @@ class _StudioModeViewState extends State<StudioModeView> {
       _pausedLoadedProjectId = null;
       _pausedLoadedBoardRevision = -1;
       _pausedTickets = const [];
+      _migrationReport = null;
+      _migrationLoadedProjectId = null;
+      _migrationLoadedRevision = -1;
       _gitChanges = const [];
       _gitChangesLoadedProjectId = null;
       _gitChangesLoadedRevision = -1;
@@ -984,6 +1122,10 @@ class _StudioModeViewState extends State<StudioModeView> {
       if (project.id != _pausedLoadedProjectId ||
           _controller.boardRevision != _pausedLoadedBoardRevision) {
         unawaited(_loadPausedTickets(project));
+      }
+      if (project.id != _migrationLoadedProjectId ||
+          _controller.projectRevision != _migrationLoadedRevision) {
+        unawaited(_loadProjectMigration(project));
       }
       if (project.id != _gitChangesLoadedProjectId ||
           _controller.boardRevision != _gitChangesLoadedRevision) {
@@ -1024,6 +1166,13 @@ class _StudioModeViewState extends State<StudioModeView> {
       final res = await _controller.openProject(picked);
       if (!mounted) return;
       if (res.project != null) {
+        if (res.migration != null) {
+          setState(() {
+            _migrationReport = res.migration;
+            _migrationLoadedProjectId = res.project!.id;
+            _migrationLoadedRevision = _controller.projectRevision;
+          });
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Opened "${res.project!.name}".')),
         );
@@ -1153,7 +1302,7 @@ class _StudioModeViewState extends State<StudioModeView> {
           center: StudioStage(
             controller: _controller,
             project: project,
-            topBanner: _buildPausedTicketsBanner(context, project),
+            topBanner: _buildTopBanners(context, project),
             daemon: StudioDaemonStatus(
               status: widget.daemonController.status,
               running: widget.daemonController.isRunning,

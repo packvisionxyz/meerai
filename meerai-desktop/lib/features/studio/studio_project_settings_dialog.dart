@@ -213,6 +213,7 @@ class _StudioProjectSettingsModalState
   String _networkMode = 'allowlist';
   bool _savingNetwork = false;
   String? _installingBinaryId;
+  bool _updatingBinary = false;
   bool _savingName = false;
   String _defaultProvider = '';
   String _defaultModel = '';
@@ -1083,11 +1084,15 @@ class _StudioProjectSettingsModalState
     }
   }
 
-  Future<void> _installBinary(String binaryId) async {
+  Future<void> _installBinary(
+    String binaryId, {
+    bool forceUpdate = false,
+  }) async {
     final client = widget.client;
     if (client == null || _installingBinaryId != null) return;
     setState(() {
       _installingBinaryId = binaryId;
+      _updatingBinary = forceUpdate;
       _error = null;
       _status = null;
     });
@@ -1095,18 +1100,22 @@ class _StudioProjectSettingsModalState
       final updated = await client.installProjectBinary(
         widget.project.id,
         binaryId,
+        forceUpdate: forceUpdate,
       );
       await _loadEnvironment();
       if (!mounted) return;
       setState(() {
         _installingBinaryId = null;
-        _status =
-            'Installed ${updated.label} into ${updated.preferredRelPath}.';
+        _updatingBinary = false;
+        _status = forceUpdate
+            ? 'Updated ${updated.label} in Studio cache and ${updated.preferredRelPath}.'
+            : 'Installed ${updated.label} into ${updated.preferredRelPath}.';
       });
     } catch (err) {
       if (!mounted) return;
       setState(() {
         _installingBinaryId = null;
+        _updatingBinary = false;
         _error = err.toString();
       });
     }
@@ -1377,28 +1386,53 @@ class _StudioProjectSettingsModalState
                     'system' => 'System PATH: ${bin.resolvedPath ?? ''}',
                     _ => 'Not installed · target ${bin.preferredRelPath}',
                   },
-                  trailing: bin.isInstalledInProject
-                      ? OutlinedButton(
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (bin.installable &&
+                          (bin.isInstalledInProject ||
+                              bin.source == 'studio_cache')) ...[
+                        OutlinedButton(
+                          key: Key('studio-binary-update-${bin.id}'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _installingBinaryId != null
+                              ? null
+                              : () => unawaited(
+                                  _installBinary(bin.id, forceUpdate: true),
+                                ),
+                          child: Text(
+                            _installingBinaryId == bin.id && _updatingBinary
+                                ? 'Updating…'
+                                : 'Update',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      if (bin.isInstalledInProject)
+                        OutlinedButton(
                           key: Key('studio-binary-remove-${bin.id}'),
                           style: AppButtonStyles.compactOutlined(context),
-                          onPressed: () =>
-                              unawaited(_removeBinary(bin.id, bin.label)),
+                          onPressed: _installingBinaryId != null
+                              ? null
+                              : () =>
+                                    unawaited(_removeBinary(bin.id, bin.label)),
                           child: const Text('Remove'),
                         )
-                      : (bin.installable
-                            ? FilledButton(
-                                key: Key('studio-binary-install-${bin.id}'),
-                                style: AppButtonStyles.compactFilled(context),
-                                onPressed: _installingBinaryId != null
-                                    ? null
-                                    : () => unawaited(_installBinary(bin.id)),
-                                child: Text(
-                                  _installingBinaryId == bin.id
-                                      ? 'Installing…'
-                                      : 'Install',
-                                ),
-                              )
-                            : const SizedBox.shrink()),
+                      else if (bin.installable)
+                        FilledButton(
+                          key: Key('studio-binary-install-${bin.id}'),
+                          style: AppButtonStyles.compactFilled(context),
+                          onPressed: _installingBinaryId != null
+                              ? null
+                              : () => unawaited(_installBinary(bin.id)),
+                          child: Text(
+                            _installingBinaryId == bin.id && !_updatingBinary
+                                ? 'Installing…'
+                                : 'Install',
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
           ],
         ),

@@ -17,6 +17,7 @@ import 'general_tab.dart';
 import 'plugins_tab.dart';
 import 'status_logs_tab.dart';
 import 'widgets/brand_mark.dart';
+import 'widgets/composer_draft_store.dart';
 import 'pick_directory.dart' show PickDirectoryCallback;
 import 'widgets/settings_group.dart';
 import 'widgets/resizable_pane.dart';
@@ -44,6 +45,7 @@ class MeeraiDesktopApp extends StatefulWidget {
     this.hubClientFactory,
     this.initialDesktopConfig,
     this.desktopConfigRepository,
+    this.draftStore,
   });
 
   final DaemonController controller;
@@ -61,6 +63,7 @@ class MeeraiDesktopApp extends StatefulWidget {
   final HubClientFactory? hubClientFactory;
   final DesktopConfig? initialDesktopConfig;
   final DesktopConfigRepository? desktopConfigRepository;
+  final ComposerDraftStore? draftStore;
 
   @override
   State<MeeraiDesktopApp> createState() => _MeeraiDesktopAppState();
@@ -175,6 +178,7 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
           agentClientFactory: widget.agentClientFactory,
           hubClientFactory: widget.hubClientFactory,
           paneSizeStore: _paneSizes,
+          draftStore: widget.draftStore,
         ),
       ),
     );

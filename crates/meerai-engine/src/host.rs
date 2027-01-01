@@ -1888,35 +1888,37 @@ impl SessionHost {
             ))
         });
         if !structurally_read_only {
-            let state = new_loop_handle();
-            if let Some(saved) = last_loop_state(&session) {
-                *state.lock() = saved;
+            if !is_studio_session && !is_hub_worker {
+                let state = new_loop_handle();
+                if let Some(saved) = last_loop_state(&session) {
+                    *state.lock() = saved;
+                }
+                agent.set_loop_handle(state.clone());
+                let mut loop_tool: Box<dyn Toolset> = Box::new(LoopToolset::new(state.clone()));
+                if let Some(caps) = &effective_caps
+                    && !caps.tools.is_empty()
+                {
+                    loop_tool = Box::new(CapabilityToolsToolset {
+                        inner: loop_tool,
+                        grants: caps.tools.clone(),
+                        allow_hub_manager: true,
+                    });
+                }
+                if !agent_allowlist.is_empty() {
+                    loop_tool = Box::new(AllowlistToolset {
+                        inner: loop_tool,
+                        patterns: agent_allowlist.clone(),
+                    });
+                }
+                if !settings.disabled_tools.is_empty() {
+                    loop_tool = Box::new(DisabledToolsToolset {
+                        inner: loop_tool,
+                        disabled: settings.disabled_tools.clone(),
+                    });
+                }
+                agent.add_tools(vec![loop_tool]);
+                agent.add_shared_interceptor(Arc::new(LoopInterceptor::new(state)));
             }
-            agent.set_loop_handle(state.clone());
-            let mut loop_tool: Box<dyn Toolset> = Box::new(LoopToolset::new(state.clone()));
-            if let Some(caps) = &effective_caps
-                && !caps.tools.is_empty()
-            {
-                loop_tool = Box::new(CapabilityToolsToolset {
-                    inner: loop_tool,
-                    grants: caps.tools.clone(),
-                    allow_hub_manager: !is_hub_worker,
-                });
-            }
-            if !agent_allowlist.is_empty() {
-                loop_tool = Box::new(AllowlistToolset {
-                    inner: loop_tool,
-                    patterns: agent_allowlist.clone(),
-                });
-            }
-            if !settings.disabled_tools.is_empty() {
-                loop_tool = Box::new(DisabledToolsToolset {
-                    inner: loop_tool,
-                    disabled: settings.disabled_tools.clone(),
-                });
-            }
-            agent.add_tools(vec![loop_tool]);
-            agent.add_shared_interceptor(Arc::new(LoopInterceptor::new(state)));
             agent.set_hooks(effective_hooks.clone());
             if let Some(store) = shared_store {
                 agent.set_memory_capture(
@@ -1992,6 +1994,19 @@ impl SessionHost {
             agent.set_subagent_support(subagent_factory, custom_agents);
             agent.set_subagent_pricing_resolver(pricing_resolver);
         }
+        let vision_runtime = Arc::clone(&self.runtime);
+        let vision_resolver: meerai_agents::VisionSupportResolver =
+            Arc::new(move |prov_opt, model_name| {
+                let rt = vision_runtime.read().ok()?;
+                let prov = prov_opt.unwrap_or(rt.active_provider.as_str());
+                let info = rt.catalog.model_info(prov, model_name)?;
+                if prov == "llama-cpp" {
+                    Some(info.supports_vision())
+                } else {
+                    info.supports_vision
+                }
+            });
+        agent.set_vision_support_resolver(vision_resolver);
         let plan_usage = config.plan_usage;
         if !is_hub_agent && let Ok(mut runtime) = self.runtime.write() {
             runtime.active_provider = canonical_provider_id(provider);
@@ -2671,6 +2686,7 @@ mod resume_cache_tests {
         assert!(creative_tools.iter().any(|t| t == "sac-run_script"));
         assert!(creative_tools.iter().any(|t| t == "custom-smoke"));
         assert!(!creative_tools.iter().any(|t| t == "acp-run"));
+        assert!(!creative_tools.iter().any(|t| t.starts_with("loop-")));
 
         let creative_sub_tools = creative_agent.subagent_child_tool_names(false);
         assert!(creative_sub_tools.iter().any(|t| t == "code-shell"));
@@ -2839,6 +2855,130 @@ mod resume_cache_tests {
                 .registered_tool_names()
                 .iter()
                 .any(|t| t == "code-shell")
+        );
+    }
+
+    #[tokio::test]
+    async fn hub_orchestrator_registers_loop_tools_while_hub_worker_excludes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let store = host.store().unwrap();
+        let workspace = host.workspace_root.to_string_lossy().to_string();
+
+        let orchestrator = store
+            .hub()
+            .create_agent(&meerai_store::NewHubAgent {
+                name: "orch".to_string(),
+                workspace: workspace.clone(),
+                role: HubAgentRole::Orchestrator,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
+                state: meerai_store::HubAgentState::Active,
+                idle_ttl_secs: None,
+                managed_by: None,
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "auto".to_string(),
+                tool_profile: HubToolProfile::Full,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                notify_manager: meerai_store::HubNotifyMode::Never,
+                run_deadline_secs: 600,
+                max_cost_usd: None,
+                cost_window: meerai_store::HubCostWindow::Lifetime,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+
+        let worker = store
+            .hub()
+            .create_agent(&meerai_store::NewHubAgent {
+                name: "worker".to_string(),
+                workspace,
+                role: HubAgentRole::Worker,
+                worker_type: None,
+                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
+                state: meerai_store::HubAgentState::Active,
+                idle_ttl_secs: None,
+                managed_by: Some(orchestrator.id.clone()),
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "auto".to_string(),
+                tool_profile: HubToolProfile::Full,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                notify_manager: meerai_store::HubNotifyMode::Never,
+                run_deadline_secs: 600,
+                max_cost_usd: None,
+                cost_window: meerai_store::HubCostWindow::Lifetime,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+
+        let orch_session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let orch_agent = host
+            .build_agent_with_options(
+                orch_session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                Some(orchestrator.id),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            orch_agent
+                .registered_tool_names()
+                .iter()
+                .any(|t| t == "loop-plan")
+        );
+
+        let worker_session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let worker_agent = host
+            .build_agent_with_options(
+                worker_session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                Some(worker.id),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !worker_agent
+                .registered_tool_names()
+                .iter()
+                .any(|t| t.starts_with("loop-"))
         );
     }
 }

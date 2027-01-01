@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
@@ -12,6 +13,7 @@ import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/workspace_checkpoints_panel.dart';
 import '../../ui/widgets/composer_draft_store.dart';
+import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/markdown_view.dart';
 import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/status_badge.dart';
@@ -780,6 +782,7 @@ class _StudioLivePreviewButton extends StatefulWidget {
 class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
   StudioLivePreviewStatus? _status;
   bool _busy = false;
+  bool _building = false;
 
   @override
   void initState() {
@@ -806,7 +809,11 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
     } catch (_) {}
   }
 
-  void _showMessage(String message, {bool isError = false}) {
+  void _showMessage(
+    String message, {
+    bool isError = false,
+    SnackBarAction? action,
+  }) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger?.hideCurrentSnackBar();
@@ -814,13 +821,115 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
       SnackBar(
         content: Text(message),
         backgroundColor: isError ? AppColors.of(context).destructive : null,
+        action: action,
       ),
     );
   }
 
+  void _showBuildingBanner(String buildCmd) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        duration: const Duration(minutes: 5),
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Building preview with `$buildCmd`…',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openPreviewUrl(String? rawUrl) async {
+    if (rawUrl == null || rawUrl.isEmpty) return;
+    final uri = Uri.tryParse(rawUrl);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _confirmAndBuildLive({String? dir}) async {
+    if (_busy) return;
+    final buildCmd = _status?.buildCommand;
+    if (buildCmd == null || buildCmd.isEmpty) {
+      _showMessage(
+        'No built preview or build command found (expected just web/build, make web/build, or package.json build script).',
+        isError: true,
+      );
+      return;
+    }
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Build and preview',
+      message:
+          'Run `$buildCmd` outside the sandbox and start the loopback preview server?',
+      confirmLabel: 'Build & preview',
+      destructive: false,
+      confirmKey: const Key('studio-live-preview-confirm-build'),
+      icon: Icons.build_outlined,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      _busy = true;
+      _building = true;
+    });
+    _showBuildingBanner(buildCmd);
+    try {
+      final status = await launchStudioLivePreview(
+        widget.client,
+        widget.projectId,
+        dir: dir,
+        build: true,
+        operatorConfirmed: true,
+      );
+      if (!mounted) return;
+      setState(() => _status = status);
+      final url = status.url;
+      _showMessage(
+        url != null ? 'Preview ready at $url' : 'Preview ready.',
+        action: url != null
+            ? SnackBarAction(
+                label: 'Open',
+                onPressed: () => unawaited(_openPreviewUrl(url)),
+              )
+            : null,
+      );
+    } catch (err) {
+      _showMessage(err.toString(), isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _building = false;
+        });
+      }
+    }
+  }
+
   Future<void> _openLive({String? dir}) async {
     if (_busy) return;
+    final dirs = _status?.availableDirs ?? const <String>[];
+    final buildCmd = _status?.buildCommand;
+    if (dir == null && dirs.isEmpty && buildCmd != null) {
+      await _confirmAndBuildLive();
+      return;
+    }
     setState(() => _busy = true);
+    var promptBuild = false;
     try {
       final status = await launchStudioLivePreview(
         widget.client,
@@ -830,9 +939,17 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
       if (!mounted) return;
       setState(() => _status = status);
     } catch (err) {
-      _showMessage(err.toString(), isError: true);
+      final msg = err.toString();
+      if (msg.contains('No built preview found') && buildCmd != null) {
+        promptBuild = true;
+      } else {
+        _showMessage(msg, isError: true);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+    if (promptBuild && mounted) {
+      await _confirmAndBuildLive(dir: dir);
     }
   }
 
@@ -857,6 +974,7 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
     final running = _status?.running == true;
     final dirs = _status?.availableDirs ?? const <String>[];
     final activeDir = _status?.dir;
+    final buildCmd = _status?.buildCommand;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -865,9 +983,13 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
           key: const Key('studio-live-preview-button'),
           borderRadius: AppRadii.radiusSm,
           color: running ? colors.tintFill(colors.success) : Colors.transparent,
-          tooltip: running
-              ? 'Open live preview (${activeDir ?? 'dist'} · ${_status?.url ?? ''})'
-              : 'Serve built output (dist/) on loopback and open in browser',
+          tooltip: _building && buildCmd != null
+              ? 'Building preview with `$buildCmd`…'
+              : (running
+                    ? 'Open live preview (${activeDir ?? 'dist'} · ${_status?.url ?? ''})'
+                    : (dirs.isEmpty && buildCmd != null
+                          ? 'Build ($buildCmd) and serve on loopback'
+                          : 'Serve built output (dist/) on loopback and open in browser')),
           onTap: _busy ? null : () => unawaited(_openLive()),
           child: Container(
             height: 26,
@@ -883,14 +1005,28 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  running ? Icons.open_in_new : Icons.play_arrow_rounded,
-                  size: 14,
-                  color: running ? colors.success : colors.foreground,
-                ),
+                if (_busy)
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: running ? colors.success : colors.foreground,
+                    ),
+                  )
+                else
+                  Icon(
+                    running ? Icons.open_in_new : Icons.play_arrow_rounded,
+                    size: 14,
+                    color: running ? colors.success : colors.foreground,
+                  ),
                 const SizedBox(width: 4),
                 Text(
-                  _busy ? 'Starting…' : (running ? 'Preview live' : 'Preview'),
+                  _building
+                      ? 'Building…'
+                      : (_busy
+                            ? 'Starting…'
+                            : (running ? 'Preview live' : 'Preview')),
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
@@ -906,7 +1042,9 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
           key: const Key('studio-live-preview-menu'),
           tooltip: 'Preview options',
           onSelected: (choice) {
-            if (choice == 'assets') {
+            if (choice == 'build') {
+              unawaited(_confirmAndBuildLive());
+            } else if (choice == 'assets') {
               unawaited(
                 launchStudioPreview(
                   widget.client,
@@ -929,6 +1067,14 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
             }
           },
           items: [
+            if (buildCmd != null)
+              MenuItem<String>(
+                value: 'build',
+                label: dirs.isEmpty
+                    ? 'Build & preview ($buildCmd)…'
+                    : 'Rebuild & preview ($buildCmd)…',
+                icon: Icons.build_outlined,
+              ),
             for (final dir in dirs)
               MenuItem<String>(
                 value: 'dir:$dir',
@@ -941,7 +1087,7 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
               value: 'assets',
               label: 'Open asset preview',
               icon: Icons.layers_outlined,
-              dividerBefore: dirs.isNotEmpty,
+              dividerBefore: dirs.isNotEmpty || buildCmd != null,
             ),
             const MenuItem<String>(
               value: 'env',

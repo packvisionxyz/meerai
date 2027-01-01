@@ -260,6 +260,9 @@ class _MeeraiShellState extends State<MeeraiShell> {
     if (_quitting) return AppExitResponse.exit;
     _quitting = true;
     try {
+      await widget.draftStore?.flush();
+    } catch (_) {}
+    try {
       MeeraiShell.onWillExit?.call();
     } catch (_) {}
     try {

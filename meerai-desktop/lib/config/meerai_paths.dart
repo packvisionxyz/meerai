@@ -11,6 +11,7 @@ class MeeraiPaths {
   String get hubDataDir => p.join(dataDir, 'hub');
   String get serverConfigPath => p.join(configDir, 'server.yml');
   String get desktopConfigPath => p.join(configDir, 'desktop.yml');
+  String get composerDraftsPath => p.join(dataDir, 'composer_drafts.json');
   String get daemonLockPath => p.join(dataDir, 'daemon.lock');
   String get logsDir => p.join(dataDir, 'logs');
   String get daemonLogPath => p.join(logsDir, 'daemon.log');

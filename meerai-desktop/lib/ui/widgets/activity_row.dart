@@ -2104,14 +2104,18 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Row(
                   children: [
-                    Text(
-                      verb,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
                     if (preview.isNotEmpty && preview != entry.name) ...[
+                      Flexible(
+                        child: Text(
+                          verb,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -2125,7 +2129,17 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                         ),
                       ),
                     ] else
-                      const Spacer(),
+                      Expanded(
+                        child: Text(
+                          verb,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ),
                     if (hasOutput) ...[
                       const SizedBox(width: 4),
                       ChevronIcon.disclosure(

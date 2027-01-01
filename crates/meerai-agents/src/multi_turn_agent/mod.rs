@@ -226,6 +226,7 @@ pub(super) enum BudgetOutcome {
 }
 
 pub type BoxedChatStream = Pin<Box<dyn Stream<Item = Result<ChatStreamEvent>> + Send>>;
+pub type VisionSupportResolver = Arc<dyn Fn(Option<&str>, &str) -> Option<bool> + Send + Sync>;
 
 #[async_trait]
 pub trait ChatStreamer: Send + Sync {
@@ -565,6 +566,7 @@ pub struct MultiTurnAgent {
     pub(super) subagent_factory: Option<SubagentToolFactory>,
     pub(super) subagent_agents: Vec<meerai_common::definitions::AgentDefinition>,
     pub(super) subagent_pricing: Option<crate::subagent::ModelPricingResolver>,
+    pub(super) vision_resolver: Option<VisionSupportResolver>,
     pub(super) active_subagents: HashMap<ItemId, CancellationToken>,
     pub(super) memory_capture: Option<crate::memory::MemoryCapture>,
     pub(super) loop_state: Option<meerai_skills::LoopHandle>,
@@ -638,6 +640,7 @@ impl MultiTurnAgent {
             subagent_factory: None,
             subagent_agents: Vec::new(),
             subagent_pricing: None,
+            vision_resolver: None,
             active_subagents: HashMap::new(),
             memory_capture: None,
             loop_state: None,
@@ -748,6 +751,17 @@ impl MultiTurnAgent {
         resolver: crate::subagent::ModelPricingResolver,
     ) {
         self.subagent_pricing = Some(resolver);
+    }
+
+    pub fn set_vision_support_resolver(&mut self, resolver: VisionSupportResolver) {
+        self.vision_resolver = Some(resolver);
+    }
+
+    pub(super) fn active_model_supports_vision(&self) -> bool {
+        let Some(resolver) = &self.vision_resolver else {
+            return true;
+        };
+        resolver(self.provider.as_deref(), &self.model) != Some(false)
     }
 
     pub(crate) fn set_subagent_token_budget(

@@ -2,7 +2,7 @@
 
 ## 1. Canvas-Pixel Health Heuristics
 
-When inspecting captured screenshots automatically (via `studio_browser_probe`, `bun`, or `uv run` scripts under `.meerai/tmp/`), check these signals to catch silent rendering failures:
+When inspecting captured screenshots automatically via Studio's built-in Rust oracle tools (`studio_browser_probe`, `studio_inspect_image`, `studio_compare_renders`, `studio_inspect_3d`, `studio_probe_shader`, `studio_inspect_audio`), check these signals to catch silent rendering and DSP failures:
 
 | Metric | Healthy Range | Failure Signal | Likely Cause |
 | --- | --- | --- | --- |

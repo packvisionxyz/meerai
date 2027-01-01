@@ -29,6 +29,7 @@ pub mod sprite_png;
 pub mod toolset;
 mod verify_detect;
 pub mod video;
+pub mod visual_qa;
 pub mod watcher;
 pub mod workers;
 
@@ -50,8 +51,10 @@ pub use board_store::{
 };
 pub use browser::{
     StudioBrowserAction, StudioBrowserActionResult, StudioBrowserCapture, StudioBrowserDomMetrics,
-    StudioBrowserProbeReport, StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus,
-    StudioPointerButton, current_cft_platform, detect_browser_status, validate_loopback_probe_url,
+    StudioBrowserFilmstripReport, StudioBrowserProbeOutput, StudioBrowserProbeReport,
+    StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus, StudioPointerButton,
+    StudioShaderProbeOutput, StudioShaderProbeReport, StudioShaderProbeRequest,
+    current_cft_platform, detect_browser_status, validate_loopback_probe_url,
 };
 pub use change_requests::{
     MAX_PARALLEL_CRS, StudioBulkScheduleOutcome, StudioCrDiff, StudioCrReconcileReport,
@@ -139,8 +142,12 @@ pub use meerai_studio_core::kernel::{
     screen_skill_security, starter_requirements, validate_project_name, validate_repo_alias,
 };
 pub use meerai_studio_core::qa::{
-    FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,
-    analyze_luma_frame_burst, grade_frame_times, rgba8_to_luma,
+    CanvasHudRect, FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport,
+    ImageCropRect, PixelHealthReport, SpatialAuditFinding, SpatialEntityBox, SpatialSceneReport,
+    VisualCompareReport, VisualPopEvent, analyze_luma_frame_burst, analyze_rgba8_pixel_health,
+    audit_spatial_scene, compare_rgba8_visual, compute_loop_seam_delta, crop_rgba8,
+    draw_coordinate_grid_overlay_rgba8, grade_frame_times, render_contact_sheet_rgba8,
+    render_onion_skin_rgba8, render_visual_diff_sheet_rgba8, rgba8_to_luma,
 };
 pub use meerai_studio_core::sprite::{
     AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput,
@@ -148,13 +155,16 @@ pub use meerai_studio_core::sprite::{
 };
 pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
 pub use migrate::{
-    StudioMigrationAction, StudioMigrationItem, StudioMigrationItemKind, StudioMigrationReport,
+    StudioMigrateOptions, StudioMigrationAction, StudioMigrationItem, StudioMigrationItemKind,
+    StudioMigrationReport,
 };
 pub use repos::{
     BindStudioRepoInput, StudioCrossRepoTicketLink, StudioProjectRepoView, StudioRepoGraph,
     StudioRepoGraphEdge, StudioRepoGraphNode, StudioRepoImpactWarning, StudioRepoTicketCounts,
 };
-pub use scaffold::{StudioGitAuthor, detect_default_git_author};
+pub use scaffold::{
+    StudioGitAuthor, detect_default_git_author, template_changelog_between, template_version_for,
+};
 pub use workers::{
     DispatchWorkerInput, StudioConstitutionDocument, StudioConstitutionProposal,
     StudioCustomRoleSpec, StudioProjectSkill, StudioRoleInstructions, StudioWorkerView,

@@ -833,6 +833,25 @@ pub async fn install_workspace_binary(
     gitignore_entries: &[&str],
     binary_id: &str,
 ) -> Result<WorkspaceBinaryStatus, BinaryError> {
+    install_workspace_binary_with_options(
+        workspace_root,
+        data_dir,
+        allowed_ids,
+        gitignore_entries,
+        binary_id,
+        false,
+    )
+    .await
+}
+
+pub async fn install_workspace_binary_with_options(
+    workspace_root: &Path,
+    data_dir: Option<&Path>,
+    allowed_ids: &[&str],
+    gitignore_entries: &[&str],
+    binary_id: &str,
+    force_update: bool,
+) -> Result<WorkspaceBinaryStatus, BinaryError> {
     let spec = find_binary_spec_in(binary_id, allowed_ids).ok_or_else(|| {
         BinaryError::InvalidInput(format!(
             "unsupported binary '{binary_id}'; choose one of {}",
@@ -847,7 +866,7 @@ pub async fn install_workspace_binary(
     fs::create_dir_all(&cache_dir)?;
     let cached_bin = cache_dir.join(&exe);
 
-    if !cached_bin.is_file() {
+    if force_update || !cached_bin.is_file() {
         let platform = current_binary_platform();
         let targets = download_targets_for(spec.id, platform);
         if targets.is_empty() {

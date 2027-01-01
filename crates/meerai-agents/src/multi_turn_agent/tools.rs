@@ -1802,6 +1802,16 @@ impl MultiTurnAgent {
             }
         }
 
+        if !batch_images.is_empty() && !self.active_model_supports_vision() {
+            for image in batch_images.drain(..) {
+                let label = image.name.as_deref().unwrap_or("image");
+                batch_notes.push(format!(
+                    "[image {label} omitted: active model '{}' does not support vision; switch worker/critic to a vision-capable model]",
+                    self.model
+                ));
+            }
+        }
+
         if !batch_notes.is_empty() || !batch_images.is_empty() {
             if let Some(harness) = &self.harness {
                 let mut content: Vec<ContentBlock> =

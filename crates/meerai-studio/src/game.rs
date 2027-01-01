@@ -18,8 +18,9 @@ use meerai_studio_physics::{
     simulate_physics_ticks,
 };
 use meerai_studio_render::{
-    Scene3dSpec, extract_glb_geometry, extract_obj_geometry, render_6_angle_turntable_pngs,
-    render_mesh_6_angle_turntable_pngs,
+    RenderPassMode, Scene3dSpec, extract_glb_geometry, extract_obj_geometry,
+    render_6_angle_turntable_pngs, render_mesh_6_angle_turntable_pngs_with_mode,
+    render_mesh_contact_sheet_png, render_scene3d_contact_sheet_png,
 };
 
 use crate::engine::StudioEngine;
@@ -100,11 +101,50 @@ impl StudioEngine {
         width: u32,
         height: u32,
     ) -> Result<Vec<StudioSnapshotRecord>, StudioError> {
+        let (records, _) = self.capture_turntable_with_options(
+            project_id,
+            asset_id,
+            None,
+            Some(scene_spec),
+            RenderPassMode::Beauty,
+            false,
+            width,
+            height,
+        )?;
+        Ok(records)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_turntable_with_options(
+        &self,
+        project_id: &str,
+        asset_id: Option<&str>,
+        rel_path: Option<&str>,
+        scene_spec: Option<&Scene3dSpec>,
+        render_mode: RenderPassMode,
+        render_contact_sheet: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<StudioSnapshotRecord>, Option<Vec<u8>>), StudioError> {
         let project = self.get_project(project_id)?;
         let w = width.clamp(16, 1024);
         let h = height.clamp(16, 1024);
-        let mesh_frames = asset_id
-            .and_then(|aid| {
+        let bg = scene_spec.map_or([16, 20, 28], |s| s.background);
+        let colorway = scene_spec.map_or("cobalt", |s| s.colorway.as_str());
+        let mesh_geom = if let Some(rel) = rel_path.map(str::trim).filter(|s| !s.is_empty()) {
+            let safe = crate::indexer::resolve_safe_path(&project.root_path, rel)?;
+            let lower = rel.to_ascii_lowercase();
+            if lower.ends_with(".glb") {
+                let bytes = fs::read(&safe.path)?;
+                extract_glb_geometry(&bytes).ok()
+            } else if lower.ends_with(".obj") {
+                let raw = fs::read_to_string(&safe.path)?;
+                extract_obj_geometry(&raw).ok()
+            } else {
+                None
+            }
+        } else {
+            asset_id.and_then(|aid| {
                 let asset = self.get_asset(project_id, aid).ok()?;
                 let safe = self.resolve_safe_asset_file(project_id, aid).ok()?;
                 let lower = asset.rel_path.to_ascii_lowercase();
@@ -118,20 +158,41 @@ impl StudioEngine {
                     None
                 }
             })
-            .and_then(|geom| {
-                render_mesh_6_angle_turntable_pngs(
-                    &geom,
-                    scene_spec.background,
-                    &scene_spec.colorway,
-                    w,
-                    h,
+        };
+        let frames = match mesh_geom.as_ref() {
+            Some(geom) => {
+                render_mesh_6_angle_turntable_pngs_with_mode(geom, render_mode, bg, colorway, w, h)
+                    .map_err(|e| StudioError::InvalidInput(e.to_string()))?
+            }
+            None => {
+                let spec = scene_spec.ok_or_else(|| {
+                    StudioError::InvalidInput(
+                        "provide scene_spec or a valid .glb/.obj rel_path/asset_id".to_string(),
+                    )
+                })?;
+                render_6_angle_turntable_pngs(spec, w, h)
+                    .map_err(|e| StudioError::InvalidInput(e.to_string()))?
+            }
+        };
+        let contact_sheet_png = if render_contact_sheet {
+            let cell_w = w.clamp(128, 320);
+            let cell_h = h.clamp(128, 320);
+            match mesh_geom.as_ref() {
+                Some(geom) => render_mesh_contact_sheet_png(
+                    geom,
+                    render_mode,
+                    bg,
+                    colorway,
+                    cell_w,
+                    cell_h,
+                    None,
                 )
-                .ok()
-            });
-        let frames = match mesh_frames {
-            Some(f) => f,
-            None => render_6_angle_turntable_pngs(scene_spec, w, h)
-                .map_err(|e| StudioError::InvalidInput(e.to_string()))?,
+                .ok(),
+                None => scene_spec
+                    .and_then(|spec| render_scene3d_contact_sheet_png(spec, cell_w, cell_h).ok()),
+            }
+        } else {
+            None
         };
         let snap_dir =
             Path::new(&project.root_path).join(meerai_studio_core::kernel::STUDIO_RENDERS_DIR);
@@ -153,12 +214,12 @@ impl StudioEngine {
                 project_id: project_id.to_string(),
                 asset_id: asset_id.map(ToOwned::to_owned),
                 source_kind: StudioSnapshotSource::Capture,
-                source_ref: Some(format!("turntable:{yaw_deg:.0}")),
+                source_ref: Some(format!("turntable:{}:{yaw_deg:.0}", render_mode.as_str())),
                 image_rel_path: rel,
-                width_px: width.clamp(16, 1024) as i64,
-                height_px: height.clamp(16, 1024) as i64,
+                width_px: w as i64,
+                height_px: h as i64,
                 camera_json: Some(
-                    serde_json::json!({ "yawDeg": yaw_deg, "pitchDeg": 18.0 }).to_string(),
+                    serde_json::json!({ "yawDeg": yaw_deg, "pitchDeg": 18.0, "mode": render_mode.as_str() }).to_string(),
                 ),
                 anim_state_json: None,
                 content_sha256: sha,
@@ -166,7 +227,7 @@ impl StudioEngine {
             records.push(rec);
         }
         let _ = self.reindex_project(project_id);
-        Ok(records)
+        Ok((records, contact_sheet_png))
     }
 
     pub fn upload_desktop_snapshot(
