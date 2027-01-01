@@ -386,7 +386,7 @@ fn lookup_process_command(_pid: u32) -> Option<String> {
 }
 
 pub fn foreground_process(id: u64) -> Result<String, String> {
-    let output = with_session(id, |session| {
+    let fg_pid = with_session(id, |session| {
         let exited_child = session
             .child
             .as_mut()
@@ -398,11 +398,7 @@ pub fn foreground_process(id: u64) -> Result<String, String> {
             .map_err(|_| "pty read state poisoned".to_string())
             .map(|guard| guard.child_exited_at.is_some() || guard.reader_done)?;
         if exited_child || exited_state {
-            return Ok(ForegroundProcessOutput {
-                pid: None,
-                running: false,
-                command: None,
-            });
+            return Ok(None);
         }
         #[cfg(unix)]
         {
@@ -415,19 +411,22 @@ pub fn foreground_process(id: u64) -> Result<String, String> {
                 && fg_pid > 0
                 && (fg_pid as u32) != shell_pid
             {
-                let pid = fg_pid as u32;
-                return Ok(ForegroundProcessOutput {
-                    pid: Some(pid),
-                    running: true,
-                    command: lookup_process_command(pid),
-                });
+                return Ok(Some(fg_pid as u32));
             }
         }
-        Ok(ForegroundProcessOutput {
+        Ok(None)
+    })?;
+    let output = match fg_pid {
+        Some(pid) => ForegroundProcessOutput {
+            pid: Some(pid),
+            running: true,
+            command: lookup_process_command(pid),
+        },
+        None => ForegroundProcessOutput {
             pid: None,
             running: false,
             command: None,
-        })
-    })?;
+        },
+    };
     serde_json::to_string(&output).map_err(|err| err.to_string())
 }

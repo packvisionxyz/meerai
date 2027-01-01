@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use meerai_core::env::now_millis;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

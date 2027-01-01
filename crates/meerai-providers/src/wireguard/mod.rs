@@ -204,6 +204,7 @@ fn start_tunnel(
         }
     });
 
+    let permits = Arc::new(tokio::sync::Semaphore::new(64));
     let task = runtime.spawn(async move {
         loop {
             let stream = tokio::select! {
@@ -214,10 +215,24 @@ fn start_tunnel(
                     Err(_) => break,
                 },
             };
+            let permit = tokio::select! {
+                biased;
+                _ = shutdown_rx.wait_for(|shutting_down| *shutting_down) => break,
+                res = Arc::clone(&permits).acquire_owned() => match res {
+                    Ok(permit) => permit,
+                    Err(_) => break,
+                },
+            };
             let auth = auth.clone();
             let mut rx = state_rx.clone();
+            let mut conn_shutdown = shutdown_rx.clone();
             tokio::spawn(async move {
-                serve_connection(stream, auth, &mut rx).await;
+                let _permit = permit;
+                tokio::select! {
+                    biased;
+                    _ = conn_shutdown.wait_for(|shutting_down| *shutting_down) => {}
+                    _ = serve_connection(stream, auth, &mut rx) => {}
+                }
             });
         }
     });

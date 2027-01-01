@@ -151,27 +151,41 @@ pub(super) async fn handle_sessions_history(state: &AppState) -> Response<RespBo
             );
         }
     };
-    let mut sessions = Vec::with_capacity(stored.len());
-    for s in stored {
+    let mut set = tokio::task::JoinSet::new();
+    let mut sessions: Vec<Option<StoredSessionDto>> = vec![None; stored.len()];
+    for (idx, s) in stored.into_iter().enumerate() {
         let is_open = state.registry.has_session(&s.id);
-        let held_by = if is_open {
-            None
-        } else {
-            state.opener.session_lock_holder(&s.id).await
-        };
-        sessions.push(StoredSessionDto {
-            is_open,
-            id: s.id.to_string(),
-            title: s.title,
-            model: s.model,
-            created_at_ms: s.created_at_ms,
-            updated_at_ms: s.updated_at_ms,
-            bytes: s.bytes,
-            is_child: s.parent_session_id.is_some(),
-            held_by,
-            cwd: (!s.cwd.as_os_str().is_empty()).then(|| s.cwd.to_string_lossy().into_owned()),
+        let opener = state.opener.clone();
+        set.spawn(async move {
+            let held_by = if is_open {
+                None
+            } else {
+                opener.session_lock_holder(&s.id).await
+            };
+            (
+                idx,
+                StoredSessionDto {
+                    is_open,
+                    id: s.id.to_string(),
+                    title: s.title,
+                    model: s.model,
+                    created_at_ms: s.created_at_ms,
+                    updated_at_ms: s.updated_at_ms,
+                    bytes: s.bytes,
+                    is_child: s.parent_session_id.is_some(),
+                    held_by,
+                    cwd: (!s.cwd.as_os_str().is_empty())
+                        .then(|| s.cwd.to_string_lossy().into_owned()),
+                },
+            )
         });
     }
+    while let Some(joined) = set.join_next().await {
+        if let Ok((idx, dto)) = joined {
+            sessions[idx] = Some(dto);
+        }
+    }
+    let sessions = sessions.into_iter().flatten().collect();
     json_response(StatusCode::OK, &SessionHistoryResponse { sessions })
 }
 pub(super) fn handle_session_detail(state: &AppState, raw_id: &str) -> Response<RespBody> {

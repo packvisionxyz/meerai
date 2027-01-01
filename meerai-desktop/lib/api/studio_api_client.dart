@@ -7,11 +7,20 @@ import 'json_api_transport.dart';
 import 'model_catalog_api.dart';
 import 'model_catalog_mixin.dart';
 import 'protocol_models.dart';
+import 'provider_vault_api_mixin.dart';
 import 'server_target.dart';
 import 'sse_client.dart';
 import 'workspace_vcs_models.dart';
 
 export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
+export 'workspace_vcs_models.dart'
+    show
+        WorkspaceDocDiffLineInfo,
+        WorkspaceGitChangeEntryInfo,
+        WorkspaceGitChangesInfo,
+        WorkspaceGitDiffCellInfo,
+        WorkspaceGitDiffRowInfo,
+        WorkspaceGitFileDiffInfo;
 
 typedef StudioGitDefaults = WorkspaceGitDefaults;
 
@@ -638,7 +647,7 @@ class StudioManifestDoc {
 }
 
 class StudioApiClient
-    with ModelCatalogApiMixin
+    with ModelCatalogApiMixin, ProviderVaultApiMixin, IsolatedProviderVaultMixin
     implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   StudioApiClient({
     required ServerTarget target,
@@ -663,11 +672,20 @@ class StudioApiClient
   @override
   String get modelApiPrefix => '/api/studio';
 
+  @override
+  ProviderApiDialect get providerApiDialect => ProviderApiDialect.studio;
+
+  @override
+  String get resetVaultPath => '/api/studio/providers/reset-vault';
+
   ServerTarget get target => _transport.target;
 
   void updateTarget(ServerTarget next) {
     _transport.updateTarget(next);
   }
+
+  String _projectPath(String projectId, [String suffix = '']) =>
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}$suffix';
 
   Future<dynamic> _request(
     String method,
@@ -683,44 +701,74 @@ class StudioApiClient
     timeout: timeout,
   );
 
+  Future<T> _requestObject<T>(
+    String method,
+    String path,
+    String context,
+    T Function(Map<String, dynamic> json) fromJson, {
+    Map<String, String>? query,
+    Object? body,
+    Duration? timeout,
+  }) => _transport.requestObject(
+    method,
+    path,
+    context,
+    fromJson,
+    query: query,
+    body: body,
+    timeout: timeout,
+  );
+
+  Future<List<T>> _requestList<T>(
+    String method,
+    String path,
+    String context,
+    String listKey,
+    T Function(Map<String, dynamic> json) fromJson, {
+    Map<String, String>? query,
+    Object? body,
+    Duration? timeout,
+  }) => _transport.requestList(
+    method,
+    path,
+    context,
+    listKey,
+    fromJson,
+    query: query,
+    body: body,
+    timeout: timeout,
+  );
+
   Map<String, dynamic> _expectMap(Object? json, String context) =>
       _transport.expectMap(json, context);
 
   Future<List<StudioTemplateInfo>> fetchTemplates() async {
-    final json = _expectMap(
-      await _request('GET', '/api/studio/templates'),
+    return _requestList(
+      'GET',
+      '/api/studio/templates',
       'templates',
+      'templates',
+      StudioTemplateInfo.fromJson,
     );
-    final list = json['templates'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) =>
-              StudioTemplateInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<List<StudioProjectInfo>> listProjects() async {
-    final json = _expectMap(
-      await _request('GET', '/api/studio/projects'),
+    return _requestList(
+      'GET',
+      '/api/studio/projects',
       'projects',
+      'projects',
+      StudioProjectInfo.fromJson,
     );
-    final list = json['projects'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) => StudioProjectInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioGitDefaults> getGitDefaults() async {
-    final json = _expectMap(
-      await _request('GET', '/api/studio/git/defaults'),
+    return _requestObject(
+      'GET',
+      '/api/studio/git/defaults',
       'getGitDefaults',
+      StudioGitDefaults.fromJson,
     );
-    return StudioGitDefaults.fromJson(json);
   }
 
   Future<StudioProjectInfo> createProject({
@@ -736,50 +784,44 @@ class StudioApiClient
   }) async {
     final trimmedName = gitUserName?.trim() ?? '';
     final trimmedEmail = gitUserEmail?.trim() ?? '';
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects',
-        body: {
-          'name': name,
-          'rootPath': rootPath,
-          'templateId': templateId,
-          'studioKind': ?studioKind,
-          'modules': ?modules,
-          'targetRuntime': ?targetRuntime,
-          'scaffold': scaffold,
-          if (trimmedName.isNotEmpty) 'gitUserName': trimmedName,
-          if (trimmedEmail.isNotEmpty) 'gitUserEmail': trimmedEmail,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      '/api/studio/projects',
       'createProject',
+      StudioProjectInfo.fromJson,
+      body: {
+        'name': name,
+        'rootPath': rootPath,
+        'templateId': templateId,
+        'studioKind': ?studioKind,
+        'modules': ?modules,
+        'targetRuntime': ?targetRuntime,
+        'scaffold': scaffold,
+        if (trimmedName.isNotEmpty) 'gitUserName': trimmedName,
+        if (trimmedEmail.isNotEmpty) 'gitUserEmail': trimmedEmail,
+      },
     );
-    return StudioProjectInfo.fromJson(json);
   }
 
   Future<StudioOpenProjectResult> openProject(String rootPath) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/open',
-        body: {'rootPath': rootPath},
-      ),
+    return _requestObject(
+      'POST',
+      '/api/studio/projects/open',
       'openProject',
+      StudioOpenProjectResult.fromJson,
+      body: {'rootPath': rootPath},
     );
-    return StudioOpenProjectResult.fromJson(json);
   }
 
   Future<StudioMigrationReportInfo> fetchProjectMigration(
     String projectId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/migration',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/migration'),
       'fetchProjectMigration',
+      StudioMigrationReportInfo.fromJson,
     );
-    return StudioMigrationReportInfo.fromJson(json);
   }
 
   Future<StudioMigrateProjectResult> migrateProject(
@@ -788,19 +830,17 @@ class StudioApiClient
     bool invokeDirector = true,
     bool acknowledgeTemplateVersion = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/migrate',
-        body: {
-          'apply': apply,
-          'invokeDirector': invokeDirector,
-          'acknowledgeTemplateVersion': acknowledgeTemplateVersion,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/migrate'),
       'migrateProject',
+      StudioMigrateProjectResult.fromJson,
+      body: {
+        'apply': apply,
+        'invokeDirector': invokeDirector,
+        'acknowledgeTemplateVersion': acknowledgeTemplateVersion,
+      },
     );
-    return StudioMigrateProjectResult.fromJson(json);
   }
 
   Future<StudioDirListing> listProjectFiles(
@@ -809,14 +849,15 @@ class StudioApiClient
     bool showHidden = false,
   }) async {
     final encodedPath = Uri.encodeQueryComponent(path);
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files?path=$encodedPath&hidden=${showHidden ? 'true' : 'false'}',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/files?path=$encodedPath&hidden=${showHidden ? 'true' : 'false'}',
       ),
       'listProjectFiles',
+      StudioDirListing.fromJson,
     );
-    return StudioDirListing.fromJson(json);
   }
 
   Future<StudioShaderValidationInfo> validateShader(
@@ -827,14 +868,15 @@ class StudioApiClient
     final stageQuery = stage == null || stage.isEmpty
         ? ''
         : '?stage=${Uri.encodeQueryComponent(stage)}';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/shaders/${Uri.encodeComponent(assetId)}/validate$stageQuery',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/shaders/${Uri.encodeComponent(assetId)}/validate$stageQuery',
       ),
       'validateShader',
+      StudioShaderValidationInfo.fromJson,
     );
-    return StudioShaderValidationInfo.fromJson(json);
   }
 
   Future<StudioTextFile> readProjectFile(
@@ -846,14 +888,12 @@ class StudioApiClient
     final repoQuery = (repo != null && repo.trim().isNotEmpty)
         ? '&repo=${Uri.encodeQueryComponent(repo.trim())}'
         : '';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/read?path=$encodedPath$repoQuery',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/files/read?path=$encodedPath$repoQuery'),
       'readProjectFile',
+      StudioTextFile.fromJson,
     );
-    return StudioTextFile.fromJson(json);
   }
 
   Future<StudioTextFile> writeProjectFile(
@@ -864,36 +904,32 @@ class StudioApiClient
     bool createIfMissing = false,
     String? repo,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/write',
-        body: {
-          'relPath': path,
-          'content': content,
-          'baseSha256': ?baseSha256,
-          'createIfMissing': createIfMissing,
-          if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
-        },
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/files/write'),
       'writeProjectFile',
+      StudioTextFile.fromJson,
+      body: {
+        'relPath': path,
+        'content': content,
+        'baseSha256': ?baseSha256,
+        'createIfMissing': createIfMissing,
+        if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
+      },
     );
-    return StudioTextFile.fromJson(json);
   }
 
   Future<void> deleteProject(String id) async {
-    await _request('DELETE', '/api/studio/projects/${Uri.encodeComponent(id)}');
+    await _request('DELETE', _projectPath(id));
   }
 
   Future<StudioManifestDoc> getManifest(String id) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(id)}/manifest',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(id, '/manifest'),
       'getManifest',
+      StudioManifestDoc.fromJson,
     );
-    return StudioManifestDoc.fromJson(json);
   }
 
   Future<StudioManifestDoc> updateManifest(
@@ -901,15 +937,13 @@ class StudioApiClient
     required String content,
     String? baseSha256,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(id)}/manifest',
-        body: {'content': content, 'baseSha256': ?baseSha256},
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(id, '/manifest'),
       'updateManifest',
+      StudioManifestDoc.fromJson,
+      body: {'content': content, 'baseSha256': ?baseSha256},
     );
-    return StudioManifestDoc.fromJson(json);
   }
 
   Future<StudioProjectInfo> updateModules(
@@ -917,15 +951,13 @@ class StudioApiClient
     required List<String> modules,
     String? baseSha256,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(id)}/modules',
-        body: {'modules': modules, 'baseSha256': ?baseSha256},
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(id, '/modules'),
       'updateModules',
+      StudioProjectInfo.fromJson,
+      body: {'modules': modules, 'baseSha256': ?baseSha256},
     );
-    return StudioProjectInfo.fromJson(json);
   }
 
   Future<StudioManifestDoc> updateProjectDefaults(
@@ -934,56 +966,26 @@ class StudioApiClient
     String? defaultModel,
     String? defaultEffort,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(id)}/defaults',
-        body: {
-          'defaultProvider': ?defaultProvider,
-          'defaultModel': ?defaultModel,
-          'defaultEffort': ?defaultEffort,
-        },
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(id, '/defaults'),
       'updateProjectDefaults',
+      StudioManifestDoc.fromJson,
+      body: {
+        'defaultProvider': ?defaultProvider,
+        'defaultModel': ?defaultModel,
+        'defaultEffort': ?defaultEffort,
+      },
     );
-    return StudioManifestDoc.fromJson(json);
-  }
-
-  Future<ProvidersCatalog> setDefaultModel({
-    required String provider,
-    required String model,
-    String? effort,
-    bool clearEffort = false,
-    double? temperature,
-    bool clearTemperature = false,
-  }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/defaults/model',
-        body: {
-          'provider': provider,
-          'model': model,
-          'effort': ?effort,
-          if (clearEffort) 'clearEffort': true,
-          'temperature': ?temperature,
-          if (clearTemperature) 'clearTemperature': true,
-        },
-      ),
-      'setDefaultModel',
-    );
-    return ProvidersCatalog.fromJson(json);
   }
 
   Future<StudioChatStateInfo> getChatState(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/chat'),
       'getChatState',
+      StudioChatStateInfo.fromJson,
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> sendChatPrompt(
@@ -996,35 +998,31 @@ class StudioApiClient
     String? effort,
     List<Map<String, dynamic>> attachments = const [],
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/prompt',
-        body: {
-          'prompt': prompt,
-          if (display != null && display.trim().isNotEmpty) 'display': display,
-          'roleId': ?roleId,
-          'provider': ?provider,
-          'model': ?model,
-          'effort': ?effort,
-          if (attachments.isNotEmpty) 'attachments': attachments,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/chat/prompt'),
       'sendChatPrompt',
+      StudioChatStateInfo.fromJson,
+      body: {
+        'prompt': prompt,
+        if (display != null && display.trim().isNotEmpty) 'display': display,
+        'roleId': ?roleId,
+        'provider': ?provider,
+        'model': ?model,
+        'effort': ?effort,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioProjectInfo> renameProject(String projectId, String name) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}',
-        body: {'name': name},
-      ),
+    return _requestObject(
+      'PATCH',
+      _projectPath(projectId),
       'renameProject',
+      StudioProjectInfo.fromJson,
+      body: {'name': name},
     );
-    return StudioProjectInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> applyChatSkill(
@@ -1032,21 +1030,19 @@ class StudioApiClient
     String skillName, {
     String? roleId,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/apply-skill',
-        body: {'name': skillName, 'roleId': ?roleId},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/chat/apply-skill'),
       'applyChatSkill',
+      StudioChatStateInfo.fromJson,
+      body: {'name': skillName, 'roleId': ?roleId},
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<void> cancelChat(String projectId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/cancel',
+      _projectPath(projectId, '/chat/cancel'),
       body: const <String, dynamic>{},
     );
   }
@@ -1060,7 +1056,7 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/approve',
+      _projectPath(projectId, '/chat/approve'),
       body: {
         'requestId': requestId,
         'decision': decision,
@@ -1074,15 +1070,13 @@ class StudioApiClient
     String projectId, {
     String? roleId,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/reset',
-        body: {'roleId': ?roleId},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/chat/reset'),
       'resetChat',
+      StudioChatStateInfo.fromJson,
+      body: {'roleId': ?roleId},
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> setChatModel(
@@ -1094,15 +1088,13 @@ class StudioApiClient
     final query = (roleId != null && roleId.trim().isNotEmpty)
         ? '?roleId=${Uri.encodeQueryComponent(roleId.trim())}'
         : '';
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/model$query',
-        body: {'provider': provider, 'model': model},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/chat/model$query'),
       'setChatModel',
+      StudioChatStateInfo.fromJson,
+      body: {'provider': provider, 'model': model},
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> setChatSampling(
@@ -1116,20 +1108,18 @@ class StudioApiClient
         ? '?roleId=${Uri.encodeQueryComponent(roleId.trim())}'
         : '';
     final normalizedEffort = normalizeEffortWire(effort);
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/sampling$query',
-        body: {
-          'effort': ?normalizedEffort,
-          if (temperature != null && !clearTemperature)
-            'temperature': temperature,
-          if (clearTemperature) 'clearTemperature': true,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/chat/sampling$query'),
       'setChatSampling',
+      StudioChatStateInfo.fromJson,
+      body: {
+        'effort': ?normalizedEffort,
+        if (temperature != null && !clearTemperature)
+          'temperature': temperature,
+        if (clearTemperature) 'clearTemperature': true,
+      },
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> setThreadModel(
@@ -1138,15 +1128,16 @@ class StudioApiClient
     required String provider,
     required String model,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/model',
-        body: {'provider': provider, 'model': model},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/model',
       ),
       'setThreadModel',
+      StudioChatStateInfo.fromJson,
+      body: {'provider': provider, 'model': model},
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> setThreadSampling(
@@ -1157,154 +1148,31 @@ class StudioApiClient
     bool clearTemperature = false,
   }) async {
     final normalizedEffort = normalizeEffortWire(effort);
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/sampling',
-        body: {
-          'effort': ?normalizedEffort,
-          if (temperature != null && !clearTemperature)
-            'temperature': temperature,
-          if (clearTemperature) 'clearTemperature': true,
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/sampling',
       ),
       'setThreadSampling',
-    );
-    return StudioChatStateInfo.fromJson(json);
-  }
-
-  @override
-  Future<ProvidersCatalog> setModelContextWindow(
-    String providerId,
-    String model,
-    int? contextWindowTokens,
-  ) async {
-    final json = await _request(
-      'PUT',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/context-window',
-      body: {'model': model, 'contextWindowTokens': contextWindowTokens},
-    );
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<void> setProviderApiKey(String providerId, String apiKey) async {
-    await _request(
-      'PUT',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/key',
-      body: {'apiKey': apiKey},
-    );
-  }
-
-  @override
-  Future<void> setProviderBaseUrl(String providerId, String? baseUrl) async {
-    await _request(
-      'PUT',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/base-url',
-      body: {'baseUrl': baseUrl},
-    );
-  }
-
-  Future<ProvidersCatalog> setProviderExtension(
-    String providerId,
-    ProviderExtension? extension,
-  ) async {
-    final json = await _request(
-      'PUT',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/extension',
-      body: {'extension': extension?.toJson()},
-    );
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<void> deleteProviderCredential(String providerId) async {
-    await _request(
-      'DELETE',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/key',
-    );
-  }
-
-  Future<void> saveCustomProvider(Map<String, dynamic> body) async {
-    await _request('POST', '/api/studio/providers/custom', body: body);
-  }
-
-  Future<void> deleteCustomProvider(String providerId) async {
-    await _request(
-      'DELETE',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}',
-    );
-  }
-
-  Future<ChatGptLoginAttempt> startChatGptLogin(String providerId) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/providers/${Uri.encodeComponent(providerId)}/oauth/chatgpt/start',
-        body: const <String, dynamic>{},
-      ),
-      'startChatGptLogin',
-    );
-    return ChatGptLoginAttempt.fromJson(json);
-  }
-
-  Future<void> pasteChatGptLogin(
-    String providerId,
-    String attemptId,
-    String input,
-  ) async {
-    await _request(
-      'POST',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/oauth/chatgpt/${Uri.encodeComponent(attemptId)}/paste',
-      body: {'input': input},
-    );
-  }
-
-  Future<void> cancelChatGptLogin(String providerId, String attemptId) async {
-    await _request(
-      'POST',
-      '/api/studio/providers/${Uri.encodeComponent(providerId)}/oauth/chatgpt/${Uri.encodeComponent(attemptId)}/cancel',
-      body: const <String, dynamic>{},
-    );
-  }
-
-  Future<CopyProvidersResult> copyProvidersFromAgent() async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/providers/copy-from-agent',
-        body: const <String, dynamic>{},
-      ),
-      'copyProvidersFromAgent',
-    );
-    return CopyProvidersResult.fromJson(json);
-  }
-
-  Future<void> resetVault() async {
-    await _request(
-      'POST',
-      '/api/studio/providers/reset-vault',
-      body: const <String, dynamic>{},
+      StudioChatStateInfo.fromJson,
+      body: {
+        'effort': ?normalizedEffort,
+        if (temperature != null && !clearTemperature)
+          'temperature': temperature,
+        if (clearTemperature) 'clearTemperature': true,
+      },
     );
   }
 
   Future<List<StudioMediaProviderInfo>> listMediaProviders() async {
-    final json = _expectMap(
-      await _request('GET', '/api/studio/media-providers'),
+    return _requestList(
+      'GET',
+      '/api/studio/media-providers',
       'listMediaProviders',
+      'providers',
+      StudioMediaProviderInfo.fromJson,
     );
-    final raw = json['providers'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map>()
-        .map(
-          (item) =>
-              StudioMediaProviderInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioMediaProviderInfo> saveMediaProvider({
@@ -1315,22 +1183,20 @@ class StudioApiClient
     String? defaultModel,
     String? apiKey,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/media-providers',
-        body: {
-          'id': id,
-          'name': name,
-          'modality': modality,
-          'baseUrl': ?baseUrl,
-          'defaultModel': ?defaultModel,
-          'apiKey': ?apiKey,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      '/api/studio/media-providers',
       'saveMediaProvider',
+      StudioMediaProviderInfo.fromJson,
+      body: {
+        'id': id,
+        'name': name,
+        'modality': modality,
+        'baseUrl': ?baseUrl,
+        'defaultModel': ?defaultModel,
+        'apiKey': ?apiKey,
+      },
     );
-    return StudioMediaProviderInfo.fromJson(json);
   }
 
   Future<void> deleteMediaProvider(String id) async {
@@ -1444,57 +1310,9 @@ class StudioApiClient
 
   WorkspaceChangesAdapter toChangesAdapter(String projectId, {String? repo}) {
     return WorkspaceChangesAdapter(
-      listChanges: () async {
-        final r = await listGitChanges(projectId, repo: repo);
-        return WorkspaceGitChangesInfo(
-          scopeId: r.projectId,
-          isGitRepo: r.isGitRepo,
-          entries: r.entries
-              .map(
-                (e) => WorkspaceGitChangeEntryInfo(
-                  status: e.status,
-                  path: e.path,
-                  staged: e.staged,
-                  unstaged: e.unstaged,
-                ),
-              )
-              .toList(growable: false),
-        );
-      },
-      getFileDiff: ({required path, status = 'M'}) async {
-        final d = await getGitFileDiff(
-          projectId,
-          path: path,
-          status: status,
-          repo: repo,
-        );
-        return WorkspaceGitFileDiffInfo(
-          path: d.path,
-          status: d.status,
-          additions: d.additions,
-          deletions: d.deletions,
-          rows: d.rows
-              .map(
-                (row) => WorkspaceGitDiffRowInfo(
-                  kind: row.kind,
-                  hunkHeader: row.hunkHeader,
-                  left: row.left == null
-                      ? null
-                      : WorkspaceGitDiffCellInfo(
-                          lineNo: row.left!.lineNo,
-                          text: row.left!.text,
-                        ),
-                  right: row.right == null
-                      ? null
-                      : WorkspaceGitDiffCellInfo(
-                          lineNo: row.right!.lineNo,
-                          text: row.right!.text,
-                        ),
-                ),
-              )
-              .toList(growable: false),
-        );
-      },
+      listChanges: () => listGitChanges(projectId, repo: repo),
+      getFileDiff: ({required path, status = 'M'}) =>
+          getGitFileDiff(projectId, path: path, status: status, repo: repo),
       stageFile: ({required path, required staged}) =>
           stageGitFile(projectId, path: path, staged: staged, repo: repo),
     );
@@ -1508,9 +1326,7 @@ class StudioApiClient
           relPath: 'CONSTITUTION.md',
           baseSha256: p.baseSha256,
           proposedContent: p.proposedContent,
-          diffLines: p.diffLines
-              .map((l) => WorkspaceDocDiffLineInfo(kind: l.kind, text: l.text))
-              .toList(growable: false),
+          diffLines: p.diffLines,
           generatedBy: p.generatedBy,
           subtitle: 'Proposed Diff (base v${p.currentVersion})',
         );
@@ -1547,14 +1363,12 @@ class StudioApiClient
   }
 
   Future<StudioConstitutionDoc> getConstitution(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/constitution'),
       'getConstitution',
+      StudioConstitutionDoc.fromJson,
     );
-    return StudioConstitutionDoc.fromJson(json);
   }
 
   Future<StudioConstitutionDoc> updateConstitution(
@@ -1562,45 +1376,36 @@ class StudioApiClient
     required String content,
     String? baseSha256,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution',
-        body: {'content': content, 'baseSha256': ?baseSha256},
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/constitution'),
       'updateConstitution',
+      StudioConstitutionDoc.fromJson,
+      body: {'content': content, 'baseSha256': ?baseSha256},
     );
-    return StudioConstitutionDoc.fromJson(json);
   }
 
   Future<StudioConstitutionProposalInfo> proposeConstitutionUpdate(
     String projectId, {
     required String prompt,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution/propose',
-        body: {'prompt': prompt},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/constitution/propose'),
       'proposeConstitutionUpdate',
+      StudioConstitutionProposalInfo.fromJson,
+      body: {'prompt': prompt},
     );
-    return StudioConstitutionProposalInfo.fromJson(json);
   }
 
   Future<List<StudioThreadInfo>> listThreads(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/threads'),
       'listThreads',
+      'threads',
+      StudioThreadInfo.fromJson,
     );
-    final list = json['threads'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map((e) => StudioThreadInfo.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
   }
 
   Future<StudioThreadInfo> createThread(
@@ -1610,20 +1415,18 @@ class StudioApiClient
     String? changeRequestId,
     String? title,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads',
-        body: {
-          'kind': ?kind,
-          'roleId': ?roleId,
-          'changeRequestId': ?changeRequestId,
-          'title': ?title,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/threads'),
       'createThread',
+      StudioThreadInfo.fromJson,
+      body: {
+        'kind': ?kind,
+        'roleId': ?roleId,
+        'changeRequestId': ?changeRequestId,
+        'title': ?title,
+      },
     );
-    return StudioThreadInfo.fromJson(json);
   }
 
   Future<StudioThreadInfo> updateThreadRole(
@@ -1631,35 +1434,31 @@ class StudioApiClient
     String threadId, {
     required String roleId,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
-        body: {'roleId': roleId},
-      ),
+    return _requestObject(
+      'PATCH',
+      _projectPath(projectId, '/threads/${Uri.encodeComponent(threadId)}'),
       'updateThreadRole',
+      StudioThreadInfo.fromJson,
+      body: {'roleId': roleId},
     );
-    return StudioThreadInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> getThreadState(
     String projectId,
     String threadId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/threads/${Uri.encodeComponent(threadId)}'),
       'getThreadState',
+      StudioChatStateInfo.fromJson,
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<void> deleteThread(String projectId, String threadId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
+      _projectPath(projectId, '/threads/${Uri.encodeComponent(threadId)}'),
     );
   }
 
@@ -1668,17 +1467,18 @@ class StudioApiClient
     String threadId, {
     String? focus,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/compact-replace',
-        body: {
-          if (focus != null && focus.trim().isNotEmpty) 'focus': focus.trim(),
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/compact-replace',
       ),
       'compactAndReplaceThread',
+      StudioCompactReplaceThreadResult.fromJson,
+      body: {
+        if (focus != null && focus.trim().isNotEmpty) 'focus': focus.trim(),
+      },
     );
-    return StudioCompactReplaceThreadResult.fromJson(json);
   }
 
   Future<StudioChatStateInfo> sendThreadPrompt(
@@ -1692,23 +1492,24 @@ class StudioApiClient
     String? effort,
     List<Map<String, dynamic>> attachments = const [],
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/prompt',
-        body: {
-          'prompt': prompt,
-          if (display != null && display.trim().isNotEmpty) 'display': display,
-          'roleId': ?roleId,
-          'provider': ?provider,
-          'model': ?model,
-          'effort': ?effort,
-          if (attachments.isNotEmpty) 'attachments': attachments,
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/prompt',
       ),
       'sendThreadPrompt',
+      StudioChatStateInfo.fromJson,
+      body: {
+        'prompt': prompt,
+        if (display != null && display.trim().isNotEmpty) 'display': display,
+        'roleId': ?roleId,
+        'provider': ?provider,
+        'model': ?model,
+        'effort': ?effort,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      },
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<StudioChatStateInfo> applyThreadSkill(
@@ -1716,21 +1517,25 @@ class StudioApiClient
     String threadId,
     String skillName,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/apply-skill',
-        body: {'name': skillName},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/apply-skill',
       ),
       'applyThreadSkill',
+      StudioChatStateInfo.fromJson,
+      body: {'name': skillName},
     );
-    return StudioChatStateInfo.fromJson(json);
   }
 
   Future<void> cancelThread(String projectId, String threadId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/cancel',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/cancel',
+      ),
       body: const <String, dynamic>{},
     );
   }
@@ -1745,7 +1550,10 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/approve',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/approve',
+      ),
       body: {
         'requestId': requestId,
         'decision': decision,
@@ -1764,7 +1572,10 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/answer',
+      _projectPath(
+        projectId,
+        '/threads/${Uri.encodeComponent(threadId)}/answer',
+      ),
       body: {
         'requestId': requestId,
         'answers': answers.map((a) => a.toJson()).toList(growable: false),
@@ -1774,27 +1585,23 @@ class StudioApiClient
   }
 
   Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/needs-review',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/needs-review'),
       'fetchNeedsReview',
+      StudioNeedsReviewInfo.fromJson,
     );
-    return StudioNeedsReviewInfo.fromJson(json);
   }
 
   Future<StudioNetworkPolicyInfo> getProjectNetworkPolicy(
     String projectId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/network',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/network'),
       'getProjectNetworkPolicy',
+      StudioNetworkPolicyInfo.fromJson,
     );
-    return StudioNetworkPolicyInfo.fromJson(json);
   }
 
   Future<StudioNetworkPolicyInfo> updateProjectNetworkPolicy(
@@ -1802,34 +1609,25 @@ class StudioApiClient
     required String mode,
     required List<String> allowlist,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/network',
-        body: {'mode': mode, 'allowlist': allowlist},
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/network'),
       'updateProjectNetworkPolicy',
+      StudioNetworkPolicyInfo.fromJson,
+      body: {'mode': mode, 'allowlist': allowlist},
     );
-    return StudioNetworkPolicyInfo.fromJson(json);
   }
 
   Future<List<StudioBinaryStatusInfo>> listProjectBinaries(
     String projectId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/binaries'),
       'listProjectBinaries',
+      'binaries',
+      StudioBinaryStatusInfo.fromJson,
     );
-    final raw = json['binaries'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map>()
-        .map(
-          (e) => StudioBinaryStatusInfo.fromJson(Map<String, dynamic>.from(e)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioBinaryStatusInfo> installProjectBinary(
@@ -1837,30 +1635,29 @@ class StudioApiClient
     String binaryId, {
     bool forceUpdate = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries/${Uri.encodeComponent(binaryId)}/install',
-        body: {if (forceUpdate) 'forceUpdate': true},
-        timeout: const Duration(seconds: 150),
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/binaries/${Uri.encodeComponent(binaryId)}/install',
       ),
       'installProjectBinary',
+      StudioBinaryStatusInfo.fromJson,
+      body: {if (forceUpdate) 'forceUpdate': true},
+      timeout: const Duration(seconds: 150),
     );
-    return StudioBinaryStatusInfo.fromJson(json);
   }
 
   Future<StudioBinaryStatusInfo> removeProjectBinary(
     String projectId,
     String binaryId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'DELETE',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries/${Uri.encodeComponent(binaryId)}',
-      ),
+    return _requestObject(
+      'DELETE',
+      _projectPath(projectId, '/binaries/${Uri.encodeComponent(binaryId)}'),
       'removeProjectBinary',
+      StudioBinaryStatusInfo.fromJson,
     );
-    return StudioBinaryStatusInfo.fromJson(json);
   }
 
   Future<List<StudioPermissionRequestInfo>> listPermissionRequests(
@@ -1871,7 +1668,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/permissions$query',
+        _projectPath(projectId, '/permissions$query'),
       ),
       'listPermissionRequests',
     );
@@ -1895,22 +1692,22 @@ class StudioApiClient
   }) async {
     final trimmedTarget = target?.trim();
     final trimmedNote = note?.trim();
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/permissions/${Uri.encodeComponent(requestId)}/decide',
-        body: {
-          'approve': approve,
-          if (trimmedTarget != null && trimmedTarget.isNotEmpty)
-            'target': trimmedTarget,
-          if (trimmedNote != null && trimmedNote.isNotEmpty)
-            'note': trimmedNote,
-        },
-        timeout: const Duration(seconds: 150),
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/permissions/${Uri.encodeComponent(requestId)}/decide',
       ),
       'decidePermissionRequest',
+      StudioPermissionRequestInfo.fromJson,
+      body: {
+        'approve': approve,
+        if (trimmedTarget != null && trimmedTarget.isNotEmpty)
+          'target': trimmedTarget,
+        if (trimmedNote != null && trimmedNote.isNotEmpty) 'note': trimmedNote,
+      },
+      timeout: const Duration(seconds: 150),
     );
-    return StudioPermissionRequestInfo.fromJson(json);
   }
 
   Future<void> approveSession(
@@ -1923,7 +1720,10 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/sessions/${Uri.encodeComponent(sessionId)}/approve',
+      _projectPath(
+        projectId,
+        '/sessions/${Uri.encodeComponent(sessionId)}/approve',
+      ),
       body: {
         'requestId': requestId,
         'decision': decision,
@@ -1942,7 +1742,10 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/sessions/${Uri.encodeComponent(sessionId)}/answer',
+      _projectPath(
+        projectId,
+        '/sessions/${Uri.encodeComponent(sessionId)}/answer',
+      ),
       body: {
         'requestId': requestId,
         'answers': answers.map((a) => a.toJson()).toList(growable: false),
@@ -1958,7 +1761,7 @@ class StudioApiClient
   }) async {
     await _request(
       'PUT',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/governance',
+      _projectPath(projectId, '/governance'),
       body: {
         'projectMaxCostUsd': projectMaxCostUsd,
         'roleTierModels': roleTierModels,
@@ -1970,14 +1773,15 @@ class StudioApiClient
     String projectId,
     String roleId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}/instructions',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/workers/${Uri.encodeComponent(roleId)}/instructions',
       ),
       'getRoleInstructions',
+      StudioRoleInstructionsInfo.fromJson,
     );
-    return StudioRoleInstructionsInfo.fromJson(json);
   }
 
   Future<StudioRoleInstructionsInfo> saveRoleInstructions(
@@ -1985,15 +1789,16 @@ class StudioApiClient
     String roleId, {
     required String content,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}/instructions',
-        body: {'content': content},
+    return _requestObject(
+      'PUT',
+      _projectPath(
+        projectId,
+        '/workers/${Uri.encodeComponent(roleId)}/instructions',
       ),
       'saveRoleInstructions',
+      StudioRoleInstructionsInfo.fromJson,
+      body: {'content': content},
     );
-    return StudioRoleInstructionsInfo.fromJson(json);
   }
 
   Future<void> saveCustomRole(
@@ -2010,7 +1815,7 @@ class StudioApiClient
   }) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/roles',
+      _projectPath(projectId, '/roles'),
       body: {
         'roleId': roleId,
         'label': label,
@@ -2028,67 +1833,55 @@ class StudioApiClient
   Future<void> deleteCustomRole(String projectId, String roleId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/roles/${Uri.encodeComponent(roleId)}',
+      _projectPath(projectId, '/roles/${Uri.encodeComponent(roleId)}'),
     );
   }
 
   Future<List<StudioCustomToolInfo>> listCustomTools(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/tools'),
       'listCustomTools',
+      'tools',
+      StudioCustomToolInfo.fromJson,
     );
-    final list = json['tools'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map((e) => StudioCustomToolInfo.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
   }
 
   Future<StudioCustomToolInfo> saveCustomTool(
     String projectId,
     StudioCustomToolInfo tool,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools',
-        body: tool.toJson(),
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/tools'),
       'saveCustomTool',
+      StudioCustomToolInfo.fromJson,
+      body: tool.toJson(),
     );
-    return StudioCustomToolInfo.fromJson(json);
   }
 
   Future<void> deleteCustomTool(String projectId, String toolId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools/${Uri.encodeComponent(toolId)}',
+      _projectPath(projectId, '/tools/${Uri.encodeComponent(toolId)}'),
     );
   }
 
   Future<List<StudioSkillInfo>> listProjectSkills(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/skills',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/skills'),
       'listProjectSkills',
+      'skills',
+      StudioSkillInfo.fromJson,
     );
-    final list = json['skills'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map((e) => StudioSkillInfo.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
   }
 
   Future<List<StudioBoardColumnInfo>> listBoardColumns(String projectId) async {
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns',
+        _projectPath(projectId, '/board/columns'),
       ),
       'listBoardColumns',
     );
@@ -2104,15 +1897,13 @@ class StudioApiClient
     String projectId, {
     required String label,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns',
-        body: {'label': label},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/board/columns'),
       'createBoardColumn',
+      StudioBoardColumnInfo.fromJson,
+      body: {'label': label},
     );
-    return StudioBoardColumnInfo.fromJson(json);
   }
 
   Future<StudioBoardColumnInfo> renameBoardColumn(
@@ -2120,37 +1911,36 @@ class StudioApiClient
     String columnId, {
     required String label,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns/${Uri.encodeComponent(columnId)}',
-        body: {'label': label},
+    return _requestObject(
+      'PATCH',
+      _projectPath(
+        projectId,
+        '/board/columns/${Uri.encodeComponent(columnId)}',
       ),
       'renameBoardColumn',
+      StudioBoardColumnInfo.fromJson,
+      body: {'label': label},
     );
-    return StudioBoardColumnInfo.fromJson(json);
   }
 
   Future<void> deleteBoardColumn(String projectId, String columnId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns/${Uri.encodeComponent(columnId)}',
+      _projectPath(
+        projectId,
+        '/board/columns/${Uri.encodeComponent(columnId)}',
+      ),
     );
   }
 
   Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/milestones'),
       'listMilestones',
+      'milestones',
+      StudioMilestoneInfo.fromJson,
     );
-    final list = json['milestones'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map((e) => StudioMilestoneInfo.fromJson(Map<String, dynamic>.from(e)))
-        .toList(growable: false);
   }
 
   Future<StudioMilestoneInfo> createMilestone(
@@ -2160,20 +1950,18 @@ class StudioApiClient
     int sortOrder = 0,
     String? targetDate,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones',
-        body: {
-          'title': title,
-          'description': description,
-          'sortOrder': sortOrder,
-          'targetDate': ?targetDate,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/milestones'),
       'createMilestone',
+      StudioMilestoneInfo.fromJson,
+      body: {
+        'title': title,
+        'description': description,
+        'sortOrder': sortOrder,
+        'targetDate': ?targetDate,
+      },
     );
-    return StudioMilestoneInfo.fromJson(json);
   }
 
   Future<StudioMilestoneInfo> updateMilestone(
@@ -2185,27 +1973,31 @@ class StudioApiClient
     int? sortOrder,
     String? targetDate,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones/${Uri.encodeComponent(milestoneId)}',
-        body: {
-          'title': ?title,
-          'description': ?description,
-          'status': ?status,
-          'sortOrder': ?sortOrder,
-          'targetDate': ?targetDate,
-        },
+    return _requestObject(
+      'PATCH',
+      _projectPath(
+        projectId,
+        '/milestones/${Uri.encodeComponent(milestoneId)}',
       ),
       'updateMilestone',
+      StudioMilestoneInfo.fromJson,
+      body: {
+        'title': ?title,
+        'description': ?description,
+        'status': ?status,
+        'sortOrder': ?sortOrder,
+        'targetDate': ?targetDate,
+      },
     );
-    return StudioMilestoneInfo.fromJson(json);
   }
 
   Future<void> deleteMilestone(String projectId, String milestoneId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones/${Uri.encodeComponent(milestoneId)}',
+      _projectPath(
+        projectId,
+        '/milestones/${Uri.encodeComponent(milestoneId)}',
+      ),
     );
   }
 
@@ -2222,20 +2014,13 @@ class StudioApiClient
     final query = params.isEmpty
         ? ''
         : '?${params.entries.map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests$query',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/change-requests$query'),
       'listChangeRequests',
+      'changeRequests',
+      StudioChangeRequestInfo.fromJson,
     );
-    final list = json['changeRequests'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (e) => StudioChangeRequestInfo.fromJson(Map<String, dynamic>.from(e)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioChangeRequestInfo> createChangeRequest(
@@ -2253,29 +2038,27 @@ class StudioApiClient
     String? columnId,
     String? executionMode,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests',
-        body: {
-          'title': title,
-          'brief': brief,
-          'milestoneId': ?milestoneId,
-          if (repoAlias != null && repoAlias.trim().isNotEmpty)
-            'repoAlias': repoAlias.trim(),
-          'acceptanceCriteria': acceptanceCriteria,
-          if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
-          if (ownedPaths.isNotEmpty) 'ownedPaths': ownedPaths,
-          'status': ?status,
-          'priority': ?priority,
-          'assignee': ?assignee,
-          'columnId': ?columnId,
-          'executionMode': ?executionMode,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/change-requests'),
       'createChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {
+        'title': title,
+        'brief': brief,
+        'milestoneId': ?milestoneId,
+        if (repoAlias != null && repoAlias.trim().isNotEmpty)
+          'repoAlias': repoAlias.trim(),
+        'acceptanceCriteria': acceptanceCriteria,
+        if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
+        if (ownedPaths.isNotEmpty) 'ownedPaths': ownedPaths,
+        'status': ?status,
+        'priority': ?priority,
+        'assignee': ?assignee,
+        'columnId': ?columnId,
+        'executionMode': ?executionMode,
+      },
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
@@ -2284,18 +2067,16 @@ class StudioApiClient
     int? logLimit,
     String? logBefore,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
-        query: {
-          if (logLimit != null) 'logLimit': '$logLimit',
-          if (logBefore != null && logBefore.isNotEmpty) 'logBefore': logBefore,
-        },
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/change-requests/${Uri.encodeComponent(crId)}'),
       'getChangeRequestDetail',
+      StudioChangeRequestDetailInfo.fromJson,
+      query: {
+        if (logLimit != null) 'logLimit': '$logLimit',
+        if (logBefore != null && logBefore.isNotEmpty) 'logBefore': logBefore,
+      },
     );
-    return StudioChangeRequestDetailInfo.fromJson(json);
   }
 
   Future<int?> updateProjectRetention(
@@ -2305,7 +2086,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/retention',
+        _projectPath(projectId, '/retention'),
         body: {'retentionDaysInfo': retentionDaysInfo},
       ),
       'updateProjectRetention',
@@ -2323,7 +2104,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/history/search',
+        _projectPath(projectId, '/history/search'),
         query: {
           'q': query,
           if (status != null && status.isNotEmpty && status != 'all')
@@ -2348,14 +2129,12 @@ class StudioApiClient
     String projectId,
     String issueKey,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/history/${Uri.encodeComponent(issueKey)}',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/history/${Uri.encodeComponent(issueKey)}'),
       'getHistoryDocument',
+      StudioHistoryDocumentInfo.fromJson,
     );
-    return StudioHistoryDocumentInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> createChangeRequestFromReview(
@@ -2363,15 +2142,16 @@ class StudioApiClient
     String reviewId, {
     String? milestoneId,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/from-review/${Uri.encodeComponent(reviewId)}',
-        body: {'milestoneId': ?milestoneId},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/from-review/${Uri.encodeComponent(reviewId)}',
       ),
       'createChangeRequestFromReview',
+      StudioChangeRequestInfo.fromJson,
+      body: {'milestoneId': ?milestoneId},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> updateChangeRequest(
@@ -2390,64 +2170,56 @@ class StudioApiClient
     String? columnId,
     String? executionMode,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
-        body: {
-          'milestoneId': ?milestoneId,
-          'repoAlias': ?repoAlias,
-          'title': ?title,
-          'brief': ?brief,
-          'acceptanceCriteria': ?acceptanceCriteria,
-          'dependsOn': ?dependsOn,
-          'ownedPaths': ?ownedPaths,
-          'status': ?status,
-          'priority': ?priority,
-          'assignee': ?assignee,
-          'columnId': ?columnId,
-          'executionMode': ?executionMode,
-        },
-      ),
+    return _requestObject(
+      'PATCH',
+      _projectPath(projectId, '/change-requests/${Uri.encodeComponent(crId)}'),
       'updateChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {
+        'milestoneId': ?milestoneId,
+        'repoAlias': ?repoAlias,
+        'title': ?title,
+        'brief': ?brief,
+        'acceptanceCriteria': ?acceptanceCriteria,
+        'dependsOn': ?dependsOn,
+        'ownedPaths': ?ownedPaths,
+        'status': ?status,
+        'priority': ?priority,
+        'assignee': ?assignee,
+        'columnId': ?columnId,
+        'executionMode': ?executionMode,
+      },
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<List<StudioChangeRequestInfo>> reorderChangeRequests(
     String projectId,
     List<String> orderedIds,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/reorder',
-        body: {'orderedIds': orderedIds},
-      ),
+    return _requestList(
+      'POST',
+      _projectPath(projectId, '/change-requests/reorder'),
       'reorderChangeRequests',
+      'changeRequests',
+      StudioChangeRequestInfo.fromJson,
+      body: {'orderedIds': orderedIds},
     );
-    final raw = json['changeRequests'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map>()
-        .map(
-          (e) => StudioChangeRequestInfo.fromJson(Map<String, dynamic>.from(e)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioChangeRequestInfo> stopChangeRequest(
     String projectId,
     String crId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/stop',
-        body: const <String, dynamic>{},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/stop',
       ),
       'stopChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: const <String, dynamic>{},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> continueChangeRequest(
@@ -2456,15 +2228,16 @@ class StudioApiClient
     String? prompt,
     String? schedule,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/continue',
-        body: {'prompt': ?prompt, 'schedule': ?schedule},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/continue',
       ),
       'continueChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {'prompt': ?prompt, 'schedule': ?schedule},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<int> steerChangeRequest(
@@ -2475,7 +2248,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/steer',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/steer',
+        ),
         body: {'prompt': prompt},
       ),
       'steerChangeRequest',
@@ -2488,15 +2264,16 @@ class StudioApiClient
     String crId, {
     bool force = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/revert',
-        body: {'force': force},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/revert',
       ),
       'revertChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {'force': force},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioCrSubtaskInfo> createChangeRequestSubtask(
@@ -2510,7 +2287,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks',
+        ),
         body: {
           'title': title,
           'roleId': ?roleId,
@@ -2542,7 +2322,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+        ),
         body: {
           'title': ?title,
           'roleId': ?roleId,
@@ -2569,7 +2352,10 @@ class StudioApiClient
   ) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+      ),
     );
   }
 
@@ -2579,18 +2365,19 @@ class StudioApiClient
     required String targetChangeRequestId,
     required int targetIndex,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/subtasks/${Uri.encodeComponent(subtaskId)}/move',
-        body: {
-          'targetChangeRequestId': targetChangeRequestId,
-          'targetIndex': targetIndex,
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/subtasks/${Uri.encodeComponent(subtaskId)}/move',
       ),
       'moveChangeRequestSubtask',
+      StudioCrSubtaskInfo.fromJson,
+      body: {
+        'targetChangeRequestId': targetChangeRequestId,
+        'targetIndex': targetIndex,
+      },
     );
-    return StudioCrSubtaskInfo.fromJson(json);
   }
 
   Future<StudioCrSubtaskInfo> retryChangeRequestSubtask(
@@ -2604,7 +2391,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/retry',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/retry',
+        ),
         body: {
           if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed,
           'freshSession': freshSession,
@@ -2629,7 +2419,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/start',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/start',
+        ),
         body: {if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed},
       ),
       'startChangeRequestSubtask',
@@ -2651,7 +2444,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/$action',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/$action',
+        ),
         body: const <String, dynamic>{},
       ),
       'stopChangeRequestSubtask',
@@ -2674,7 +2470,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/resume',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/resume',
+        ),
         body: {
           if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed,
           'freshSession': freshSession,
@@ -2697,7 +2496,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/reset',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/reset',
+        ),
         body: const <String, dynamic>{},
       ),
       'resetChangeRequestSubtask',
@@ -2716,19 +2518,20 @@ class StudioApiClient
     String? schedule,
     String? advisorRole,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/execute',
-        body: {
-          'executionMode': ?executionMode,
-          'schedule': ?schedule,
-          'advisorRole': ?advisorRole,
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/execute',
       ),
       'executeChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {
+        'executionMode': ?executionMode,
+        'schedule': ?schedule,
+        'advisorRole': ?advisorRole,
+      },
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<
@@ -2746,7 +2549,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/schedule-bulk',
+        _projectPath(projectId, '/change-requests/schedule-bulk'),
         body: {
           'schedule': schedule,
           if (crIds != null && crIds.isNotEmpty) 'crIds': crIds,
@@ -2779,7 +2582,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/orchestrate-todo',
+        _projectPath(projectId, '/change-requests/orchestrate-todo'),
         body: const {},
       ),
       'orchestrateTodoChangeRequests',
@@ -2803,14 +2606,15 @@ class StudioApiClient
     String crId, {
     bool includePatch = true,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/diff?includePatch=$includePatch',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/diff?includePatch=$includePatch',
       ),
       'diffChangeRequest',
+      StudioCrDiffInfo.fromJson,
     );
-    return StudioCrDiffInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> applyChangeRequest(
@@ -2818,15 +2622,16 @@ class StudioApiClient
     String crId, {
     bool commit = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/apply',
-        body: {'commit': commit},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/apply',
       ),
       'applyChangeRequest',
+      StudioChangeRequestInfo.fromJson,
+      body: {'commit': commit},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> triggerChangeRequestReview(
@@ -2836,7 +2641,10 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/review',
+        _projectPath(
+          projectId,
+          '/change-requests/${Uri.encodeComponent(crId)}/review',
+        ),
         body: const <String, dynamic>{},
       ),
       'triggerChangeRequestReview',
@@ -2855,21 +2663,22 @@ class StudioApiClient
     String detail = '',
     String? suggestedAction,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/blockers',
-        body: {
-          'kind': kind,
-          'title': title,
-          'detail': detail,
-          if (suggestedAction != null && suggestedAction.trim().isNotEmpty)
-            'suggestedAction': suggestedAction.trim(),
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/blockers',
       ),
       'addRequirementBlocker',
+      StudioChangeRequestInfo.fromJson,
+      body: {
+        'kind': kind,
+        'title': title,
+        'detail': detail,
+        if (suggestedAction != null && suggestedAction.trim().isNotEmpty)
+          'suggestedAction': suggestedAction.trim(),
+      },
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> resolveRequirementBlocker(
@@ -2878,31 +2687,30 @@ class StudioApiClient
     String blockerId, {
     String? resolutionNote,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/blockers/${Uri.encodeComponent(blockerId)}/resolve',
-        body: {
-          if (resolutionNote != null && resolutionNote.trim().isNotEmpty)
-            'resolutionNote': resolutionNote.trim(),
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/blockers/${Uri.encodeComponent(blockerId)}/resolve',
       ),
       'resolveRequirementBlocker',
+      StudioChangeRequestInfo.fromJson,
+      body: {
+        if (resolutionNote != null && resolutionNote.trim().isNotEmpty)
+          'resolutionNote': resolutionNote.trim(),
+      },
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioAutomationPolicyInfo> getProjectAutomationPolicy(
     String projectId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/automation',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/automation'),
       'getProjectAutomationPolicy',
+      StudioAutomationPolicyInfo.fromJson,
     );
-    return StudioAutomationPolicyInfo.fromJson(json);
   }
 
   Future<StudioAutomationPolicyInfo> updateProjectAutomationPolicy(
@@ -2913,21 +2721,19 @@ class StudioApiClient
     required String reviewerRole,
     List<String> verifyCommands = const [],
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/automation',
-        body: {
-          'mode': mode,
-          'autoCommit': autoCommit,
-          'maxReviewRounds': maxReviewRounds,
-          'reviewerRole': reviewerRole,
-          'verifyCommands': verifyCommands,
-        },
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/automation'),
       'updateProjectAutomationPolicy',
+      StudioAutomationPolicyInfo.fromJson,
+      body: {
+        'mode': mode,
+        'autoCommit': autoCommit,
+        'maxReviewRounds': maxReviewRounds,
+        'reviewerRole': reviewerRole,
+        'verifyCommands': verifyCommands,
+      },
     );
-    return StudioAutomationPolicyInfo.fromJson(json);
   }
 
   Future<StudioGitCommitInfo> commitProjectGitChanges(
@@ -2936,19 +2742,17 @@ class StudioApiClient
     List<String>? paths,
     String? repo,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/commit',
-        body: {
-          'message': message,
-          'paths': ?paths,
-          if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/changes/commit'),
       'commitProjectGitChanges',
+      StudioGitCommitInfo.fromJson,
+      body: {
+        'message': message,
+        'paths': ?paths,
+        if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
+      },
     );
-    return StudioGitCommitInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> requestChangesOnCr(
@@ -2956,42 +2760,41 @@ class StudioApiClient
     String crId, {
     required String feedback,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/request-changes',
-        body: {'feedback': feedback},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/change-requests/${Uri.encodeComponent(crId)}/request-changes',
       ),
       'requestChangesOnCr',
+      StudioChangeRequestInfo.fromJson,
+      body: {'feedback': feedback},
     );
-    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<void> deleteChangeRequest(String projectId, String crId) async {
     await _request(
       'DELETE',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
+      _projectPath(projectId, '/change-requests/${Uri.encodeComponent(crId)}'),
     );
   }
 
-  Future<StudioGitChangesInfo> listGitChanges(
+  Future<WorkspaceGitChangesInfo> listGitChanges(
     String projectId, {
     String? repo,
   }) async {
     final qs = (repo != null && repo.trim().isNotEmpty)
         ? '?repo=${Uri.encodeQueryComponent(repo.trim())}'
         : '';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes$qs',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/changes$qs'),
       'listGitChanges',
+      WorkspaceGitChangesInfo.fromJson,
     );
-    return StudioGitChangesInfo.fromJson(json);
   }
 
-  Future<StudioGitFileDiffInfo> getGitFileDiff(
+  Future<WorkspaceGitFileDiffInfo> getGitFileDiff(
     String projectId, {
     required String path,
     String status = 'M',
@@ -3003,14 +2806,12 @@ class StudioApiClient
       if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
     };
     final qs = Uri(queryParameters: query).query;
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/diff?$qs',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/changes/diff?$qs'),
       'getGitFileDiff',
+      WorkspaceGitFileDiffInfo.fromJson,
     );
-    return StudioGitFileDiffInfo.fromJson(json);
   }
 
   Future<void> stageGitFile(
@@ -3024,7 +2825,7 @@ class StudioApiClient
         : '';
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/stage$qs',
+      _projectPath(projectId, '/changes/stage$qs'),
       body: {'path': path, 'staged': staged},
     );
   }
@@ -3033,7 +2834,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/${Uri.encodeComponent(runId)}/logs',
+        _projectPath(projectId, '/playtest/${Uri.encodeComponent(runId)}/logs'),
       ),
       'getPlaytestLogs',
     );
@@ -3045,26 +2846,19 @@ class StudioApiClient
   Future<void> stopPlaytest(String projectId, String runId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/stop',
+      _projectPath(projectId, '/playtest/stop'),
       body: {'runId': runId},
     );
   }
 
   Future<List<StudioWorkerInfo>> listWorkers(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/workers'),
       'listWorkers',
+      'workers',
+      StudioWorkerInfo.fromJson,
     );
-    final list = json['workers'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) => StudioWorkerInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioWorkerInfo> updateWorker(
@@ -3079,24 +2873,22 @@ class StudioApiClient
     required String approvalMode,
     double? maxCostUsd,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}',
-        body: {
-          'provider': ?provider,
-          'model': ?model,
-          'effort': ?effort,
-          'acpPreset': ?acpPreset,
-          'mcpServers': mcpServers,
-          'toolProfile': toolProfile,
-          'approvalMode': approvalMode,
-          'maxCostUsd': ?maxCostUsd,
-        },
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/workers/${Uri.encodeComponent(roleId)}'),
       'updateWorker',
+      StudioWorkerInfo.fromJson,
+      body: {
+        'provider': ?provider,
+        'model': ?model,
+        'effort': ?effort,
+        'acpPreset': ?acpPreset,
+        'mcpServers': mcpServers,
+        'toolProfile': toolProfile,
+        'approvalMode': approvalMode,
+        'maxCostUsd': ?maxCostUsd,
+      },
     );
-    return StudioWorkerInfo.fromJson(json);
   }
 
   Future<StudioJobInfo> dispatchWorker(
@@ -3112,55 +2904,49 @@ class StudioApiClient
     double? estimatedCostUsd,
     bool approvedByOperator = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}/dispatch',
-        body: {
-          'jobKind': jobKind,
-          'promptText': promptText,
-          'mcpServer': ?mcpServer,
-          'mcpTool': ?mcpTool,
-          'seed': ?seed,
-          'sourceRelPath': ?sourceRelPath,
-          'outputRelPath': ?outputRelPath,
-          'estimatedCostUsd': ?estimatedCostUsd,
-          'approvedByOperator': approvedByOperator,
-        },
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/workers/${Uri.encodeComponent(roleId)}/dispatch',
       ),
       'dispatchWorker',
+      StudioJobInfo.fromJson,
+      body: {
+        'jobKind': jobKind,
+        'promptText': promptText,
+        'mcpServer': ?mcpServer,
+        'mcpTool': ?mcpTool,
+        'seed': ?seed,
+        'sourceRelPath': ?sourceRelPath,
+        'outputRelPath': ?outputRelPath,
+        'estimatedCostUsd': ?estimatedCostUsd,
+        'approvedByOperator': approvedByOperator,
+      },
     );
-    return StudioJobInfo.fromJson(json);
   }
 
   Future<List<StudioJobInfo>> listJobs(
     String projectId, {
     int limit = 100,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/jobs?limit=$limit',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/jobs?limit=$limit'),
       'listJobs',
+      'jobs',
+      StudioJobInfo.fromJson,
     );
-    final list = json['jobs'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map((item) => StudioJobInfo.fromJson(Map<String, dynamic>.from(item)))
-        .toList(growable: false);
   }
 
   Future<StudioJobInfo> cancelJob(String projectId, String jobId) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/jobs/${Uri.encodeComponent(jobId)}/cancel',
-        body: const <String, dynamic>{},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/jobs/${Uri.encodeComponent(jobId)}/cancel'),
       'cancelJob',
+      StudioJobInfo.fromJson,
+      body: const <String, dynamic>{},
     );
-    return StudioJobInfo.fromJson(json);
   }
 
   Future<List<StudioMcpPresetInfo>> fetchMcpCatalog({
@@ -3174,18 +2960,13 @@ class StudioApiClient
         'projectId=${Uri.encodeComponent(projectId)}',
     ];
     final suffix = params.isEmpty ? '' : '?${params.join('&')}';
-    final json = _expectMap(
-      await _request('GET', '/api/studio/mcp/catalog$suffix'),
+    return _requestList(
+      'GET',
+      '/api/studio/mcp/catalog$suffix',
       'fetchMcpCatalog',
+      'presets',
+      StudioMcpPresetInfo.fromJson,
     );
-    final list = json['presets'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) =>
-              StudioMcpPresetInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<void> updateMcpConfig(
@@ -3265,7 +3046,7 @@ class StudioApiClient
   Future<void> trustProjectMcp(String projectId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/mcp/trust',
+      _projectPath(projectId, '/mcp/trust'),
       body: const <String, dynamic>{},
     );
   }
@@ -3273,21 +3054,19 @@ class StudioApiClient
   Future<void> revokeProjectMcp(String projectId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/mcp/revoke',
+      _projectPath(projectId, '/mcp/revoke'),
       body: const <String, dynamic>{},
     );
   }
 
   Future<StudioIndexSummaryInfo> reindexProject(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reindex',
-        body: const <String, dynamic>{},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/reindex'),
       'reindexProject',
+      StudioIndexSummaryInfo.fromJson,
+      body: const <String, dynamic>{},
     );
-    return StudioIndexSummaryInfo.fromJson(json);
   }
 
   Future<List<StudioAssetInfo>> listAssets(
@@ -3297,45 +3076,37 @@ class StudioApiClient
     final suffix = kind == null || kind.isEmpty
         ? ''
         : '?kind=${Uri.encodeComponent(kind)}';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets$suffix',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/assets$suffix'),
       'listAssets',
+      'assets',
+      StudioAssetInfo.fromJson,
     );
-    final list = json['assets'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) => StudioAssetInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioGraphData> getGraph(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/graph',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/graph'),
       'getGraph',
+      StudioGraphData.fromJson,
     );
-    return StudioGraphData.fromJson(json);
   }
 
   Future<StudioDocumentData> getDocument(
     String projectId,
     String assetId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/assets/${Uri.encodeComponent(assetId)}/document',
       ),
       'getDocument',
+      StudioDocumentData.fromJson,
     );
-    return StudioDocumentData.fromJson(json);
   }
 
   Future<StudioDocumentData> updateDocument(
@@ -3344,15 +3115,16 @@ class StudioApiClient
     required String content,
     String? baseSha256,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
-        body: {'content': content, 'baseSha256': ?baseSha256},
+    return _requestObject(
+      'PUT',
+      _projectPath(
+        projectId,
+        '/assets/${Uri.encodeComponent(assetId)}/document',
       ),
       'updateDocument',
+      StudioDocumentData.fromJson,
+      body: {'content': content, 'baseSha256': ?baseSha256},
     );
-    return StudioDocumentData.fromJson(json);
   }
 
   Future<PackAtlasResult> packAtlas(
@@ -3365,23 +3137,21 @@ class StudioApiClient
     int extrude = 1,
     int maxAtlasPages = 4,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/atlas/pack',
-        body: {
-          'atlasName': atlasName,
-          'sprites': sprites,
-          'maxSize': maxSize,
-          'powerOfTwo': powerOfTwo,
-          'padding': padding,
-          'extrude': extrude,
-          'maxAtlasPages': maxAtlasPages,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/atlas/pack'),
       'packAtlas',
+      PackAtlasResult.fromJson,
+      body: {
+        'atlasName': atlasName,
+        'sprites': sprites,
+        'maxSize': maxSize,
+        'powerOfTwo': powerOfTwo,
+        'padding': padding,
+        'extrude': extrude,
+        'maxAtlasPages': maxAtlasPages,
+      },
     );
-    return PackAtlasResult.fromJson(json);
   }
 
   Future<List<SpriteSliceRectInfo>> sliceSpritesheet(
@@ -3393,29 +3163,21 @@ class StudioApiClient
     int margin = 0,
     int spacing = 0,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/sprites/slice',
-        body: {
-          'sheetWidth': sheetWidth,
-          'sheetHeight': sheetHeight,
-          'cellWidth': cellWidth,
-          'cellHeight': cellHeight,
-          'margin': margin,
-          'spacing': spacing,
-        },
-      ),
+    return _requestList(
+      'POST',
+      _projectPath(projectId, '/sprites/slice'),
       'sliceSpritesheet',
+      'rects',
+      SpriteSliceRectInfo.fromJson,
+      body: {
+        'sheetWidth': sheetWidth,
+        'sheetHeight': sheetHeight,
+        'cellWidth': cellWidth,
+        'cellHeight': cellHeight,
+        'margin': margin,
+        'spacing': spacing,
+      },
     );
-    final list = json['rects'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) =>
-              SpriteSliceRectInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<ArenaRunResult> runPromptArena(
@@ -3426,21 +3188,19 @@ class StudioApiClient
     required List<Map<String, dynamic>> models,
     double? maxEvalCostUsd,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/arena/run',
-        body: {
-          'assetId': ?assetId,
-          'rawPromptYaml': ?rawPromptYaml,
-          'variables': variables,
-          'models': models,
-          'maxEvalCostUsd': ?maxEvalCostUsd,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/dev/arena/run'),
       'runPromptArena',
+      ArenaRunResult.fromJson,
+      body: {
+        'assetId': ?assetId,
+        'rawPromptYaml': ?rawPromptYaml,
+        'variables': variables,
+        'models': models,
+        'maxEvalCostUsd': ?maxEvalCostUsd,
+      },
     );
-    return ArenaRunResult.fromJson(json);
   }
 
   Future<StudioEvalRunInfo> runEvalSuite(
@@ -3452,56 +3212,45 @@ class StudioApiClient
     double? maxEvalCostUsd,
     Map<String, String> mockOutputs = const {},
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/evals/run',
-        body: {
-          'suiteAssetId': ?suiteAssetId,
-          'rawSuite': ?rawSuite,
-          'gitRef': ?gitRef,
-          'models': models,
-          'maxEvalCostUsd': ?maxEvalCostUsd,
-          'mockOutputs': mockOutputs,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/dev/evals/run'),
       'runEvalSuite',
+      StudioEvalRunInfo.fromJson,
+      body: {
+        'suiteAssetId': ?suiteAssetId,
+        'rawSuite': ?rawSuite,
+        'gitRef': ?gitRef,
+        'models': models,
+        'maxEvalCostUsd': ?maxEvalCostUsd,
+        'mockOutputs': mockOutputs,
+      },
     );
-    return StudioEvalRunInfo.fromJson(json);
   }
 
   Future<List<StudioEvalRunInfo>> listEvalRuns(
     String projectId, {
     int limit = 50,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/evals?limit=$limit',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/dev/evals?limit=$limit'),
       'listEvalRuns',
+      'runs',
+      StudioEvalRunInfo.fromJson,
     );
-    final list = json['runs'] as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) => StudioEvalRunInfo.fromJson(Map<String, dynamic>.from(item)),
-        )
-        .toList(growable: false);
   }
 
   Future<OtelTraceInfo> inspectOtelTrace(
     String projectId,
     String assetId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/traces/${Uri.encodeComponent(assetId)}',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/dev/traces/${Uri.encodeComponent(assetId)}'),
       'inspectOtelTrace',
+      OtelTraceInfo.fromJson,
     );
-    return OtelTraceInfo.fromJson(json);
   }
 
   Future<A2aValidationInfo> validateA2aCard(
@@ -3509,15 +3258,13 @@ class StudioApiClient
     String? assetId,
     String? rawCard,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/a2a/validate',
-        body: {'assetId': ?assetId, 'rawCard': ?rawCard},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/dev/a2a/validate'),
       'validateA2aCard',
+      A2aValidationInfo.fromJson,
+      body: {'assetId': ?assetId, 'rawCard': ?rawCard},
     );
-    return A2aValidationInfo.fromJson(json);
   }
 
   Future<McpLabProbeInfo> probeMcpLab(
@@ -3528,21 +3275,19 @@ class StudioApiClient
     List<Map<String, dynamic>> tools = const [],
     String? appPayload,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/mcp-lab/probe',
-        body: {
-          'assetId': ?assetId,
-          'server': ?server,
-          'tokenBudget': ?tokenBudget,
-          'tools': tools,
-          'appPayload': ?appPayload,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/dev/mcp-lab/probe'),
       'probeMcpLab',
+      McpLabProbeInfo.fromJson,
+      body: {
+        'assetId': ?assetId,
+        'server': ?server,
+        'tokenBudget': ?tokenBudget,
+        'tools': tools,
+        'appPayload': ?appPayload,
+      },
     );
-    return McpLabProbeInfo.fromJson(json);
   }
 
   Future<AiSdkCodegenInfo> previewAiSdkCodegen(
@@ -3551,19 +3296,17 @@ class StudioApiClient
     String? assetId,
     String? rawPromptYaml,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/codegen/preview',
-        body: {
-          'target': target,
-          'assetId': ?assetId,
-          'rawPromptYaml': ?rawPromptYaml,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/dev/codegen/preview'),
       'previewAiSdkCodegen',
+      AiSdkCodegenInfo.fromJson,
+      body: {
+        'target': target,
+        'assetId': ?assetId,
+        'rawPromptYaml': ?rawPromptYaml,
+      },
     );
-    return AiSdkCodegenInfo.fromJson(json);
   }
 
   Future<String> exportDesignTokens(
@@ -3575,7 +3318,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/tokens/export',
+        _projectPath(projectId, '/design/tokens/export'),
         body: {'target': target, 'assetId': ?assetId, 'rawTokens': ?rawTokens},
       ),
       'exportDesignTokens',
@@ -3591,21 +3334,19 @@ class StudioApiClient
     String? tokensAssetId,
     String? rawTokens,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/audit',
-        body: {
-          'wcagTarget': wcagTarget,
-          'designAssetId': ?designAssetId,
-          'rawDesign': ?rawDesign,
-          'tokensAssetId': ?tokensAssetId,
-          'rawTokens': ?rawTokens,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/design/audit'),
       'auditDesign',
+      DesignAuditInfo.fromJson,
+      body: {
+        'wcagTarget': wcagTarget,
+        'designAssetId': ?designAssetId,
+        'rawDesign': ?rawDesign,
+        'tokensAssetId': ?tokensAssetId,
+        'rawTokens': ?rawTokens,
+      },
     );
-    return DesignAuditInfo.fromJson(json);
   }
 
   Future<String> exportDesignCode(
@@ -3619,7 +3360,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/export',
+        _projectPath(projectId, '/design/export'),
         body: {
           'target': target,
           'designAssetId': ?designAssetId,
@@ -3641,35 +3382,34 @@ class StudioApiClient
     required double viewportHeight,
     Map<String, String> mockVars = const {},
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/screen/layout',
-        body: {
-          'assetId': ?assetId,
-          'rawScreen': ?rawScreen,
-          'viewportWidth': viewportWidth,
-          'viewportHeight': viewportHeight,
-          'mockVars': mockVars,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/screen/layout'),
       'layoutScreen',
+      ScreenLayoutInfo.fromJson,
+      body: {
+        'assetId': ?assetId,
+        'rawScreen': ?rawScreen,
+        'viewportWidth': viewportWidth,
+        'viewportHeight': viewportHeight,
+        'mockVars': mockVars,
+      },
     );
-    return ScreenLayoutInfo.fromJson(json);
   }
 
   Future<AudioWaveformInfo> getAudioWaveform(
     String projectId,
     String assetId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/${Uri.encodeComponent(assetId)}/waveform',
+    return _requestObject(
+      'GET',
+      _projectPath(
+        projectId,
+        '/audio/${Uri.encodeComponent(assetId)}/waveform',
       ),
       'getAudioWaveform',
+      AudioWaveformInfo.fromJson,
     );
-    return AudioWaveformInfo.fromJson(json);
   }
 
   Future<AudioBounceInfo> bounceAudioDaw(
@@ -3679,20 +3419,18 @@ class StudioApiClient
     String? outputRelPath,
     bool exportStems = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/bounce',
-        body: {
-          'assetId': ?assetId,
-          'rawDaw': ?rawDaw,
-          'outputRelPath': ?outputRelPath,
-          if (exportStems) 'exportStems': true,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/audio/bounce'),
       'bounceAudioDaw',
+      AudioBounceInfo.fromJson,
+      body: {
+        'assetId': ?assetId,
+        'rawDaw': ?rawDaw,
+        'outputRelPath': ?outputRelPath,
+        if (exportStems) 'exportStems': true,
+      },
     );
-    return AudioBounceInfo.fromJson(json);
   }
 
   Future<String> applyTranscriptCut(
@@ -3708,7 +3446,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/transcript-cut',
+        _projectPath(projectId, '/audio/transcript-cut'),
         body: {
           'assetId': ?assetId,
           'rawDaw': ?rawDaw,
@@ -3732,7 +3470,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/otio',
+        _projectPath(projectId, '/timeline/otio'),
         body: {'assetId': ?assetId, 'rawTimeline': ?rawTimeline},
       ),
       'exportTimelineOtio',
@@ -3747,20 +3485,18 @@ class StudioApiClient
     bool execute = false,
     String? outputRelPath,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/render',
-        body: {
-          'rawTimeline': rawTimeline,
-          'outputFormat': outputFormat,
-          if (execute) 'execute': true,
-          'outputRelPath': ?outputRelPath,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/timeline/render'),
       'planTimelineRender',
+      TimelineRenderPlanInfo.fromJson,
+      body: {
+        'rawTimeline': rawTimeline,
+        'outputFormat': outputFormat,
+        if (execute) 'execute': true,
+        'outputRelPath': ?outputRelPath,
+      },
     );
-    return TimelineRenderPlanInfo.fromJson(json);
   }
 
   Future<String> convertSubtitles(
@@ -3771,7 +3507,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/subtitles/convert',
+        _projectPath(projectId, '/subtitles/convert'),
         body: {'rawSrt': rawSrt, 'format': format},
       ),
       'convertSubtitles',
@@ -3791,7 +3527,7 @@ class StudioApiClient
     return _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/$normalized',
+        _projectPath(projectId, '/$normalized'),
         body: {'rel_path': relPath, 'include_svg': includeSvg},
       ),
       'inspectDomainAsset',
@@ -3817,15 +3553,13 @@ class StudioApiClient
     String? rawMotion,
     required String aspect,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/reframe',
-        body: {'assetId': ?assetId, 'rawMotion': ?rawMotion, 'aspect': aspect},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/motion/reframe'),
       'reframeMotion',
+      MotionReframeInfo.fromJson,
+      body: {'assetId': ?assetId, 'rawMotion': ?rawMotion, 'aspect': aspect},
     );
-    return MotionReframeInfo.fromJson(json);
   }
 
   Future<String> stepDotLottie(
@@ -3837,7 +3571,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/dotlottie-step',
+        _projectPath(projectId, '/motion/dotlottie-step'),
         body: {'rawSm': rawSm, 'currentState': currentState, 'event': event},
       ),
       'stepDotLottie',
@@ -3856,7 +3590,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/snapshots/turntable',
+        _projectPath(projectId, '/snapshots/turntable'),
         body: {
           'assetId': ?assetId,
           'sceneId': sceneId,
@@ -3880,7 +3614,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/physics/simulate-step',
+        _projectPath(projectId, '/physics/simulate-step'),
         body: {'rawPhysics': rawPhysics, 'ticks': ticks, 'dt': dt},
       ),
       'simulatePhysics',
@@ -3897,7 +3631,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
+        _projectPath(projectId, '/spine/evaluate'),
         body: {'rawSpine': rawSpine, 'animation': ?animation, 'timeS': timeS},
       ),
       'evaluateSpine',
@@ -3914,7 +3648,7 @@ class StudioApiClient
     return _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
+        _projectPath(projectId, '/spine/evaluate'),
         body: {'rawSpine': rawSpine, 'animation': ?animation, 'timeS': timeS},
       ),
       'evaluateSpinePose',
@@ -3928,7 +3662,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/codegen/apply',
+        _projectPath(projectId, '/codegen/apply'),
         body: {'targetRuntime': ?targetRuntime},
       ),
       'applyGameCodegen',
@@ -3945,7 +3679,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/start',
+        _projectPath(projectId, '/playtest/start'),
         body: {
           'commandDisplay': commandDisplay,
           'operatorConfirmed': operatorConfirmed,
@@ -3962,8 +3696,7 @@ class StudioApiClient
     String? kind,
     String? sceneUrl,
   }) async {
-    final previewPath =
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/preview';
+    final previewPath = _projectPath(projectId, '/preview');
     final query = <String, String>{
       if (assetId != null && assetId.isNotEmpty) 'asset': assetId,
       if (kind != null && kind.isNotEmpty) 'kind': kind,
@@ -3989,14 +3722,12 @@ class StudioApiClient
   }
 
   Future<StudioLivePreviewStatus> getLivePreviewStatus(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/live-preview'),
       'getLivePreviewStatus',
+      StudioLivePreviewStatus.fromJson,
     );
-    return StudioLivePreviewStatus.fromJson(json);
   }
 
   Future<StudioLivePreviewStatus> startLivePreview(
@@ -4005,32 +3736,28 @@ class StudioApiClient
     bool build = false,
     bool operatorConfirmed = false,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview/start',
-        body: {
-          if (dir != null && dir.isNotEmpty) 'dir': dir,
-          if (build) 'build': true,
-          if (operatorConfirmed) 'operatorConfirmed': true,
-        },
-        timeout: build ? const Duration(seconds: 310) : null,
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/live-preview/start'),
       'startLivePreview',
+      StudioLivePreviewStatus.fromJson,
+      body: {
+        if (dir != null && dir.isNotEmpty) 'dir': dir,
+        if (build) 'build': true,
+        if (operatorConfirmed) 'operatorConfirmed': true,
+      },
+      timeout: build ? const Duration(seconds: 310) : null,
     );
-    return StudioLivePreviewStatus.fromJson(json);
   }
 
   Future<StudioLivePreviewStatus> stopLivePreview(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview/stop',
-        body: const <String, dynamic>{},
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/live-preview/stop'),
       'stopLivePreview',
+      StudioLivePreviewStatus.fromJson,
+      body: const <String, dynamic>{},
     );
-    return StudioLivePreviewStatus.fromJson(json);
   }
 
   Future<List<StudioToolchainStatusInfo>> fetchHostToolchains() async {
@@ -4053,25 +3780,21 @@ class StudioApiClient
   Future<StudioEnvironmentReportInfo> inspectEnvironment(
     String projectId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/environment',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/environment'),
       'inspectEnvironment',
+      StudioEnvironmentReportInfo.fromJson,
     );
-    return StudioEnvironmentReportInfo.fromJson(json);
   }
 
   Future<StudioServiceRunsInfo> listServiceRuns(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/services',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/services'),
       'listServiceRuns',
+      StudioServiceRunsInfo.fromJson,
     );
-    return StudioServiceRunsInfo.fromJson(json);
   }
 
   Future<StudioServiceRunsInfo> startServiceStack(
@@ -4079,62 +3802,51 @@ class StudioApiClient
     required List<StudioDetectedServiceInfo> services,
     required bool operatorConfirmed,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/services/start',
-        body: {
-          'operatorConfirmed': operatorConfirmed,
-          'services': [
-            for (final s in services)
-              {
-                'id': s.id,
-                'label': s.label,
-                'command': s.command,
-                'cwdRel': s.cwdRel,
-              },
-          ],
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/services/start'),
       'startServiceStack',
+      StudioServiceRunsInfo.fromJson,
+      body: {
+        'operatorConfirmed': operatorConfirmed,
+        'services': [
+          for (final s in services)
+            {
+              'id': s.id,
+              'label': s.label,
+              'command': s.command,
+              'cwdRel': s.cwdRel,
+            },
+        ],
+      },
     );
-    return StudioServiceRunsInfo.fromJson(json);
   }
 
   Future<void> stopService(String projectId, String runId) async {
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/services/stop',
+      _projectPath(projectId, '/services/stop'),
       body: {'runId': runId},
     );
   }
 
   Future<List<StudioProjectRepoInfo>> listProjectRepos(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/repos'),
       'listProjectRepos',
+      'repos',
+      StudioProjectRepoInfo.fromJson,
     );
-    final raw = json['repos'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map>()
-        .map(
-          (e) => StudioProjectRepoInfo.fromJson(Map<String, dynamic>.from(e)),
-        )
-        .toList(growable: false);
   }
 
   Future<StudioRepoGraphInfo> fetchProjectRepoGraph(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/graph',
-      ),
+    return _requestObject(
+      'GET',
+      _projectPath(projectId, '/repos/graph'),
       'fetchProjectRepoGraph',
+      StudioRepoGraphInfo.fromJson,
     );
-    return StudioRepoGraphInfo.fromJson(json);
   }
 
   Future<StudioProjectRepoInfo> bindProjectRepo(
@@ -4148,24 +3860,22 @@ class StudioApiClient
     List<String> verifyCommands = const [],
     bool saveToManifest = true,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PUT',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/${Uri.encodeComponent(alias)}',
-        body: {
-          'rootPath': rootPath,
-          'accessMode': accessMode,
-          if (issueKeyPrefix != null && issueKeyPrefix.trim().isNotEmpty)
-            'issueKeyPrefix': issueKeyPrefix.trim(),
-          if (role != null && role.trim().isNotEmpty) 'role': role.trim(),
-          'dependsOn': dependsOn,
-          'verifyCommands': verifyCommands,
-          'saveToManifest': saveToManifest,
-        },
-      ),
+    return _requestObject(
+      'PUT',
+      _projectPath(projectId, '/repos/${Uri.encodeComponent(alias)}'),
       'bindProjectRepo',
+      StudioProjectRepoInfo.fromJson,
+      body: {
+        'rootPath': rootPath,
+        'accessMode': accessMode,
+        if (issueKeyPrefix != null && issueKeyPrefix.trim().isNotEmpty)
+          'issueKeyPrefix': issueKeyPrefix.trim(),
+        if (role != null && role.trim().isNotEmpty) 'role': role.trim(),
+        'dependsOn': dependsOn,
+        'verifyCommands': verifyCommands,
+        'saveToManifest': saveToManifest,
+      },
     );
-    return StudioProjectRepoInfo.fromJson(json);
   }
 
   Future<bool> unbindProjectRepo(
@@ -4177,7 +3887,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'DELETE',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/${Uri.encodeComponent(alias)}$query',
+        _projectPath(projectId, '/repos/${Uri.encodeComponent(alias)}$query'),
       ),
       'unbindProjectRepo',
     );
@@ -4185,18 +3895,13 @@ class StudioApiClient
   }
 
   Future<List<StudioProjectLinkInfo>> listProjectLinks(String projectId) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/links'),
       'listProjectLinks',
+      'links',
+      StudioProjectLinkInfo.fromJson,
     );
-    final raw = json['links'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(StudioProjectLinkInfo.fromJson)
-        .toList(growable: false);
   }
 
   Future<StudioProjectLinkInfo> createProjectLink(
@@ -4206,28 +3911,26 @@ class StudioApiClient
     required List<String> allowedRoots,
     String? pinnedSha256,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links',
-        body: {
-          'linkedProjectId': linkedProjectId,
-          'alias': alias,
-          'allowedRoots': allowedRoots,
-          if (pinnedSha256 != null && pinnedSha256.isNotEmpty)
-            'pinnedSha256': pinnedSha256,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/links'),
       'createProjectLink',
+      StudioProjectLinkInfo.fromJson,
+      body: {
+        'linkedProjectId': linkedProjectId,
+        'alias': alias,
+        'allowedRoots': allowedRoots,
+        if (pinnedSha256 != null && pinnedSha256.isNotEmpty)
+          'pinnedSha256': pinnedSha256,
+      },
     );
-    return StudioProjectLinkInfo.fromJson(json);
   }
 
   Future<bool> deleteProjectLink(String projectId, String alias) async {
     final json = _expectMap(
       await _request(
         'DELETE',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links/${Uri.encodeComponent(alias)}',
+        _projectPath(projectId, '/links/${Uri.encodeComponent(alias)}'),
       ),
       'deleteProjectLink',
     );
@@ -4241,18 +3944,13 @@ class StudioApiClient
     final suffix = (status != null && status.isNotEmpty)
         ? '?status=${Uri.encodeQueryComponent(status)}'
         : '';
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews$suffix',
-      ),
+    return _requestList(
+      'GET',
+      _projectPath(projectId, '/reviews$suffix'),
       'listReviews',
+      'reviews',
+      StudioReviewInfo.fromJson,
     );
-    final raw = json['reviews'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(StudioReviewInfo.fromJson)
-        .toList(growable: false);
   }
 
   Future<StudioReviewInfo> createReview(
@@ -4264,22 +3962,20 @@ class StudioApiClient
     required String anchorKind,
     String anchorJson = '{}',
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews',
-        body: {
-          'assetId': assetId,
-          'snapshotId': ?snapshotId,
-          'title': title,
-          'severity': severity,
-          'anchorKind': anchorKind,
-          'anchorJson': anchorJson,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/reviews'),
       'createReview',
+      StudioReviewInfo.fromJson,
+      body: {
+        'assetId': assetId,
+        'snapshotId': ?snapshotId,
+        'title': title,
+        'severity': severity,
+        'anchorKind': anchorKind,
+        'anchorJson': anchorJson,
+      },
     );
-    return StudioReviewInfo.fromJson(json);
   }
 
   Future<StudioReviewInfo> updateReviewStatus(
@@ -4287,33 +3983,29 @@ class StudioApiClient
     String reviewId, {
     required String status,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'PATCH',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}',
-        body: {'status': status},
-      ),
+    return _requestObject(
+      'PATCH',
+      _projectPath(projectId, '/reviews/${Uri.encodeComponent(reviewId)}'),
       'updateReviewStatus',
+      StudioReviewInfo.fromJson,
+      body: {'status': status},
     );
-    return StudioReviewInfo.fromJson(json);
   }
 
   Future<List<StudioReviewCommentInfo>> listReviewComments(
     String projectId,
     String reviewId,
   ) async {
-    final json = _expectMap(
-      await _request(
-        'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}/comments',
+    return _requestList(
+      'GET',
+      _projectPath(
+        projectId,
+        '/reviews/${Uri.encodeComponent(reviewId)}/comments',
       ),
       'listReviewComments',
+      'comments',
+      StudioReviewCommentInfo.fromJson,
     );
-    final raw = json['comments'] as List<dynamic>? ?? const [];
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(StudioReviewCommentInfo.fromJson)
-        .toList(growable: false);
   }
 
   Future<StudioReviewCommentInfo> addReviewComment(
@@ -4322,15 +4014,16 @@ class StudioApiClient
     required String authorKind,
     required String body,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}/comments',
-        body: {'authorKind': authorKind, 'body': body},
+    return _requestObject(
+      'POST',
+      _projectPath(
+        projectId,
+        '/reviews/${Uri.encodeComponent(reviewId)}/comments',
       ),
       'addReviewComment',
+      StudioReviewCommentInfo.fromJson,
+      body: {'authorKind': authorKind, 'body': body},
     );
-    return StudioReviewCommentInfo.fromJson(json);
   }
 
   Future<SnapshotDiffInfo> diffSnapshots(
@@ -4341,21 +4034,19 @@ class StudioApiClient
     required String candidateRgbaHex,
     int threshold = 8,
   }) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/snapshots/diff',
-        body: {
-          'width': width,
-          'height': height,
-          'baselineRgbaHex': baselineRgbaHex,
-          'candidateRgbaHex': candidateRgbaHex,
-          'threshold': threshold,
-        },
-      ),
+    return _requestObject(
+      'POST',
+      _projectPath(projectId, '/snapshots/diff'),
       'diffSnapshots',
+      SnapshotDiffInfo.fromJson,
+      body: {
+        'width': width,
+        'height': height,
+        'baselineRgbaHex': baselineRgbaHex,
+        'candidateRgbaHex': candidateRgbaHex,
+        'threshold': threshold,
+      },
     );
-    return SnapshotDiffInfo.fromJson(json);
   }
 }
 
@@ -6875,23 +6566,6 @@ class StudioNeedsReviewInfo {
   }
 }
 
-class StudioConstitutionDiffLineInfo {
-  const StudioConstitutionDiffLineInfo({
-    required this.kind,
-    required this.text,
-  });
-
-  final String kind;
-  final String text;
-
-  factory StudioConstitutionDiffLineInfo.fromJson(Map<String, dynamic> json) {
-    return StudioConstitutionDiffLineInfo(
-      kind: json['kind']?.toString() ?? 'context',
-      text: json['text']?.toString() ?? '',
-    );
-  }
-}
-
 class StudioConstitutionProposalInfo {
   const StudioConstitutionProposalInfo({
     required this.baseSha256,
@@ -6904,7 +6578,7 @@ class StudioConstitutionProposalInfo {
   final String baseSha256;
   final int currentVersion;
   final String proposedContent;
-  final List<StudioConstitutionDiffLineInfo> diffLines;
+  final List<WorkspaceDocDiffLineInfo> diffLines;
   final String generatedBy;
 
   factory StudioConstitutionProposalInfo.fromJson(Map<String, dynamic> json) {
@@ -6915,9 +6589,8 @@ class StudioConstitutionProposalInfo {
       diffLines: (json['diffLines'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(
-            (e) => StudioConstitutionDiffLineInfo.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
+            (e) =>
+                WorkspaceDocDiffLineInfo.fromJson(Map<String, dynamic>.from(e)),
           )
           .toList(growable: false),
       generatedBy: json['generatedBy']?.toString() ?? 'structured',
@@ -7669,6 +7342,26 @@ class StudioChangeRequestDetailInfo {
   final int totalLogCount;
   final List<StudioTicketHistoryEntryInfo> history;
 
+  StudioChangeRequestDetailInfo copyWith({
+    StudioChangeRequestInfo? changeRequest,
+    List<StudioCrSubtaskInfo>? subtasks,
+    List<StudioJobInfo>? jobs,
+    List<StudioCrLogEntryInfo>? logs,
+    bool? hasMoreLogs,
+    int? totalLogCount,
+    List<StudioTicketHistoryEntryInfo>? history,
+  }) {
+    return StudioChangeRequestDetailInfo(
+      changeRequest: changeRequest ?? this.changeRequest,
+      subtasks: subtasks ?? this.subtasks,
+      jobs: jobs ?? this.jobs,
+      logs: logs ?? this.logs,
+      hasMoreLogs: hasMoreLogs ?? this.hasMoreLogs,
+      totalLogCount: totalLogCount ?? this.totalLogCount,
+      history: history ?? this.history,
+    );
+  }
+
   factory StudioChangeRequestDetailInfo.fromJson(Map<String, dynamic> json) {
     final crJson = json['changeRequest'];
     final logs = (json['logs'] as List<dynamic>? ?? const [])
@@ -7762,129 +7455,6 @@ class StudioCrDiffInfo {
           .toList(growable: false),
       patch: json['patch']?.toString(),
       patchTruncated: json['patchTruncated'] == true,
-    );
-  }
-}
-
-class StudioGitChangeEntryInfo {
-  const StudioGitChangeEntryInfo({
-    required this.status,
-    required this.path,
-    this.staged = false,
-    this.unstaged = false,
-  });
-
-  final String status;
-  final String path;
-  final bool staged;
-  final bool unstaged;
-
-  factory StudioGitChangeEntryInfo.fromJson(Map<String, dynamic> json) {
-    return StudioGitChangeEntryInfo(
-      status: json['status']?.toString() ?? 'M',
-      path: json['path']?.toString() ?? '',
-      staged: json['staged'] == true,
-      unstaged: json['unstaged'] == true,
-    );
-  }
-}
-
-class StudioGitChangesInfo {
-  const StudioGitChangesInfo({
-    required this.projectId,
-    this.isGitRepo = false,
-    this.entries = const [],
-  });
-
-  final String projectId;
-  final bool isGitRepo;
-  final List<StudioGitChangeEntryInfo> entries;
-
-  factory StudioGitChangesInfo.fromJson(Map<String, dynamic> json) {
-    return StudioGitChangesInfo(
-      projectId: json['projectId']?.toString() ?? '',
-      isGitRepo: json['isGitRepo'] == true,
-      entries: (json['entries'] as List<dynamic>? ?? const [])
-          .whereType<Map>()
-          .map(
-            (e) =>
-                StudioGitChangeEntryInfo.fromJson(Map<String, dynamic>.from(e)),
-          )
-          .toList(growable: false),
-    );
-  }
-}
-
-class StudioGitDiffCellInfo {
-  const StudioGitDiffCellInfo({this.lineNo, required this.text});
-
-  final int? lineNo;
-  final String text;
-
-  factory StudioGitDiffCellInfo.fromJson(Map<String, dynamic> json) {
-    return StudioGitDiffCellInfo(
-      lineNo: (json['lineNo'] as num?)?.toInt(),
-      text: json['text']?.toString() ?? '',
-    );
-  }
-}
-
-class StudioGitDiffRowInfo {
-  const StudioGitDiffRowInfo({
-    required this.kind,
-    this.hunkHeader,
-    this.left,
-    this.right,
-  });
-
-  final String kind;
-  final String? hunkHeader;
-  final StudioGitDiffCellInfo? left;
-  final StudioGitDiffCellInfo? right;
-
-  factory StudioGitDiffRowInfo.fromJson(Map<String, dynamic> json) {
-    final l = json['left'];
-    final r = json['right'];
-    return StudioGitDiffRowInfo(
-      kind: json['kind']?.toString() ?? 'context',
-      hunkHeader: json['hunkHeader']?.toString(),
-      left: l is Map
-          ? StudioGitDiffCellInfo.fromJson(Map<String, dynamic>.from(l))
-          : null,
-      right: r is Map
-          ? StudioGitDiffCellInfo.fromJson(Map<String, dynamic>.from(r))
-          : null,
-    );
-  }
-}
-
-class StudioGitFileDiffInfo {
-  const StudioGitFileDiffInfo({
-    required this.path,
-    required this.status,
-    this.additions = 0,
-    this.deletions = 0,
-    this.rows = const [],
-  });
-
-  final String path;
-  final String status;
-  final int additions;
-  final int deletions;
-  final List<StudioGitDiffRowInfo> rows;
-
-  factory StudioGitFileDiffInfo.fromJson(Map<String, dynamic> json) {
-    return StudioGitFileDiffInfo(
-      path: json['path']?.toString() ?? '',
-      status: json['status']?.toString() ?? 'M',
-      additions: (json['additions'] as num?)?.toInt() ?? 0,
-      deletions: (json['deletions'] as num?)?.toInt() ?? 0,
-      rows: (json['rows'] as List<dynamic>? ?? const [])
-          .whereType<Map>()
-          .map(
-            (e) => StudioGitDiffRowInfo.fromJson(Map<String, dynamic>.from(e)),
-          )
-          .toList(growable: false),
     );
   }
 }

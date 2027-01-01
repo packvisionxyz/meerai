@@ -90,6 +90,16 @@ use super::*;
 const STUDIO_PREVIEW_HTML: &str = include_str!("studio_preview.html");
 const STUDIO_PREVIEW_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-src http://127.0.0.1:* http://localhost:*";
 
+async fn blocking_studio<T, F>(f: F) -> Result<T, StudioError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, StudioError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| StudioError::Internal(format!("studio blocking task failed: {err}")))?
+}
+
 pub(super) async fn dispatch_studio_api(
     state: &Arc<AppState>,
     mount: &Arc<StudioMount>,
@@ -97,6 +107,20 @@ pub(super) async fn dispatch_studio_api(
     method: &Method,
     path: &str,
 ) -> Response<RespBody> {
+    let req = match providers::try_dispatch_provider_route(
+        state,
+        &mount.opener,
+        &mount.registry,
+        providers::ProviderRouteStyle::Studio,
+        method,
+        path,
+        req,
+    )
+    .await
+    {
+        Ok(resp) => return resp,
+        Err(req) => req,
+    };
     match *method {
         Method::GET => dispatch_get(state, mount, req, path).await,
         Method::POST => dispatch_post(state, mount, req, path).await,
@@ -138,9 +162,10 @@ async fn dispatch_get(
             )
         }
         "/api/studio/toolchains" => {
-            let toolchains = mount
-                .engine
-                .probe_host_toolchains()
+            let engine = mount.engine.clone();
+            let toolchains = tokio::task::spawn_blocking(move || engine.probe_host_toolchains())
+                .await
+                .unwrap_or_default()
                 .into_iter()
                 .map(map_toolchain_status)
                 .collect();
@@ -158,20 +183,6 @@ async fn dispatch_get(
             ),
             Err(err) => studio_err_response(err),
         },
-        "/api/studio/providers" => providers::handle_get_providers_with(&mount.opener).await,
-        "/api/studio/providers/llama-cpp/server" => {
-            providers::handle_get_llama_server_status_with(&mount.opener).await
-        }
-        "/api/studio/providers/mlx/server" => {
-            providers::handle_get_mlx_server_status_with(&mount.opener).await
-        }
-        "/api/studio/providers/llama-cpp/config" => {
-            providers::handle_get_llama_server_config_with(&mount.opener).await
-        }
-        "/api/studio/providers/llama-cpp/hf-download" | "/api/studio/hf/download" => {
-            providers::handle_get_hf_download_status_with(&mount.opener).await
-        }
-        "/api/studio/hf/models" => providers::handle_get_hf_models_with(&mount.opener).await,
         "/api/studio/media-providers" => match mount.engine.list_media_providers() {
             Ok(list) => json_response(
                 StatusCode::OK,
@@ -953,9 +964,13 @@ async fn dispatch_get(
                     query.get("includePatch").map(String::as_str),
                     Some("true" | "1")
                 );
-                return match mount
-                    .engine
-                    .diff_change_request(project_id, cr_id, include_patch)
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let cid = cr_id.to_string();
+                return match blocking_studio(move || {
+                    engine.diff_change_request(&pid, &cid, include_patch)
+                })
+                .await
                 {
                     Ok(diff) => json_response(
                         StatusCode::OK,
@@ -1106,12 +1121,20 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes/diff") {
-                let rel_path = query.get("path").map(String::as_str).unwrap_or("");
-                let status = query.get("status").map(String::as_str);
-                let repo = query.get("repo").map(String::as_str);
-                return match mount
-                    .engine
-                    .diff_project_git_file_in_repo(id, repo, rel_path, status)
+                let engine = mount.engine.clone();
+                let id_owned = id.to_string();
+                let rel_path = query.get("path").cloned().unwrap_or_default();
+                let status = query.get("status").cloned();
+                let repo = query.get("repo").cloned();
+                return match blocking_studio(move || {
+                    engine.diff_project_git_file_in_repo(
+                        &id_owned,
+                        repo.as_deref(),
+                        &rel_path,
+                        status.as_deref(),
+                    )
+                })
+                .await
                 {
                     Ok(view) => {
                         json_response(StatusCode::OK, &checkpoints::map_git_file_diff(view))
@@ -1120,8 +1143,14 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes") {
-                let repo = query.get("repo").map(String::as_str);
-                return match mount.engine.list_project_git_changes_in_repo(id, repo) {
+                let engine = mount.engine.clone();
+                let id_owned = id.to_string();
+                let repo = query.get("repo").cloned();
+                return match blocking_studio(move || {
+                    engine.list_project_git_changes_in_repo(&id_owned, repo.as_deref())
+                })
+                .await
+                {
                     Ok(report) => json_response(
                         StatusCode::OK,
                         &StudioGitChangesResponse {
@@ -1138,7 +1167,9 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/environment") {
-                return match mount.engine.inspect_environment(id) {
+                let engine = mount.engine.clone();
+                let id_owned = id.to_string();
+                return match blocking_studio(move || engine.inspect_environment(&id_owned)).await {
                     Ok(report) => json_response(
                         StatusCode::OK,
                         &meerai_protocol::studio::StudioEnvironmentReportDto {
@@ -1253,64 +1284,6 @@ async fn dispatch_post(
                 Err(resp) => return resp,
             };
             match mount.engine.open_project(Path::new(&body.root_path)) {
-                Ok(OpenStudioProjectOutcome::AlreadyRegistered(project)) => {
-                    let _ = mount.engine.sync_history_docs(&project.id);
-                    let _ = mount.engine.start_project_watcher(&project.id, None);
-                    let _ = mount
-                        .engine
-                        .reconcile_interrupted_change_requests(&project.id);
-                    let migration = {
-                        let engine = mount.engine.clone();
-                        let project_id = project.id.clone();
-                        tokio::task::spawn_blocking(move || {
-                            engine.check_project_migration(&project_id)
-                        })
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .map(map_migration_report)
-                    };
-                    json_response(
-                        StatusCode::OK,
-                        &OpenStudioProjectResponse {
-                            status: OpenStudioProjectStatus::AlreadyRegistered,
-                            root_path: project.root_path.clone(),
-                            suggested_name: project.name.clone(),
-                            has_manifest: true,
-                            project: Some(map_project(project)),
-                            migration,
-                        },
-                    )
-                }
-                Ok(OpenStudioProjectOutcome::Opened(project)) => {
-                    let _ = mount.engine.sync_history_docs(&project.id);
-                    let _ = mount.engine.start_project_watcher(&project.id, None);
-                    let _ = mount
-                        .engine
-                        .reconcile_interrupted_change_requests(&project.id);
-                    let migration = {
-                        let engine = mount.engine.clone();
-                        let project_id = project.id.clone();
-                        tokio::task::spawn_blocking(move || {
-                            engine.check_project_migration(&project_id)
-                        })
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .map(map_migration_report)
-                    };
-                    json_response(
-                        StatusCode::OK,
-                        &OpenStudioProjectResponse {
-                            status: OpenStudioProjectStatus::Opened,
-                            root_path: project.root_path.clone(),
-                            suggested_name: project.name.clone(),
-                            has_manifest: true,
-                            project: Some(map_project(project)),
-                            migration,
-                        },
-                    )
-                }
                 Ok(OpenStudioProjectOutcome::NeedsSetup {
                     root_path,
                     suggested_name,
@@ -1325,6 +1298,42 @@ async fn dispatch_post(
                         migration: None,
                     },
                 ),
+                Ok(outcome) => {
+                    let (status, project) = match outcome {
+                        OpenStudioProjectOutcome::AlreadyRegistered(p) => {
+                            (OpenStudioProjectStatus::AlreadyRegistered, p)
+                        }
+                        OpenStudioProjectOutcome::Opened(p) => (OpenStudioProjectStatus::Opened, p),
+                        OpenStudioProjectOutcome::NeedsSetup { .. } => unreachable!(),
+                    };
+                    let _ = mount.engine.sync_history_docs(&project.id);
+                    let _ = mount.engine.start_project_watcher(&project.id, None);
+                    let _ = mount
+                        .engine
+                        .reconcile_interrupted_change_requests(&project.id);
+                    let migration = {
+                        let engine = mount.engine.clone();
+                        let project_id = project.id.clone();
+                        tokio::task::spawn_blocking(move || {
+                            engine.check_project_migration(&project_id)
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .map(map_migration_report)
+                    };
+                    json_response(
+                        StatusCode::OK,
+                        &OpenStudioProjectResponse {
+                            status,
+                            root_path: project.root_path.clone(),
+                            suggested_name: project.name.clone(),
+                            has_manifest: true,
+                            project: Some(map_project(project)),
+                            migration,
+                        },
+                    )
+                }
                 Err(err) => studio_err_response(err),
             }
         }
@@ -1365,18 +1374,21 @@ async fn dispatch_post(
                 name: body.git_user_name,
                 email: body.git_user_email,
             };
-            match mount.engine.create_project_with_git_author(
-                CreateStudioProjectInput {
-                    name: body.name,
-                    root_path: PathBuf::from(body.root_path),
-                    template_id: body.template_id,
-                    studio_kind,
-                    modules,
-                    target_runtime: body.target_runtime,
-                    scaffold: body.scaffold,
-                },
-                Some(&git_author),
-            ) {
+            let engine = mount.engine.clone();
+            let input = CreateStudioProjectInput {
+                name: body.name,
+                root_path: PathBuf::from(body.root_path),
+                template_id: body.template_id,
+                studio_kind,
+                modules,
+                target_runtime: body.target_runtime,
+                scaffold: body.scaffold,
+            };
+            match blocking_studio(move || {
+                engine.create_project_with_git_author(input, Some(&git_author))
+            })
+            .await
+            {
                 Ok(project) => {
                     let _ = mount.engine.start_project_watcher(&project.id, None);
                     json_response(StatusCode::CREATED, &map_project(project))
@@ -1400,61 +1412,6 @@ async fn dispatch_post(
                 }
                 Err(err) => studio_err_response(StudioError::Internal(err.to_string())),
             }
-        }
-        "/api/studio/providers/custom" => {
-            providers::handle_save_custom_provider_with(&mount.opener, &mount.registry, req).await
-        }
-        "/api/studio/providers/reset-vault" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_reset_vault_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/providers/llama-cpp/config/model" => {
-            providers::handle_upsert_llama_server_model_with(&mount.opener, &mount.registry, req)
-                .await
-        }
-        "/api/studio/providers/llama-cpp/config/model/remove" => {
-            providers::handle_remove_llama_server_model_with(&mount.opener, &mount.registry, req)
-                .await
-        }
-        "/api/studio/providers/llama-cpp/config" => {
-            providers::handle_save_llama_server_config_with(&mount.opener, &mount.registry, req)
-                .await
-        }
-        "/api/studio/providers/llama-cpp/server/start" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_start_llama_server_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/providers/llama-cpp/server/stop" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_stop_llama_server_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/providers/mlx/server/start" => {
-            providers::handle_start_mlx_server_with(&mount.opener, &mount.registry, req).await
-        }
-        "/api/studio/providers/mlx/server/stop" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_stop_mlx_server_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/providers/llama-cpp/cache" => {
-            providers::handle_set_llama_server_cache_dir_with(&mount.opener, &mount.registry, req)
-                .await
-        }
-        "/api/studio/providers/llama-cpp/cache/clean" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_clean_llama_server_cache_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/providers/llama-cpp/hf-download" | "/api/studio/hf/download" => {
-            providers::handle_start_hf_download_with(&mount.opener, &mount.registry, req).await
-        }
-        "/api/studio/providers/llama-cpp/hf-download/cancel" | "/api/studio/hf/download/cancel" => {
-            super::drain_body(req.into_body()).await;
-            providers::handle_cancel_hf_download_with(&mount.opener, &mount.registry).await
-        }
-        "/api/studio/hf/config" => {
-            providers::handle_set_hf_download_dir_with(&mount.opener, &mount.registry, req).await
-        }
-        "/api/studio/hf/models/delete" => {
-            providers::handle_delete_hf_model_with(&mount.opener, &mount.registry, req).await
         }
         "/api/studio/media-providers" => {
             let body: SaveStudioMediaProviderRequest = match parse_json(req).await {
@@ -1486,33 +1443,6 @@ async fn dispatch_post(
             }
         }
         _ => {
-            if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/probe") {
-                return providers::handle_probe_provider_models_with(
-                    &mount.opener,
-                    &mount.registry,
-                    provider_id,
-                )
-                .await;
-            }
-            if let Some(provider_id) =
-                extract_segment(path, "/api/studio/providers/", "/oauth/chatgpt/start")
-            {
-                super::drain_body(req.into_body()).await;
-                return providers::handle_chatgpt_start_with(
-                    state,
-                    &mount.opener,
-                    &mount.registry,
-                    provider_id,
-                )
-                .await;
-            }
-            if let Some((provider_id, attempt_id)) = extract_oauth_attempt(path, "/paste") {
-                return providers::handle_chatgpt_paste(state, provider_id, attempt_id, req).await;
-            }
-            if let Some((provider_id, attempt_id)) = extract_oauth_attempt(path, "/cancel") {
-                super::drain_body(req.into_body()).await;
-                return providers::handle_chatgpt_cancel(state, provider_id, attempt_id);
-            }
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/dev/arena/run")
             {
@@ -2778,14 +2708,20 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.stop_playtest_run(project_id, &body.run_id) {
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let run_id = body.run_id;
+                return match blocking_studio(move || engine.stop_playtest_run(&pid, &run_id)).await
+                {
                     Ok(run) => json_response(StatusCode::OK, &map_playtest(run)),
                     Err(err) => studio_err_response(err),
                 };
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/reindex") {
                 super::drain_body(req.into_body()).await;
-                return match mount.engine.reindex_project(project_id) {
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                return match blocking_studio(move || engine.reindex_project(&pid)).await {
                     Ok(summary) => json_response(
                         StatusCode::OK,
                         &StudioIndexSummaryDto {
@@ -3343,7 +3279,7 @@ async fn dispatch_post(
                         Ok(t) => t,
                         Err(err) => return studio_err_response(err),
                     };
-                    let migration_prompt = "Merge the remaining llm_merge_required migration items safely while preserving project gameplay, architecture, and CONSTITUTION.md rules. Verify the build/preview, then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<all relative paths you edited>]) to finalize template_version and commit the migration changes.";
+                    let migration_prompt = "Use studio_inspect_template to inspect updated starter template files and diffs against this project. Merge the remaining llm_merge_required migration items safely while preserving project gameplay, architecture, and CONSTITUTION.md rules. Verify the build/preview, then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<all relative paths you edited>]) to finalize template_version and commit the migration changes.";
                     let display_label = "Migrate project to latest Studio template";
                     if let Err(err) = mount
                         .engine
@@ -4009,12 +3945,15 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.apply_change_request_with_options(
-                    project_id,
-                    cr_id,
-                    body.commit,
-                    "operator",
-                ) {
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let cid = cr_id.to_string();
+                let commit = body.commit;
+                return match blocking_studio(move || {
+                    engine.apply_change_request_with_options(&pid, &cid, commit, "operator")
+                })
+                .await
+                {
                     Ok(cr) => {
                         json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
                     }
@@ -4868,42 +4807,6 @@ async fn dispatch_put(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/key") {
-        return providers::handle_set_api_key_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-            req,
-        )
-        .await;
-    }
-    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/base-url") {
-        return providers::handle_set_base_url_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-            req,
-        )
-        .await;
-    }
-    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/extension") {
-        return providers::handle_set_provider_extension_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-            req,
-        )
-        .await;
-    }
-    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/context-window") {
-        return providers::handle_set_model_context_window_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-            req,
-        )
-        .await;
-    }
     not_found()
 }
 
@@ -5050,24 +4953,6 @@ async fn dispatch_delete(
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
             Err(err) => studio_err_response(err),
         };
-    }
-    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/key") {
-        return providers::handle_remove_credential_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-        )
-        .await;
-    }
-    if let Some(provider_id) = extract_single_id(path, "/api/studio/providers/")
-        && !matches!(provider_id, "custom" | "copy-from-agent" | "reset-vault")
-    {
-        return providers::handle_delete_custom_provider_with(
-            &mount.opener,
-            &mount.registry,
-            provider_id,
-        )
-        .await;
     }
     not_found()
 }
@@ -5310,7 +5195,7 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
     let mut studio_rx = mount.engine.subscribe();
     let mut registry_rx = match mount.registry.subscribe(None) {
         meerai_host::SubscribeResult::Replay { rx, .. }
-        | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => rx,
+        | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => Some(rx),
     };
     let mut stop_rx: watch::Receiver<bool> = state.shutdown_rx.clone();
     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(SSE_CHANNEL_CAPACITY);
@@ -5321,14 +5206,32 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = stop_rx.changed() => break,
+                biased;
+                _ = tx.closed() => break,
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow() {
+                        break;
+                    }
+                }
                 _ = keepalive.tick() => {
                     if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")))).await.is_err() {
                         break;
                     }
                 }
-                reg_ev = registry_rx.recv() => {
-                    if let Ok(ev) = reg_ev
+                reg_ev = async {
+                    match registry_rx.as_mut() {
+                        Some(rx) => match rx.recv().await {
+                            Ok(ev) => Some(ev),
+                            Err(broadcast::error::RecvError::Lagged(_)) => None,
+                            Err(broadcast::error::RecvError::Closed) => {
+                                registry_rx = None;
+                                std::future::pending().await
+                            }
+                        },
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(ev) = reg_ev
                         && matches!(ev.kind, meerai_host::RegistryEventKind::ProvidersUpdated)
                         && let Ok(json) = serde_json::to_string(&StudioSseEvent::ProvidersUpdated)
                     {
@@ -6488,21 +6391,6 @@ fn extract_single_id<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
         None
     } else {
         Some(id)
-    }
-}
-
-fn extract_oauth_attempt<'a>(path: &'a str, suffix: &str) -> Option<(&'a str, &'a str)> {
-    let rest = path.strip_prefix("/api/studio/providers/")?;
-    let trimmed = rest.strip_suffix(suffix)?;
-    let (provider_id, attempt_id) = trimmed.split_once("/oauth/chatgpt/")?;
-    if provider_id.is_empty()
-        || attempt_id.is_empty()
-        || provider_id.contains('/')
-        || attempt_id.contains('/')
-    {
-        None
-    } else {
-        Some((provider_id, attempt_id))
     }
 }
 

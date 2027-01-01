@@ -57,243 +57,188 @@ mixin ModelCatalogApiMixin
   }
 
   @override
-  Future<ProviderProbeResult> probeProviderModels(String providerId) async {
-    final encoded = Uri.encodeComponent(providerId);
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/$encoded/probe',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return ProviderProbeResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return ProviderProbeResult(providerId: providerId, reachable: false);
-  }
+  Future<ProviderProbeResult> probeProviderModels(String providerId) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/${Uri.encodeComponent(providerId)}/probe',
+        ProviderProbeResult.fromJson,
+        ProviderProbeResult(providerId: providerId, reachable: false),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<LlamaServerStatus> fetchLlamaServerStatus() async {
-    final json = await transport.request(
-      'GET',
-      '$modelApiPrefix/providers/llama-cpp/server',
-    );
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
+  Future<LlamaServerStatus> fetchLlamaServerStatus() =>
+      transport.requestOptionalObject(
+        'GET',
+        '$modelApiPrefix/providers/llama-cpp/server',
+        LlamaServerStatus.fromJson,
+        const LlamaServerStatus(),
+      );
 
   @override
-  Future<LlamaServerConfig> fetchLlamaServerConfig() async {
-    final json = await transport.request(
-      'GET',
-      '$modelApiPrefix/providers/llama-cpp/config',
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
+  Future<LlamaServerConfig> fetchLlamaServerConfig() =>
+      transport.requestOptionalObject(
+        'GET',
+        '$modelApiPrefix/providers/llama-cpp/config',
+        LlamaServerConfig.fromJson,
+        const LlamaServerConfig(),
+      );
 
   @override
-  Future<LlamaServerConfig> saveLlamaServerConfig(String content) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/config',
-      body: {'content': content},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
+  Future<LlamaServerConfig> saveLlamaServerConfig(String content) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/config',
+        LlamaServerConfig.fromJson,
+        const LlamaServerConfig(),
+        body: {'content': content},
+      );
 
   @override
-  Future<LlamaServerConfig> upsertLlamaServerModel(
-    Map<String, dynamic> body,
-  ) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/config/model',
-      body: body,
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
+  Future<LlamaServerConfig> upsertLlamaServerModel(Map<String, dynamic> body) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/config/model',
+        LlamaServerConfig.fromJson,
+        const LlamaServerConfig(),
+        body: body,
+      );
 
   @override
-  Future<LlamaServerConfig> removeLlamaServerModel(String modelId) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/config/model/remove',
-      body: {'id': modelId},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
+  Future<LlamaServerConfig> removeLlamaServerModel(String modelId) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/config/model/remove',
+        LlamaServerConfig.fromJson,
+        const LlamaServerConfig(),
+        body: {'id': modelId},
+      );
 
   @override
-  Future<LlamaServerActionResult> startLlamaServer() async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/server/start',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
+  Future<LlamaServerActionResult> startLlamaServer() =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/server/start',
+        LlamaServerActionResult.fromJson,
+        const LlamaServerActionResult(status: LlamaServerStatus()),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<LlamaServerActionResult> stopLlamaServer() async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/server/stop',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
+  Future<LlamaServerActionResult> stopLlamaServer() =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/server/stop',
+        LlamaServerActionResult.fromJson,
+        const LlamaServerActionResult(status: LlamaServerStatus()),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<LlamaServerStatus> setLlamaServerCacheDir(String? cacheDir) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/cache',
-      body: {'cacheDir': cacheDir},
-    );
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
+  Future<LlamaServerStatus> setLlamaServerCacheDir(String? cacheDir) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/cache',
+        LlamaServerStatus.fromJson,
+        const LlamaServerStatus(),
+        body: {'cacheDir': cacheDir},
+      );
 
   @override
-  Future<LlamaCacheCleanupResult> cleanLlamaServerCache() async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/llama-cpp/cache/clean',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaCacheCleanupResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaCacheCleanupResult();
-  }
+  Future<LlamaCacheCleanupResult> cleanLlamaServerCache() =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/llama-cpp/cache/clean',
+        LlamaCacheCleanupResult.fromJson,
+        const LlamaCacheCleanupResult(),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<MlxServerStatus> fetchMlxServerStatus() async {
-    final json = await transport.request(
-      'GET',
-      '$modelApiPrefix/providers/mlx/server',
-    );
-    if (json is Map) {
-      return MlxServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const MlxServerStatus();
-  }
+  Future<MlxServerStatus> fetchMlxServerStatus() =>
+      transport.requestOptionalObject(
+        'GET',
+        '$modelApiPrefix/providers/mlx/server',
+        MlxServerStatus.fromJson,
+        const MlxServerStatus(),
+      );
 
   @override
-  Future<MlxServerActionResult> startMlxServer({String? model}) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/mlx/server/start',
-      body: {
-        if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
-      },
-    );
-    if (json is Map) {
-      return MlxServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const MlxServerActionResult(status: MlxServerStatus());
-  }
+  Future<MlxServerActionResult> startMlxServer({String? model}) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/mlx/server/start',
+        MlxServerActionResult.fromJson,
+        const MlxServerActionResult(status: MlxServerStatus()),
+        body: {
+          if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+        },
+      );
 
   @override
-  Future<MlxServerActionResult> stopMlxServer() async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/providers/mlx/server/stop',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return MlxServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const MlxServerActionResult(status: MlxServerStatus());
-  }
+  Future<MlxServerActionResult> stopMlxServer() =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/providers/mlx/server/stop',
+        MlxServerActionResult.fromJson,
+        const MlxServerActionResult(status: MlxServerStatus()),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<HfDownloadStatus> fetchHfDownloadStatus() async {
-    final json = await transport.request('GET', '$modelApiPrefix/hf/download');
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
+  Future<HfDownloadStatus> fetchHfDownloadStatus() =>
+      transport.requestOptionalObject(
+        'GET',
+        '$modelApiPrefix/hf/download',
+        HfDownloadStatus.fromJson,
+        const HfDownloadStatus(),
+      );
 
   @override
-  Future<HfDownloadStatus> startHfDownload(Map<String, dynamic> body) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/hf/download',
-      body: body,
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
+  Future<HfDownloadStatus> startHfDownload(Map<String, dynamic> body) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/hf/download',
+        HfDownloadStatus.fromJson,
+        const HfDownloadStatus(),
+        body: body,
+      );
 
   @override
-  Future<HfDownloadStatus> cancelHfDownload() async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/hf/download/cancel',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
+  Future<HfDownloadStatus> cancelHfDownload() =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/hf/download/cancel',
+        HfDownloadStatus.fromJson,
+        const HfDownloadStatus(),
+        body: const <String, dynamic>{},
+      );
 
   @override
-  Future<HfLibrarySnapshot> fetchHfModels() async {
-    final json = await transport.request('GET', '$modelApiPrefix/hf/models');
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
-  }
+  Future<HfLibrarySnapshot> fetchHfModels() => transport.requestOptionalObject(
+    'GET',
+    '$modelApiPrefix/hf/models',
+    HfLibrarySnapshot.fromJson,
+    const HfLibrarySnapshot(),
+  );
 
   @override
-  Future<HfDownloadStatus> setHfDownloadDir(String? downloadDir) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/hf/config',
-      body: {'downloadDir': downloadDir},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
+  Future<HfDownloadStatus> setHfDownloadDir(String? downloadDir) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/hf/config',
+        HfDownloadStatus.fromJson,
+        const HfDownloadStatus(),
+        body: {'downloadDir': downloadDir},
+      );
 
   @override
-  Future<HfLibrarySnapshot> deleteHfModel(String repoId) async {
-    final json = await transport.request(
-      'POST',
-      '$modelApiPrefix/hf/models/delete',
-      body: {'repoId': repoId},
-    );
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
-  }
+  Future<HfLibrarySnapshot> deleteHfModel(String repoId) =>
+      transport.requestOptionalObject(
+        'POST',
+        '$modelApiPrefix/hf/models/delete',
+        HfLibrarySnapshot.fromJson,
+        const HfLibrarySnapshot(),
+        body: {'repoId': repoId},
+      );
 }

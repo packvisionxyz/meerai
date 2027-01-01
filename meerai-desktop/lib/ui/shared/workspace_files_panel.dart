@@ -27,6 +27,7 @@ import '../widgets/resizable_pane.dart';
 import '../widgets/search_field.dart';
 import '../widgets/segmented_control.dart';
 import '../widgets/tap_surface.dart';
+import 'syntax_highlight_cache.dart';
 import 'workspace_bundles.dart';
 import 'workspace_file_operations.dart';
 
@@ -3143,57 +3144,15 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     String lang,
     Color baseColor,
     bool isDark,
-  ) {
-    final activeBridge = widget.bridge ?? MeeraiRustBridge.instance;
-    if (!activeBridge.isNativeLoaded || line.isEmpty || lang.isEmpty) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-    var cached = _highlightCache[lineIndex];
-    if (cached == null) {
-      try {
-        final raw = activeBridge.highlightCode(lang, line);
-        final tokens = raw is List && raw.isNotEmpty
-            ? (raw.first is List ? raw.first as List : raw)
-            : const [];
-        final parsed = <({String kind, String text})>[];
-        for (final token in tokens) {
-          if (token is! Map) continue;
-          parsed.add((
-            kind: token['kind']?.toString() ?? 'plain',
-            text: token['text']?.toString() ?? '',
-          ));
-        }
-        cached = parsed;
-      } catch (_) {
-        cached = const [];
-      }
-      _highlightCache[lineIndex] = cached;
-    }
-    if (cached.isEmpty) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-    return [
-      for (final token in cached)
-        TextSpan(
-          text: token.text,
-          style: TextStyle(
-            color: token.kind == 'plain'
-                ? baseColor
-                : AppSyntaxColors.forKind(token.kind, dark: isDark),
-          ),
-        ),
-    ];
-  }
+  ) => highlightCodeLineSpans(
+    bridge: widget.bridge ?? MeeraiRustBridge.instance,
+    line: line,
+    lang: lang,
+    baseColor: baseColor,
+    isDark: isDark,
+    cache: _highlightCache,
+    lineIndex: lineIndex,
+  );
 
   Widget _buildExplorerHeader(AppColors colors) {
     final rootLabel = widget.workspaceRoot.trim().isEmpty

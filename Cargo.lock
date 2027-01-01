@@ -2660,6 +2660,7 @@ dependencies = [
  "meerai-host",
  "meerai-mcp",
  "meerai-policy",
+ "meerai-protocol",
  "meerai-providers",
  "meerai-session",
  "meerai-store",

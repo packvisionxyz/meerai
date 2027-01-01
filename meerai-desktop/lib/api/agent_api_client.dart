@@ -8,9 +8,10 @@ import 'model_catalog_mixin.dart';
 import 'protocol_models.dart';
 import 'server_target.dart';
 import 'sse_client.dart';
+import 'provider_vault_api_mixin.dart';
 
 class AgentApiClient
-    with ModelCatalogApiMixin
+    with ModelCatalogApiMixin, ProviderVaultApiMixin
     implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   AgentApiClient({
     required ServerTarget target,
@@ -75,136 +76,6 @@ class AgentApiClient
         .whereType<Map>()
         .map((e) => CommandItem.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
-  }
-
-  Future<void> setProviderApiKey(String providerId, String apiKey) async {
-    await _request(
-      'POST',
-      '/api/providers/$providerId/api-key',
-      body: {'apiKey': apiKey},
-    );
-  }
-
-  @override
-  Future<void> setProviderBaseUrl(String providerId, String? baseUrl) async {
-    await _request(
-      'POST',
-      '/api/providers/$providerId/base-url',
-      body: {'baseUrl': baseUrl},
-    );
-  }
-
-  Future<ProvidersCatalog> setDefaultModel({
-    required String provider,
-    required String model,
-    String? effort,
-    bool clearEffort = false,
-    double? temperature,
-    bool clearTemperature = false,
-  }) async {
-    final json = await _request(
-      'PUT',
-      '/api/defaults/model',
-      body: {
-        'provider': provider,
-        'model': model,
-        'effort': ?effort,
-        if (clearEffort) 'clearEffort': true,
-        'temperature': ?temperature,
-        if (clearTemperature) 'clearTemperature': true,
-      },
-    );
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<ProvidersCatalog> setProviderExtension(
-    String providerId,
-    ProviderExtension? extension,
-  ) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/$providerId/extension',
-      body: {'extension': extension?.toJson()},
-    );
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  @override
-  Future<ProvidersCatalog> setModelContextWindow(
-    String providerId,
-    String model,
-    int? contextWindowTokens,
-  ) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/$providerId/context-window',
-      body: {'model': model, 'contextWindowTokens': contextWindowTokens},
-    );
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<ProvidersCatalog> saveCustomProvider(Map<String, dynamic> body) async {
-    final json = await _request('POST', '/api/providers/custom', body: body);
-    if (json is Map && json['providers'] is Map) {
-      return ProvidersCatalog.fromJson(
-        Map<String, dynamic>.from(json['providers'] as Map),
-      );
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<ProvidersCatalog> deleteCustomProvider(String providerId) async {
-    final json = await _request('DELETE', '/api/providers/$providerId');
-    if (json is Map && json['providers'] is Map) {
-      return ProvidersCatalog.fromJson(
-        Map<String, dynamic>.from(json['providers'] as Map),
-      );
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<void> deleteProviderCredential(String providerId) async {
-    await _request('DELETE', '/api/providers/$providerId/credential');
-  }
-
-  Future<ChatGptLoginAttempt> startChatGptLogin(String providerId) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/$providerId/chatgpt/start',
-    ) as Map<String, dynamic>;
-    return ChatGptLoginAttempt.fromJson(json);
-  }
-
-  Future<ProvidersCatalog> pasteChatGptLogin(
-    String providerId,
-    String attemptId,
-    String input,
-  ) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/$providerId/chatgpt/$attemptId/paste',
-      body: {'input': input},
-    );
-    if (json is Map && json['providers'] is List) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    return fetchProvidersCatalog();
-  }
-
-  Future<void> cancelChatGptLogin(String providerId, String attemptId) async {
-    await _request(
-      'POST',
-      '/api/providers/$providerId/chatgpt/$attemptId/cancel',
-    );
   }
 
   Future<void> updateSettings(Map<String, dynamic> body) async {

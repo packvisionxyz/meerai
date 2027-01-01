@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api/server_target.dart';
 import '../config/meerai_paths.dart';
 import '../config/server_config.dart';
+import '../utils/coalesced_refresh.dart';
 import 'binary_locator.dart';
 import 'daemon_client.dart';
 import 'secret_store.dart';
@@ -168,6 +169,7 @@ class DaemonController extends ChangeNotifier {
   StreamSubscription<String>? _hubEventsSub;
   Timer? _pollTimer;
   Timer? _sseReconnectTimer;
+  final CoalescedRefresh _sseRefresh = CoalescedRefresh();
   IOSink? _logSink;
   bool _disposed = false;
   bool _initializing = false;
@@ -613,6 +615,9 @@ class DaemonController extends ChangeNotifier {
           _lastError = _authError;
           _status = DaemonStatus.error;
           _appendLog('[error] $_authError');
+          if (_ownership == DaemonOwnership.managed) {
+            await _killManagedProcess();
+          }
           _notify();
           return;
         }
@@ -705,6 +710,7 @@ class DaemonController extends ChangeNotifier {
       return;
     }
     _stopBackgroundWatchers();
+    _hubPendingEpoch++;
     _stoppingManaged = true;
     await _killManagedProcess();
     _cleanupProcessHandles();
@@ -839,19 +845,22 @@ class DaemonController extends ChangeNotifier {
     }
 
     final pending = await _probeHubPendingCount(port);
-    if (pending != null && pendingEpoch == _hubPendingEpoch) {
+    if (_disposed || !isRunning || pendingEpoch != _hubPendingEpoch) {
+      return;
+    }
+    if (pending != null) {
       _pendingHubCount = pending;
       _status = _pendingHubCount > 0
           ? DaemonStatus.runningNeedsAttention
           : DaemonStatus.running;
     } else if (_status == DaemonStatus.runningNeedsAttention &&
-        _pendingHubCount == 0 &&
-        pendingEpoch == _hubPendingEpoch) {
+        _pendingHubCount == 0) {
       _status = DaemonStatus.running;
     }
   }
 
   void _startBackgroundWatchers() {
+    if (_disposed) return;
     _stopBackgroundWatchers();
     _pollTimer = Timer.periodic(backgroundPollInterval, (_) {
       unawaited(refreshStatus());
@@ -862,7 +871,7 @@ class DaemonController extends ChangeNotifier {
   void _connectHubSse() {
     _hubEventsSub?.cancel();
     _sseReconnectTimer?.cancel();
-    if (!isRunning) return;
+    if (_disposed || !isRunning) return;
 
     _hubEventsSub = _openHubEvents(activePort).listen(
       (payload) {
@@ -871,7 +880,7 @@ class DaemonController extends ChangeNotifier {
             payload.contains('resync_required') ||
             payload.contains('workspace_removed') ||
             payload.contains('notification_added')) {
-          unawaited(refreshStatus());
+          unawaited(_scheduleSseRefresh());
         }
       },
       onError: (_) => _scheduleSseReconnect(),
@@ -885,11 +894,22 @@ class DaemonController extends ChangeNotifier {
     _sseReconnectTimer = Timer(const Duration(seconds: 3), _connectHubSse);
   }
 
+  Future<void> _scheduleSseRefresh() {
+    return _sseRefresh.trigger(
+      () async {
+        if (_disposed || !isRunning) return;
+        await refreshStatus();
+      },
+      shouldContinue: () => !_disposed && isRunning,
+    );
+  }
+
   void _stopBackgroundWatchers() {
     _pollTimer?.cancel();
     _pollTimer = null;
     _sseReconnectTimer?.cancel();
     _sseReconnectTimer = null;
+    _sseRefresh.reset();
     _hubEventsSub?.cancel();
     _hubEventsSub = null;
   }
@@ -1073,8 +1093,12 @@ class DaemonController extends ChangeNotifier {
     final sink = _logSink;
     _logSink = null;
     if (sink != null) {
-      await sink.flush();
-      await sink.close();
+      try {
+        await sink.flush();
+      } catch (_) {}
+      try {
+        await sink.close();
+      } catch (_) {}
     }
   }
 

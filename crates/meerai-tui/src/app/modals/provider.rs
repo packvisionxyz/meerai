@@ -3,7 +3,7 @@ use super::*;
 impl AppState {
     pub(crate) fn reopen_provider_select_for(&mut self, provider_id: &str) {
         let selected = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog
                 .providers()
                 .iter()
@@ -33,7 +33,7 @@ impl AppState {
     ) -> Vec<ProviderConnectionAction> {
         let is_custom = !meerai_common::providers::is_bundled_provider(provider_id);
         let requires_credential = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog
                 .provider(provider_id)
                 .is_none_or(|p| p.auth.requires_credential())
@@ -89,7 +89,7 @@ impl AppState {
             }
             ProviderConnectionAction::EditCustom => {
                 let provider = {
-                    let rt = self.runtime.read().unwrap();
+                    let rt = self.runtime_read();
                     rt.catalog.provider(provider_id).cloned()
                 };
                 self.open_custom_provider(provider.as_ref());
@@ -102,7 +102,7 @@ impl AppState {
             }
             ProviderConnectionAction::Update => {
                 let provider = {
-                    let rt = self.runtime.read().unwrap();
+                    let rt = self.runtime_read();
                     rt.catalog.provider(provider_id).cloned()
                 };
                 let Some(provider) = provider else {
@@ -142,7 +142,7 @@ impl AppState {
     }
     pub(crate) fn open_api_key_input(&mut self, provider: &ProviderInfo, status: &KeyStatus) {
         let saved_url = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.base_urls.get(&provider.id).cloned().unwrap_or_default()
         };
         self.modal = Some(ActiveModal::ApiKeyInput {
@@ -158,7 +158,7 @@ impl AppState {
     pub(crate) fn choose_auth_method(&mut self, provider_id: &str, selected: usize) {
         if selected == 0 {
             let provider = {
-                let rt = self.runtime.read().unwrap();
+                let rt = self.runtime_read();
                 rt.catalog.provider(provider_id).cloned()
             };
             let Some(provider) = provider else {
@@ -169,7 +169,7 @@ impl AppState {
             return;
         }
         let provider = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.provider(provider_id).cloned()
         };
         let Some(provider) = provider else {
@@ -238,7 +238,7 @@ impl AppState {
         self.settings.active_provider = Some(canonical.clone());
 
         let (spec, next_model) = {
-            let mut rt = self.runtime.write().unwrap();
+            let mut rt = self.runtime_write();
             rt.active_provider = canonical.clone();
 
             let candidate = self
@@ -259,7 +259,7 @@ impl AppState {
 
         let context_window_tokens = self.model_context_window(&canonical, &next_model);
         let effort_levels = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.effort_levels_for(&canonical, &next_model)
         };
 
@@ -296,7 +296,7 @@ impl AppState {
         self.settings.active_model = Some(clean_model.clone());
 
         let spec = {
-            let mut rt = self.runtime.write().unwrap();
+            let mut rt = self.runtime_write();
             rt.active_provider = canonical.clone();
             rt.catalog.format_genai_spec(&canonical, &clean_model)
         };
@@ -314,7 +314,7 @@ impl AppState {
         }
         let context_window_tokens = self.model_context_window(&canonical, &clean_model);
         let effort_levels = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.effort_levels_for(&canonical, &clean_model)
         };
         let _ = self.tab().cmd_tx.send(AgentCommand::SetModel {
@@ -338,7 +338,7 @@ impl AppState {
     pub(crate) fn open_provider_select(&mut self) {
         let active_provider = self.tab().active_provider.clone();
         let selected = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog
                 .providers()
                 .iter()
@@ -368,7 +368,7 @@ impl AppState {
 
         let panel = if let Some(provider) = editing {
             let saved_url = {
-                let rt = self.runtime.read().unwrap();
+                let rt = self.runtime_read();
                 rt.effective_base_url(provider).unwrap_or_default()
             };
             let adapter_idx = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS
@@ -452,7 +452,7 @@ impl AppState {
         let requires_api_key = if !panel.api_key.trim().is_empty() {
             Some(true)
         } else if let Some(id) = panel.editing_id.as_deref() {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             Some(
                 rt.catalog
                     .provider(id)
@@ -508,7 +508,7 @@ impl AppState {
             context.temperature = validated.temperature;
         }
         {
-            let mut rt = self.runtime.write().unwrap();
+            let mut rt = self.runtime_write();
             rt.apply_custom_provider(validated.info.clone(), validated.base_url.clone());
             if let Some(model) = validated.model.as_deref() {
                 rt.set_model_context_window(&provider_id, model, validated.context_window_tokens);
@@ -564,7 +564,7 @@ impl AppState {
         self.invalidate_key_status();
         self.settings.remove_custom_provider(&canonical);
         let fallback_provider = {
-            let mut rt = self.runtime.write().unwrap();
+            let mut rt = self.runtime_write();
             rt.remove_custom_provider(&canonical);
             rt.active_provider.clone()
         };

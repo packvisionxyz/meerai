@@ -2263,8 +2263,93 @@ impl StudioEngine {
                 engine: engine.clone(),
                 job_id: job_id.clone(),
             };
-            let _ = engine.run_job_background(&project_id, &job_id).await;
+            if let Err(err) = engine.run_job_background(&project_id, &job_id).await {
+                engine.fail_orphaned_job(&project_id, &job_id, err.to_string());
+            }
         });
+    }
+
+    fn fail_orphaned_job(&self, project_id: &str, job_id: &str, message: String) {
+        let Ok(Some(job)) = self.store().studio().get_job(job_id) else {
+            return;
+        };
+        if job.project_id != project_id
+            || !matches!(
+                job.status,
+                StudioJobStatus::Queued | StudioJobStatus::Running
+            )
+        {
+            return;
+        }
+        let mut params = serde_json::from_str::<serde_json::Value>(&job.params_json)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let cr_id_opt = params
+            .get("changeRequestId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let subtask_id_opt = params
+            .get("subtaskId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let worktree_opt = params
+            .get("worktreePath")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let mut job_logs = params
+            .get("logs")
+            .and_then(|v| {
+                serde_json::from_value::<Vec<crate::engine::StudioCrLogEntry>>(v.clone()).ok()
+            })
+            .unwrap_or_default();
+        job_logs.push(crate::engine::StudioCrLogEntry {
+            id: 0,
+            timestamp_ms: meerai_core::env::now_millis() as i64,
+            level: "error".to_string(),
+            source: job.worker_role.clone(),
+            message: message.clone(),
+            job_id: Some(job_id.to_string()),
+            subtask_id: subtask_id_opt.clone(),
+        });
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        let now = meerai_core::env::now_millis() as i64;
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                status: Some(StudioJobStatus::Failed),
+                params_json: Some(params.to_string()),
+                error_message: Some(Some(message.clone())),
+                completed_at_ms: Some(Some(now)),
+                ..Default::default()
+            },
+        );
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: job_id.to_string(),
+            status: StudioJobStatus::Failed.as_str().to_string(),
+        });
+        if let Some(cr_id) = cr_id_opt.as_deref() {
+            self.append_cr_log_for_task(
+                project_id,
+                cr_id,
+                "error",
+                &job.worker_role,
+                message.clone(),
+                Some(job_id.to_string()),
+                subtask_id_opt.clone(),
+            );
+            if let Some(subtask_id) = subtask_id_opt.as_deref() {
+                self.advance_cr_dag_after_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    crate::board_store::StudioSubtaskStatus::Failed,
+                    Some(message),
+                    worktree_opt.as_deref(),
+                );
+            }
+        }
     }
 
     async fn run_job_background(&self, project_id: &str, job_id: &str) -> Result<(), StudioError> {
@@ -3169,16 +3254,60 @@ impl StudioEngine {
         let mut last_activity_sig: Option<(String, usize, Option<String>, usize)> = None;
         let mut final_error: Option<String> = None;
 
+        let mut liveness_tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        liveness_tick.tick().await;
+        let mut saw_lag = false;
+
         loop {
-            let (ev_sid, event) = match rx.recv().await {
-                Ok(item) => item,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    if final_error.is_none() {
-                        final_error =
-                            Some("worker session event stream closed unexpectedly".to_string());
+            let (ev_sid, event) = tokio::select! {
+                msg = rx.recv() => match msg {
+                    Ok(item) => item,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        saw_lag = true;
+                        match self.registry().session_summary(session_id) {
+                            None => {
+                                if final_error.is_none() {
+                                    final_error = Some(
+                                        "worker session closed after event stream lag".to_string(),
+                                    );
+                                }
+                                break;
+                            }
+                            Some(summary)
+                                if summary.status == meerai_host::SessionStatus::Idle =>
+                            {
+                                break;
+                            }
+                            Some(_) => continue,
+                        }
                     }
-                    break;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        if final_error.is_none() {
+                            final_error =
+                                Some("worker session event stream closed unexpectedly".to_string());
+                        }
+                        break;
+                    }
+                },
+                _ = liveness_tick.tick() => {
+                    match self.registry().session_summary(session_id) {
+                        None => {
+                            if final_error.is_none() {
+                                final_error = Some(
+                                    "worker session closed unexpectedly".to_string(),
+                                );
+                            }
+                            break;
+                        }
+                        Some(summary)
+                            if saw_lag
+                                && summary.status == meerai_host::SessionStatus::Idle =>
+                        {
+                            break;
+                        }
+                        Some(_) => continue,
+                    }
                 }
             };
             if ev_sid != *session_id {

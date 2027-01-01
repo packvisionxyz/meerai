@@ -21,6 +21,7 @@ import '../widgets/segmented_control.dart';
 import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
+import 'syntax_highlight_cache.dart';
 import 'workspace_paths.dart';
 
 enum _DiffViewMode { unified, split }
@@ -268,6 +269,8 @@ class WorkspaceDiffView extends StatefulWidget {
   State<WorkspaceDiffView> createState() => _WorkspaceDiffViewState();
 }
 
+enum _DropHoverTarget { none, staged, unstaged }
+
 class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
   static const double _defaultFilesHeight = 220.0;
   static const double _minFilesHeight = 100.0;
@@ -285,8 +288,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
   WorkspaceGitChangeEntryInfo? _draggingEntry;
   bool _stagedExpanded = true;
   bool _unstagedExpanded = true;
-  bool _stagedDropHover = false;
-  bool _unstagedDropHover = false;
+  _DropHoverTarget _dropHoverTarget = _DropHoverTarget.none;
   final TextEditingController _fileFilterCtrl = TextEditingController();
   final ScrollController _fileListScrollCtrl = ScrollController();
   final ScrollController _unifiedVerticalScrollCtrl = ScrollController();
@@ -443,62 +445,13 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
     String lang,
     Color baseColor,
     bool isDark,
-  ) {
-    final activeBridge = widget.bridge ?? MeeraiRustBridge.instance;
-    if (!activeBridge.isNativeLoaded || line.isEmpty || lang.isEmpty) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-    try {
-      final raw = activeBridge.highlightCode(lang, line);
-      final tokens = raw is List && raw.isNotEmpty
-          ? (raw.first is List ? raw.first as List : raw)
-          : const [];
-      if (tokens.isEmpty) {
-        return [
-          TextSpan(
-            text: line,
-            style: TextStyle(color: baseColor),
-          ),
-        ];
-      }
-      final spans = <TextSpan>[];
-      for (final token in tokens) {
-        if (token is! Map) continue;
-        final kind = token['kind']?.toString() ?? 'plain';
-        final text = token['text']?.toString() ?? '';
-        spans.add(
-          TextSpan(
-            text: text,
-            style: TextStyle(
-              color: kind == 'plain'
-                  ? baseColor
-                  : AppSyntaxColors.forKind(kind, dark: isDark),
-            ),
-          ),
-        );
-      }
-      return spans.isEmpty
-          ? [
-              TextSpan(
-                text: line,
-                style: TextStyle(color: baseColor),
-              ),
-            ]
-          : spans;
-    } catch (_) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-  }
+  ) => highlightCodeLineSpans(
+    bridge: widget.bridge ?? MeeraiRustBridge.instance,
+    line: line,
+    lang: lang,
+    baseColor: baseColor,
+    isDark: isDark,
+  );
 
   WorkspaceDiffTotals _resolvedTotals() {
     if (widget.totals != null) return widget.totals!;
@@ -788,10 +741,21 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
                                       () => _stagedExpanded = !_stagedExpanded,
                                     ),
                                     isStagedSection: true,
-                                    hovered: _stagedDropHover,
+                                    hovered:
+                                        _dropHoverTarget ==
+                                        _DropHoverTarget.staged,
                                     onHoverChanged: (v) {
                                       if (mounted) {
-                                        setState(() => _stagedDropHover = v);
+                                        setState(() {
+                                          if (v) {
+                                            _dropHoverTarget =
+                                                _DropHoverTarget.staged;
+                                          } else if (_dropHoverTarget ==
+                                              _DropHoverTarget.staged) {
+                                            _dropHoverTarget =
+                                                _DropHoverTarget.none;
+                                          }
+                                        });
                                       }
                                     },
                                   ),
@@ -810,10 +774,21 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
                                           !_unstagedExpanded,
                                     ),
                                     isStagedSection: false,
-                                    hovered: _unstagedDropHover,
+                                    hovered:
+                                        _dropHoverTarget ==
+                                        _DropHoverTarget.unstaged,
                                     onHoverChanged: (v) {
                                       if (mounted) {
-                                        setState(() => _unstagedDropHover = v);
+                                        setState(() {
+                                          if (v) {
+                                            _dropHoverTarget =
+                                                _DropHoverTarget.unstaged;
+                                          } else if (_dropHoverTarget ==
+                                              _DropHoverTarget.unstaged) {
+                                            _dropHoverTarget =
+                                                _DropHoverTarget.none;
+                                          }
+                                        });
                                       }
                                     },
                                   ),
@@ -1403,8 +1378,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
         if (mounted) {
           setState(() {
             _draggingEntry = null;
-            _stagedDropHover = false;
-            _unstagedDropHover = false;
+            _dropHoverTarget = _DropHoverTarget.none;
           });
         }
       },
@@ -1412,8 +1386,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
         if (mounted) {
           setState(() {
             _draggingEntry = null;
-            _stagedDropHover = false;
-            _unstagedDropHover = false;
+            _dropHoverTarget = _DropHoverTarget.none;
           });
         }
       },

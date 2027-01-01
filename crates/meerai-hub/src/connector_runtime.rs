@@ -2105,16 +2105,30 @@ impl HubConnectorRuntime {
         mut rx: broadcast::Receiver<HubSseEvent>,
     ) -> JoinHandle<()> {
         let runtime = Arc::clone(self);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<HubSseEvent>(256);
+        let worker_runtime = Arc::clone(&runtime);
+        let worker = tokio::spawn(async move {
+            while let Some(event) = event_rx.recv().await {
+                let Some(runner) = worker_runtime.runner.upgrade() else {
+                    break;
+                };
+                worker_runtime.handle_sse_event(&runner, event).await;
+            }
+        });
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(event) => {
-                        if let Some(runner) = runtime.runner.upgrade() {
-                            let runtime_clone = Arc::clone(&runtime);
-                            tokio::spawn(async move {
-                                runtime_clone.handle_sse_event(&runner, event).await;
-                            });
-                        } else {
+                        if runtime.runner.upgrade().is_none() {
+                            break;
+                        }
+                        if matches!(
+                            event,
+                            HubSseEvent::InboxUpdated
+                                | HubSseEvent::NotificationAdded { .. }
+                                | HubSseEvent::RunUpdated { .. }
+                        ) && event_tx.send(event).await.is_err()
+                        {
                             break;
                         }
                     }
@@ -2122,6 +2136,8 @@ impl HubConnectorRuntime {
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
+            drop(event_tx);
+            let _ = worker.await;
         })
     }
 
@@ -3221,6 +3237,39 @@ fn resolve_config_value(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn substitute_template(
+    template: &str,
+    runner: &Arc<HubRunner>,
+    workspace: &str,
+    manifest: &ConnectorManifest,
+    config: &BTreeMap<String, String>,
+    cursor: &str,
+    escape: impl Fn(&str) -> String,
+    extras: &[(&str, &str)],
+) -> String {
+    let mut out = template.to_string();
+    for secret in &manifest.secrets {
+        let placeholder = format!("{{secret:{}}}", secret.key);
+        if out.contains(&placeholder) {
+            let value = read_secret(runner, workspace, &secret.key).unwrap_or_default();
+            out = out.replace(&placeholder, &escape(&value));
+        }
+    }
+    for entry in &manifest.config {
+        let placeholder = format!("{{config:{}}}", entry.key);
+        if out.contains(&placeholder) {
+            let value = resolve_config_value(manifest, config, &entry.key);
+            out = out.replace(&placeholder, &escape(&value));
+        }
+    }
+    out = out.replace("{cursor}", &escape(cursor));
+    for (key, value) in extras {
+        out = out.replace(key, &escape(value));
+    }
+    out
+}
+
 fn substitute_header_value(
     template: &str,
     runner: &Arc<HubRunner>,
@@ -3229,23 +3278,17 @@ fn substitute_header_value(
     config: &BTreeMap<String, String>,
     cursor: &str,
 ) -> String {
-    let mut out = template.to_string();
-    for secret in &manifest.secrets {
-        let placeholder = format!("{{secret:{}}}", secret.key);
-        if out.contains(&placeholder) {
-            let value = read_secret(runner, workspace, &secret.key).unwrap_or_default();
-            out = out.replace(&placeholder, &value);
-        }
-    }
-    for entry in &manifest.config {
-        let placeholder = format!("{{config:{}}}", entry.key);
-        if out.contains(&placeholder) {
-            let value = resolve_config_value(manifest, config, &entry.key);
-            out = out.replace(&placeholder, &value);
-        }
-    }
-    out = out.replace("{cursor}", cursor);
-    out.replace(['\r', '\n', '\0'], "")
+    substitute_template(
+        template,
+        runner,
+        workspace,
+        manifest,
+        config,
+        cursor,
+        str::to_string,
+        &[],
+    )
+    .replace(['\r', '\n', '\0'], "")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3259,25 +3302,19 @@ fn substitute_plain(
     chat_id: Option<&str>,
     thread_key: Option<&str>,
 ) -> String {
-    let mut out = template.to_string();
-    for secret in &manifest.secrets {
-        let placeholder = format!("{{secret:{}}}", secret.key);
-        if out.contains(&placeholder) {
-            let value = read_secret(runner, workspace, &secret.key).unwrap_or_default();
-            out = out.replace(&placeholder, &value);
-        }
-    }
-    for entry in &manifest.config {
-        let placeholder = format!("{{config:{}}}", entry.key);
-        if out.contains(&placeholder) {
-            let value = resolve_config_value(manifest, config, &entry.key);
-            out = out.replace(&placeholder, &value);
-        }
-    }
-    out = out.replace("{cursor}", cursor);
-    out = out.replace("{chat_id}", chat_id.unwrap_or(""));
-    out = out.replace("{thread_key}", thread_key.unwrap_or(""));
-    out
+    substitute_template(
+        template,
+        runner,
+        workspace,
+        manifest,
+        config,
+        cursor,
+        str::to_string,
+        &[
+            ("{chat_id}", chat_id.unwrap_or("")),
+            ("{thread_key}", thread_key.unwrap_or("")),
+        ],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3291,25 +3328,19 @@ fn substitute_url_part(
     chat_id: Option<&str>,
     thread_key: Option<&str>,
 ) -> String {
-    let mut out = template.to_string();
-    for secret in &manifest.secrets {
-        let placeholder = format!("{{secret:{}}}", secret.key);
-        if out.contains(&placeholder) {
-            let value = read_secret(runner, workspace, &secret.key).unwrap_or_default();
-            out = out.replace(&placeholder, &url_encode(&value));
-        }
-    }
-    for entry in &manifest.config {
-        let placeholder = format!("{{config:{}}}", entry.key);
-        if out.contains(&placeholder) {
-            let value = resolve_config_value(manifest, config, &entry.key);
-            out = out.replace(&placeholder, &url_encode(&value));
-        }
-    }
-    out = out.replace("{cursor}", &url_encode(cursor));
-    out = out.replace("{chat_id}", &url_encode(chat_id.unwrap_or("")));
-    out = out.replace("{thread_key}", &url_encode(thread_key.unwrap_or("")));
-    out
+    substitute_template(
+        template,
+        runner,
+        workspace,
+        manifest,
+        config,
+        cursor,
+        url_encode,
+        &[
+            ("{chat_id}", chat_id.unwrap_or("")),
+            ("{thread_key}", thread_key.unwrap_or("")),
+        ],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3327,39 +3358,34 @@ fn substitute_json_body(
     thread_key: Option<&str>,
     actions_json: Option<&str>,
 ) -> String {
-    let mut out = template.to_string();
-    for secret in &manifest.secrets {
-        let placeholder = format!("{{secret:{}}}", secret.key);
-        if out.contains(&placeholder) {
-            let value = read_secret(runner, workspace, &secret.key).unwrap_or_default();
-            out = out.replace(&placeholder, &escape_json_string(&value));
-        }
-    }
-    for entry in &manifest.config {
-        let placeholder = format!("{{config:{}}}", entry.key);
-        if out.contains(&placeholder) {
-            let value = resolve_config_value(manifest, config, &entry.key);
-            out = out.replace(&placeholder, &escape_json_string(&value));
-        }
-    }
-    out = out.replace("{cursor}", &escape_json_string(cursor));
-    out = out.replace("{workspace}", &escape_json_string(&short_ws(workspace)));
+    let short = short_ws(workspace);
+    let mut extras = vec![
+        ("{workspace}", short.as_str()),
+        ("{detail}", detail.unwrap_or("")),
+        ("{chat_id}", chat_id.unwrap_or("")),
+        ("{thread_key}", thread_key.unwrap_or("")),
+    ];
     if let Some(title) = title {
-        out = out.replace("{title}", &escape_json_string(title));
+        extras.push(("{title}", title));
     }
     if let Some(text) = text {
-        out = out.replace("{text}", &escape_json_string(text));
+        extras.push(("{text}", text));
     }
-    out = out.replace("{detail}", &escape_json_string(detail.unwrap_or("")));
-    out = out.replace("{chat_id}", &escape_json_string(chat_id.unwrap_or("")));
-    out = out.replace(
-        "{thread_key}",
-        &escape_json_string(thread_key.unwrap_or("")),
+    let out = substitute_template(
+        template,
+        runner,
+        workspace,
+        manifest,
+        config,
+        cursor,
+        escape_json_string,
+        &extras,
     );
     if out.contains("{actions}") {
-        out = out.replace("{actions}", actions_json.unwrap_or("[]"));
+        out.replace("{actions}", actions_json.unwrap_or("[]"))
+    } else {
+        out
     }
-    out
 }
 
 fn build_hub_v1_actions(

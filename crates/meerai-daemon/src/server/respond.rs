@@ -69,36 +69,6 @@ pub(super) fn extract_session_subaction<'a>(
         Some((id, item_id))
     }
 }
-pub(super) fn extract_provider_action<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix("/api/providers/")?;
-    let id = rest.strip_suffix(&format!("/{suffix}"))?;
-    if id.is_empty() || id.contains('/') {
-        None
-    } else {
-        Some(id)
-    }
-}
-pub(super) fn extract_single_provider_id(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix("/api/providers/")?;
-    if rest.is_empty() || rest == "custom" || rest.contains('/') {
-        None
-    } else {
-        Some(rest)
-    }
-}
-pub(super) fn extract_provider_chatgpt_action<'a>(
-    path: &'a str,
-    action: &str,
-) -> Option<(&'a str, &'a str)> {
-    let rest = path.strip_prefix("/api/providers/")?;
-    let (id, tail) = rest.split_once("/chatgpt/")?;
-    let attempt = tail.strip_prefix("")?.strip_suffix(&format!("/{action}"))?;
-    if id.is_empty() || id.contains('/') || attempt.is_empty() || attempt.contains('/') {
-        None
-    } else {
-        Some((id, attempt))
-    }
-}
 #[allow(clippy::result_large_err)]
 pub(super) fn parse_session_id(raw: &str) -> Result<SessionId, Response<RespBody>> {
     raw.parse().map_err(|_| {
@@ -210,6 +180,16 @@ pub(super) fn json_response<T: Serialize>(status: StatusCode, value: &T) -> Resp
         Err(_) => fallback_response(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
+pub(super) type ApiResult<T = Response<RespBody>> = Result<T, Response<RespBody>>;
+
+pub(super) fn bad_req(message: impl std::fmt::Display) -> Response<RespBody> {
+    json_error(
+        StatusCode::BAD_REQUEST,
+        ApiErrorCode::BadRequest,
+        &message.to_string(),
+    )
+}
+
 pub(super) fn json_error(
     status: StatusCode,
     code: ApiErrorCode,

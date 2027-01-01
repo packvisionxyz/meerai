@@ -490,7 +490,9 @@ class _StudioProjectSettingsModalState
                                 ? pathCtrl.text.trim()
                                 : widget.project.rootPath,
                           );
-                      if (picked != null && picked.trim().isNotEmpty) {
+                      if (picked != null &&
+                          picked.trim().isNotEmpty &&
+                          ctx.mounted) {
                         setDialogState(() {
                           pathCtrl.text = picked;
                           if (existing == null &&

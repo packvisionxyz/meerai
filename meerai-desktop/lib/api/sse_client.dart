@@ -151,13 +151,21 @@ class SseClient {
             effectiveQuery.isEmpty ? null : effectiveQuery,
           );
           final req = await _client.getUrl(uri);
+          if (cancelled || controller.isClosed) {
+            req.abort();
+            return;
+          }
           activeReq = req;
           target.applyHeaders(req.headers, lastEventId: lastEventId);
           req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
           req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
 
           final resp = await req.close().timeout(const Duration(seconds: 15));
-          if (cancelled || controller.isClosed) return;
+          if (cancelled || controller.isClosed) {
+            unawaited(resp.drain<void>().catchError((_) {}));
+            req.abort();
+            return;
+          }
           if (resp.statusCode == HttpStatus.unauthorized) {
             await resp.drain<void>();
             unauthorized = true;
@@ -233,6 +241,9 @@ class SseClient {
           cancelWatchdog();
           await activeSub?.cancel();
           activeSub = null;
+          if (cancelled) {
+            activeReq?.abort();
+          }
           activeReq = null;
         }
 

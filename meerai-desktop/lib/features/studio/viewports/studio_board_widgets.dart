@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
-import '../../../api/workspace_vcs_models.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/shared/network_policy_editor.dart'
     show
@@ -23,6 +22,7 @@ import '../../../ui/widgets/app_spinner.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
+import '../../../utils/coalesced_refresh.dart';
 import '../../../ui/widgets/search_field.dart';
 import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/select.dart';
@@ -1032,15 +1032,23 @@ class _CrLogBuildResult {
   final Map<String, int> errorCountBySubtaskId;
 }
 
+enum _LogPaginationState {
+  complete,
+  moreAvailable,
+  loadingOlder;
+
+  bool get hasMore => this != complete;
+  bool get isLoadingOlder => this == loadingOlder;
+}
+
 class _CrDetailSnapshot {
   const _CrDetailSnapshot({
     required this.cr,
     required this.subtasks,
     required this.jobs,
     required this.logs,
-    required this.hasMoreLogs,
+    required this.logPagination,
     required this.totalLogCount,
-    required this.loadingOlderLogs,
     required this.history,
     required this.logData,
     required this.loading,
@@ -1051,9 +1059,8 @@ class _CrDetailSnapshot {
   final List<StudioCrSubtaskInfo> subtasks;
   final List<StudioJobInfo> jobs;
   final List<StudioCrLogEntryInfo> logs;
-  final bool hasMoreLogs;
+  final _LogPaginationState logPagination;
   final int totalLogCount;
-  final bool loadingOlderLogs;
   final List<StudioTicketHistoryEntryInfo> history;
   final _CrLogBuildResult logData;
   final bool loading;
@@ -1386,9 +1393,8 @@ class _CrLogEntriesPane extends StatefulWidget {
     this.tagByEntryIdentity = const {},
     this.showTaskTag = false,
     this.trailingMeta,
-    this.hasMoreLogs = false,
+    this.logPagination = _LogPaginationState.complete,
     this.totalLogCount = 0,
-    this.loadingOlderLogs = false,
     this.onLoadOlderLogs,
     this.onSearchAllLogs,
     this.activeJob,
@@ -1400,9 +1406,8 @@ class _CrLogEntriesPane extends StatefulWidget {
   final Map<StudioCrLogEntryInfo, String> tagByEntryIdentity;
   final bool showTaskTag;
   final Widget? trailingMeta;
-  final bool hasMoreLogs;
+  final _LogPaginationState logPagination;
   final int totalLogCount;
-  final bool loadingOlderLogs;
   final Future<void> Function()? onLoadOlderLogs;
   final Future<List<StudioHistorySearchHitInfo>> Function(String query)?
   onSearchAllLogs;
@@ -1505,7 +1510,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
     _searchDebounce?.cancel();
     final trimmed = query.trim();
     final searcher = widget.onSearchAllLogs;
-    if (!widget.hasMoreLogs || searcher == null || trimmed.isEmpty) {
+    if (!widget.logPagination.hasMore || searcher == null || trimmed.isEmpty) {
       if (_remoteHits.isNotEmpty || _searchingRemote) {
         setState(() {
           _remoteHits = const [];
@@ -1829,7 +1834,8 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (widget.hasMoreLogs && widget.onLoadOlderLogs != null)
+                if (widget.logPagination.hasMore &&
+                    widget.onLoadOlderLogs != null)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 10,
@@ -1854,20 +1860,22 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                         TextButton.icon(
                           key: const Key('studio-cr-logs-load-older'),
                           style: AppButtonStyles.xsOutlined(context),
-                          onPressed: widget.loadingOlderLogs
+                          onPressed: widget.logPagination.isLoadingOlder
                               ? null
                               : () {
                                   _followLogs = false;
                                   unawaited(widget.onLoadOlderLogs!());
                                 },
                           icon: Icon(
-                            widget.loadingOlderLogs
+                            widget.logPagination.isLoadingOlder
                                 ? Icons.hourglass_top
                                 : Icons.history,
                             size: 13,
                           ),
                           label: Text(
-                            widget.loadingOlderLogs ? 'Loading…' : 'Load older',
+                            widget.logPagination.isLoadingOlder
+                                ? 'Loading…'
+                                : 'Load older',
                           ),
                         ),
                       ],
@@ -2712,12 +2720,12 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                     showTaskTag:
                                         activeChannel.kind ==
                                         _CrLogChannelKind.all,
-                                    hasMoreLogs:
+                                    logPagination:
                                         activeChannel.kind ==
-                                            _CrLogChannelKind.all &&
-                                        snap.hasMoreLogs,
+                                            _CrLogChannelKind.all
+                                        ? snap.logPagination
+                                        : _LogPaginationState.complete,
                                     totalLogCount: snap.totalLogCount,
-                                    loadingOlderLogs: snap.loadingOlderLogs,
                                     onLoadOlderLogs: widget.onLoadOlderLogs,
                                     onSearchAllLogs: widget.onSearchAllLogs,
                                     activeJob: switch (activeChannel.kind) {
@@ -6923,12 +6931,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
 
   StudioChangeRequestDetailInfo? _detail;
   List<StudioCrLogEntryInfo> _olderLogs = const [];
-  bool _hasMoreLogs = false;
+  _LogPaginationState _logPagination = _LogPaginationState.complete;
   int _totalLogCount = 0;
-  bool _loadingOlderLogs = false;
   bool _loading = true;
-  bool _fetchingDetail = false;
-  bool _reloadDetailPending = false;
+  final CoalescedRefresh _detailRefresh = CoalescedRefresh();
   bool _busy = false;
   bool _editingTitle = false;
   bool _editingBrief = false;
@@ -6968,9 +6974,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       subtasks: subtasks,
       jobs: jobs,
       logs: logs,
-      hasMoreLogs: _hasMoreLogs,
+      logPagination: _logPagination,
       totalLogCount: _totalLogCount,
-      loadingOlderLogs: _loadingOlderLogs,
       history: history,
       logData: _buildCrLogChannels(subtasks, jobs, logs),
       loading: _loading,
@@ -7084,57 +7089,59 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     return false;
   }
 
-  Future<void> _loadDetail({bool silent = false}) async {
-    if (_fetchingDetail) {
-      _reloadDetailPending = true;
-      return;
-    }
-    _fetchingDetail = true;
-    if (!silent) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-      _syncDetailNotifier();
-    }
-    try {
-      final fetched = await widget.client.getChangeRequestDetail(
-        widget.projectId,
-        widget.initialCr.id,
-      );
-      if (!mounted) return;
-      final prev = _detail;
-      final notifyBoard =
-          silent && prev != null && _boardVisibleStateChanged(prev, fetched);
-      setState(() {
-        _detail = fetched;
-        if (_olderLogs.isEmpty) {
-          _hasMoreLogs = fetched.hasMoreLogs;
+  Future<void> _loadDetail({bool silent = false}) {
+    var currentSilent = silent;
+    return _detailRefresh.trigger(
+      () async {
+        if (!mounted) return;
+        final isSilent = currentSilent;
+        currentSilent = true;
+        if (!isSilent) {
+          setState(() {
+            _loading = true;
+            _error = null;
+          });
+          _syncDetailNotifier();
         }
-        _totalLogCount = fetched.totalLogCount;
-        if (!_editingTitle) _titleCtrl.text = fetched.changeRequest.title;
-        if (!_editingBrief) _briefCtrl.text = fetched.changeRequest.brief;
-        _loading = false;
-      });
-      _syncDetailNotifier();
-      _syncPolling(fetched);
-      if (notifyBoard) {
-        widget.onChanged();
-      }
-    } catch (err) {
-      if (!mounted) return;
-      setState(() {
-        _error = err.toString();
-        _loading = false;
-      });
-      _syncDetailNotifier();
-    } finally {
-      _fetchingDetail = false;
-      if (_reloadDetailPending && mounted) {
-        _reloadDetailPending = false;
-        unawaited(_loadDetail(silent: true));
-      }
-    }
+        try {
+          final fetched = await widget.client.getChangeRequestDetail(
+            widget.projectId,
+            widget.initialCr.id,
+          );
+          if (!mounted) return;
+          final prev = _detail;
+          final notifyBoard =
+              isSilent &&
+              prev != null &&
+              _boardVisibleStateChanged(prev, fetched);
+          setState(() {
+            _detail = fetched;
+            if (_olderLogs.isEmpty && !_logPagination.isLoadingOlder) {
+              _logPagination = fetched.hasMoreLogs
+                  ? _LogPaginationState.moreAvailable
+                  : _LogPaginationState.complete;
+            }
+            _totalLogCount = fetched.totalLogCount;
+            if (!_editingTitle) _titleCtrl.text = fetched.changeRequest.title;
+            if (!_editingBrief) _briefCtrl.text = fetched.changeRequest.brief;
+            _loading = false;
+          });
+          _syncDetailNotifier();
+          _syncPolling(fetched);
+          if (notifyBoard) {
+            widget.onChanged();
+          }
+        } catch (err) {
+          if (!mounted) return;
+          setState(() {
+            _error = err.toString();
+            _loading = false;
+          });
+          _syncDetailNotifier();
+        }
+      },
+      shouldContinue: () => mounted,
+    );
   }
 
   Future<void> _patchCr({
@@ -7169,13 +7176,12 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       if (!mounted) return;
       setState(() {
         final prev = _detail;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: updated,
-          subtasks: prev?.subtasks ?? updated.subtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail =
+            (prev ?? StudioChangeRequestDetailInfo(changeRequest: updated))
+                .copyWith(
+                  changeRequest: updated,
+                  subtasks: prev?.subtasks ?? updated.subtasks,
+                );
         _editingTitle = false;
         _editingBrief = false;
       });
@@ -7213,13 +7219,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         final currentSubtasks = prev?.subtasks ?? widget.initialCr.subtasks;
         final nextSubtasks = [...currentSubtasks, created];
         final baseCr = prev?.changeRequest ?? widget.initialCr;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
-          subtasks: nextSubtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail = (prev ?? StudioChangeRequestDetailInfo(changeRequest: baseCr))
+            .copyWith(
+              changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
+              subtasks: nextSubtasks,
+            );
       });
       _syncDetailNotifier();
       widget.onChanged();
@@ -7262,13 +7266,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             .map((item) => item.id == st.id ? updated : item)
             .toList(growable: false);
         final baseCr = prev?.changeRequest ?? widget.initialCr;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
-          subtasks: nextSubtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail = (prev ?? StudioChangeRequestDetailInfo(changeRequest: baseCr))
+            .copyWith(
+              changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
+              subtasks: nextSubtasks,
+            );
       });
       _syncDetailNotifier();
       widget.onChanged();
@@ -7304,13 +7306,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             .where((item) => item.id != st.id)
             .toList(growable: false);
         final baseCr = prev?.changeRequest ?? widget.initialCr;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
-          subtasks: nextSubtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail = (prev ?? StudioChangeRequestDetailInfo(changeRequest: baseCr))
+            .copyWith(
+              changeRequest: baseCr.copyWith(subtasks: nextSubtasks),
+              subtasks: nextSubtasks,
+            );
       });
       _syncDetailNotifier();
       widget.onChanged();
@@ -7341,13 +7341,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     currentSubtasks.insert(clamped, moved);
     setState(() {
       final baseCr = prev?.changeRequest ?? widget.initialCr;
-      _detail = StudioChangeRequestDetailInfo(
-        changeRequest: baseCr.copyWith(subtasks: currentSubtasks),
-        subtasks: currentSubtasks,
-        jobs: prev?.jobs ?? const [],
-        logs: prev?.logs ?? const [],
-        history: prev?.history ?? const [],
-      );
+      _detail = (prev ?? StudioChangeRequestDetailInfo(changeRequest: baseCr))
+          .copyWith(
+            changeRequest: baseCr.copyWith(subtasks: currentSubtasks),
+            subtasks: currentSubtasks,
+          );
     });
     _syncDetailNotifier();
     try {
@@ -7592,11 +7590,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   }
 
   Future<void> _loadOlderLogs() async {
-    if (_loadingOlderLogs || !_hasMoreLogs) return;
+    if (_logPagination != _LogPaginationState.moreAvailable) return;
     final current = _mergedLogs(_detail?.logs ?? const []);
     if (current.isEmpty) return;
     final earliest = current.first;
-    setState(() => _loadingOlderLogs = true);
+    setState(() => _logPagination = _LogPaginationState.loadingOlder);
     _syncDetailNotifier();
     try {
       final fetched = await widget.client.getChangeRequestDetail(
@@ -7608,16 +7606,17 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       if (!mounted) return;
       setState(() {
         _olderLogs = [...fetched.logs, ..._olderLogs];
-        _hasMoreLogs = fetched.hasMoreLogs;
+        _logPagination = fetched.hasMoreLogs
+            ? _LogPaginationState.moreAvailable
+            : _LogPaginationState.complete;
         _totalLogCount = fetched.totalLogCount;
-        _loadingOlderLogs = false;
       });
       _syncDetailNotifier();
     } catch (err) {
       if (!mounted) return;
       setState(() {
         _error = err.toString();
-        _loadingOlderLogs = false;
+        _logPagination = _LogPaginationState.moreAvailable;
       });
       _syncDetailNotifier();
     }
@@ -7763,13 +7762,12 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       if (!mounted) return;
       setState(() {
         final prev = _detail;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: updated,
-          subtasks: prev?.subtasks ?? updated.subtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail =
+            (prev ?? StudioChangeRequestDetailInfo(changeRequest: updated))
+                .copyWith(
+                  changeRequest: updated,
+                  subtasks: prev?.subtasks ?? updated.subtasks,
+                );
       });
       _syncDetailNotifier();
       widget.onChanged();
@@ -7829,13 +7827,12 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       if (!mounted) return;
       setState(() {
         final prev = _detail;
-        _detail = StudioChangeRequestDetailInfo(
-          changeRequest: updated,
-          subtasks: prev?.subtasks ?? updated.subtasks,
-          jobs: prev?.jobs ?? const [],
-          logs: prev?.logs ?? const [],
-          history: prev?.history ?? const [],
-        );
+        _detail =
+            (prev ?? StudioChangeRequestDetailInfo(changeRequest: updated))
+                .copyWith(
+                  changeRequest: updated,
+                  subtasks: prev?.subtasks ?? updated.subtasks,
+                );
       });
       _syncDetailNotifier();
       widget.onChanged();
@@ -7866,13 +7863,13 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             if (!mounted) return;
             setState(() {
               final prev = _detail;
-              _detail = StudioChangeRequestDetailInfo(
-                changeRequest: updated,
-                subtasks: prev?.subtasks ?? updated.subtasks,
-                jobs: prev?.jobs ?? const [],
-                logs: prev?.logs ?? const [],
-                history: prev?.history ?? const [],
-              );
+              _detail =
+                  (prev ??
+                          StudioChangeRequestDetailInfo(changeRequest: updated))
+                      .copyWith(
+                        changeRequest: updated,
+                        subtasks: prev?.subtasks ?? updated.subtasks,
+                      );
             });
             _syncDetailNotifier();
             widget.onChanged();

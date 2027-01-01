@@ -1,31 +1,303 @@
 use super::*;
 
-pub(super) async fn handle_get_providers(state: &AppState) -> Response<RespBody> {
-    handle_get_providers_with(&state.opener).await
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProviderRouteStyle {
+    Agent,
+    Hub,
+    Studio,
+}
+
+impl ProviderRouteStyle {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Agent => "/api",
+            Self::Hub => "/api/hub",
+            Self::Studio => "/api/studio",
+        }
+    }
+
+    fn emit_all_on_local_change(self) -> bool {
+        matches!(self, Self::Agent)
+    }
+}
+
+fn ok_json() -> Response<RespBody> {
+    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+}
+
+fn ok_or_bad_req<T: Serialize, E: std::fmt::Display>(res: Result<T, E>) -> Response<RespBody> {
+    match res {
+        Ok(val) => json_response(StatusCode::OK, &val),
+        Err(err) => bad_req(err),
+    }
+}
+
+fn internal_err(msg: impl std::fmt::Display) -> Response<RespBody> {
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        ApiErrorCode::Internal,
+        &msg.to_string(),
+    )
+}
+
+async fn providers_snapshot_or_500(
+    opener: &Arc<dyn SessionOpener>,
+) -> ApiResult<meerai_protocol::ProvidersResponse> {
+    opener
+        .providers_snapshot()
+        .await
+        .map(mapper::map_providers)
+        .map_err(|err| internal_err(format!("failed to list providers: {err}")))
+}
+
+fn emit_local_change(
+    style: ProviderRouteStyle,
+    state: &AppState,
+    resp: Response<RespBody>,
+) -> Response<RespBody> {
+    if style.emit_all_on_local_change() && resp.status().is_success() {
+        state.emit_all_providers_updated();
+    }
+    resp
+}
+
+fn extract_action<'a>(subpath: &'a str, suffix: &str) -> Option<&'a str> {
+    let rest = subpath.strip_prefix("/providers/")?;
+    let id = rest.strip_suffix(&format!("/{suffix}"))?;
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+fn extract_single_id<'a>(subpath: &'a str, exclude: &[&str]) -> Option<&'a str> {
+    let rest = subpath.strip_prefix("/providers/")?;
+    (!rest.is_empty() && !rest.contains('/') && !exclude.contains(&rest)).then_some(rest)
+}
+
+fn extract_chatgpt_attempt<'a>(
+    subpath: &'a str,
+    marker: &str,
+    action: &str,
+) -> Option<(&'a str, &'a str)> {
+    let rest = subpath.strip_prefix("/providers/")?;
+    let (id, tail) = rest.split_once(marker)?;
+    let attempt = tail.strip_suffix(&format!("/{action}"))?;
+    (!id.is_empty() && !id.contains('/') && !attempt.is_empty() && !attempt.contains('/'))
+        .then_some((id, attempt))
+}
+
+#[allow(clippy::result_large_err)]
+pub(super) async fn try_dispatch_provider_route(
+    state: &Arc<AppState>,
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    style: ProviderRouteStyle,
+    method: &Method,
+    path: &str,
+    req: Request<Incoming>,
+) -> Result<Response<RespBody>, Request<Incoming>> {
+    let Some(subpath) = path.strip_prefix(style.prefix()) else {
+        return Err(req);
+    };
+    match *method {
+        Method::GET => match subpath {
+            "/providers" => Ok(handle_get_providers_with(opener).await),
+            "/providers/llama-cpp/server" => Ok(handle_get_llama_server_status_with(opener).await),
+            "/providers/mlx/server" => Ok(handle_get_mlx_server_status_with(opener).await),
+            "/providers/llama-cpp/config" => Ok(handle_get_llama_server_config_with(opener).await),
+            "/providers/llama-cpp/hf-download" | "/hf/download" => {
+                Ok(handle_get_hf_download_status_with(opener).await)
+            }
+            "/hf/models" => Ok(handle_get_hf_models_with(opener).await),
+            _ => Err(req),
+        },
+        Method::PUT => {
+            if style != ProviderRouteStyle::Studio && subpath == "/defaults/model" {
+                return Ok(handle_set_default_model_with(opener, registry, req).await);
+            }
+            if style == ProviderRouteStyle::Studio {
+                if let Some(pid) = extract_action(subpath, "key") {
+                    return Ok(handle_set_api_key_with(opener, registry, pid, req).await);
+                }
+                if let Some(pid) = extract_action(subpath, "base-url") {
+                    return Ok(handle_set_base_url_with(opener, registry, pid, req).await);
+                }
+                if let Some(pid) = extract_action(subpath, "extension") {
+                    return Ok(
+                        handle_set_provider_extension_with(opener, registry, pid, req).await,
+                    );
+                }
+                if let Some(pid) = extract_action(subpath, "context-window") {
+                    return Ok(
+                        handle_set_model_context_window_with(opener, registry, pid, req).await,
+                    );
+                }
+            }
+            Err(req)
+        }
+        Method::DELETE => {
+            let cred_suffix = if style == ProviderRouteStyle::Studio {
+                "key"
+            } else {
+                "credential"
+            };
+            if let Some(pid) = extract_action(subpath, cred_suffix) {
+                return Ok(handle_remove_credential_with(opener, registry, pid).await);
+            }
+            let exclude: &[&str] = match style {
+                ProviderRouteStyle::Agent => &["custom"],
+                ProviderRouteStyle::Hub => &["custom", "copy-from-agent"],
+                ProviderRouteStyle::Studio => &["custom", "copy-from-agent", "reset-vault"],
+            };
+            if let Some(pid) = extract_single_id(subpath, exclude) {
+                return Ok(handle_delete_custom_provider_with(opener, registry, pid).await);
+            }
+            Err(req)
+        }
+        Method::POST => {
+            match subpath {
+                "/providers/custom" => {
+                    return Ok(handle_save_custom_provider_with(opener, registry, req).await);
+                }
+                "/providers/reset-vault" if style == ProviderRouteStyle::Studio => {
+                    drain_body(req.into_body()).await;
+                    return Ok(handle_reset_vault_with(opener, registry).await);
+                }
+                "/providers/llama-cpp/config/model" => {
+                    let resp = handle_upsert_llama_server_model_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/config/model/remove" => {
+                    let resp = handle_remove_llama_server_model_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/config" => {
+                    let resp = handle_save_llama_server_config_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/server/start" => {
+                    drain_body(req.into_body()).await;
+                    let resp =
+                        handle_llama_action(opener, registry, LocalServerAction::Start).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/server/stop" => {
+                    drain_body(req.into_body()).await;
+                    let resp = handle_llama_action(opener, registry, LocalServerAction::Stop).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/mlx/server/start" => {
+                    let body: StartMlxServerRequest = match parse_optional_json(req).await {
+                        Ok(req) => req,
+                        Err(resp) => return Ok(resp),
+                    };
+                    let resp = handle_mlx_action(
+                        opener,
+                        registry,
+                        MlxServerAction::Start { model: body.model },
+                    )
+                    .await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/mlx/server/stop" => {
+                    drain_body(req.into_body()).await;
+                    let resp = handle_mlx_action(opener, registry, MlxServerAction::Stop).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/cache" => {
+                    let resp = handle_set_llama_server_cache_dir_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/cache/clean" => {
+                    drain_body(req.into_body()).await;
+                    let resp = handle_clean_llama_server_cache_with(opener, registry).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/hf-download" | "/hf/download" => {
+                    let resp = handle_start_hf_download_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/providers/llama-cpp/hf-download/cancel" | "/hf/download/cancel" => {
+                    drain_body(req.into_body()).await;
+                    let resp = handle_cancel_hf_download_with(opener, registry).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/hf/config" => {
+                    let resp = handle_set_hf_download_dir_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                "/hf/models/delete" => {
+                    let resp = handle_delete_hf_model_with(opener, registry, req).await;
+                    return Ok(emit_local_change(style, state, resp));
+                }
+                _ => {}
+            }
+            if style != ProviderRouteStyle::Studio {
+                if let Some(pid) = extract_action(subpath, "api-key") {
+                    return Ok(handle_set_api_key_with(opener, registry, pid, req).await);
+                }
+                if let Some(pid) = extract_action(subpath, "base-url") {
+                    let resp = handle_set_base_url_with(opener, registry, pid, req).await;
+                    return Ok(if matches!(pid, "llama-cpp" | "mlx") {
+                        emit_local_change(style, state, resp)
+                    } else {
+                        resp
+                    });
+                }
+                if let Some(pid) = extract_action(subpath, "extension") {
+                    return Ok(
+                        handle_set_provider_extension_with(opener, registry, pid, req).await,
+                    );
+                }
+                if let Some(pid) = extract_action(subpath, "context-window") {
+                    return Ok(
+                        handle_set_model_context_window_with(opener, registry, pid, req).await,
+                    );
+                }
+            }
+            if let Some(pid) = extract_action(subpath, "probe") {
+                if style != ProviderRouteStyle::Studio {
+                    drain_body(req.into_body()).await;
+                }
+                let resp = handle_probe_provider_models_with(opener, registry, pid).await;
+                return Ok(if matches!(pid, "llama-cpp" | "mlx") {
+                    emit_local_change(style, state, resp)
+                } else {
+                    resp
+                });
+            }
+            let (start_suffix, attempt_marker) = if style == ProviderRouteStyle::Studio {
+                ("oauth/chatgpt/start", "/oauth/chatgpt/")
+            } else {
+                ("chatgpt/start", "/chatgpt/")
+            };
+            if let Some(pid) = extract_action(subpath, start_suffix) {
+                drain_body(req.into_body()).await;
+                return Ok(handle_chatgpt_start_with(state, opener, registry, pid).await);
+            }
+            if let Some((pid, attempt)) = extract_chatgpt_attempt(subpath, attempt_marker, "paste")
+            {
+                return Ok(handle_chatgpt_paste(state, pid, attempt, req).await);
+            }
+            if let Some((pid, attempt)) = extract_chatgpt_attempt(subpath, attempt_marker, "cancel")
+            {
+                drain_body(req.into_body()).await;
+                return Ok(handle_chatgpt_cancel(state, pid, attempt));
+            }
+            Err(req)
+        }
+        _ => Err(req),
+    }
 }
 
 pub(super) async fn handle_get_providers_with(
     opener: &Arc<dyn SessionOpener>,
 ) -> Response<RespBody> {
-    match opener.providers_snapshot().await {
-        Ok(snapshot) => json_response(StatusCode::OK, &mapper::map_providers(snapshot)),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            &format!("failed to list providers: {err}"),
-        ),
+    match providers_snapshot_or_500(opener).await {
+        Ok(providers) => json_response(StatusCode::OK, &providers),
+        Err(resp) => resp,
     }
 }
 
-pub(super) async fn handle_set_api_key(
-    state: &AppState,
-    provider_id: &str,
-    req: Request<Incoming>,
-) -> Response<RespBody> {
-    handle_set_api_key_with(&state.opener, &state.registry, provider_id, req).await
-}
-
-pub(super) async fn handle_set_api_key_with(
+async fn handle_set_api_key_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
@@ -36,33 +308,18 @@ pub(super) async fn handle_set_api_key_with(
         Err(resp) => return resp,
     };
     if body.api_key.trim().is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            "apiKey must not be empty",
-        );
+        return bad_req("apiKey must not be empty");
     }
     match opener.set_api_key(provider_id, body.api_key.trim()).await {
         Ok(()) => {
             registry.emit_providers_updated();
-            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+            ok_json()
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_remove_credential(
-    state: &AppState,
-    provider_id: &str,
-) -> Response<RespBody> {
-    handle_remove_credential_with(&state.opener, &state.registry, provider_id).await
-}
-
-pub(super) async fn handle_remove_credential_with(
+async fn handle_remove_credential_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
@@ -70,25 +327,13 @@ pub(super) async fn handle_remove_credential_with(
     match opener.remove_credential(provider_id).await {
         Ok(()) => {
             registry.emit_providers_updated();
-            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+            ok_json()
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_set_base_url(
-    state: &AppState,
-    provider_id: &str,
-    req: Request<Incoming>,
-) -> Response<RespBody> {
-    handle_set_base_url_with(&state.opener, &state.registry, provider_id, req).await
-}
-
-pub(super) async fn handle_set_base_url_with(
+async fn handle_set_base_url_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
@@ -104,25 +349,13 @@ pub(super) async fn handle_set_base_url_with(
     {
         Ok(()) => {
             registry.emit_providers_updated();
-            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+            ok_json()
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_set_provider_extension(
-    state: &AppState,
-    provider_id: &str,
-    req: Request<Incoming>,
-) -> Response<RespBody> {
-    handle_set_provider_extension_with(&state.opener, &state.registry, provider_id, req).await
-}
-
-pub(super) async fn handle_set_provider_extension_with(
+async fn handle_set_provider_extension_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
@@ -138,23 +371,11 @@ pub(super) async fn handle_set_provider_extension_with(
             registry.emit_providers_updated();
             handle_get_providers_with(opener).await
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_set_model_context_window(
-    state: &AppState,
-    provider_id: &str,
-    req: Request<Incoming>,
-) -> Response<RespBody> {
-    handle_set_model_context_window_with(&state.opener, &state.registry, provider_id, req).await
-}
-
-pub(super) async fn handle_set_model_context_window_with(
+async fn handle_set_model_context_window_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
@@ -164,40 +385,17 @@ pub(super) async fn handle_set_model_context_window_with(
         Ok(req) => req,
         Err(resp) => return resp,
     };
-    match opener
+    if let Err(err) = opener
         .set_model_context_window(provider_id, &body.model, body.context_window_tokens)
         .await
     {
-        Ok(()) => {
-            registry.emit_providers_updated();
-            let providers = match opener.providers_snapshot().await {
-                Ok(snapshot) => mapper::map_providers(snapshot),
-                Err(err) => {
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        ApiErrorCode::Internal,
-                        &format!("failed to list providers: {err}"),
-                    );
-                }
-            };
-            json_response(StatusCode::OK, &providers)
-        }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        return bad_req(err);
     }
+    registry.emit_providers_updated();
+    handle_get_providers_with(opener).await
 }
 
-pub(super) async fn handle_save_custom_provider(
-    state: &AppState,
-    req: Request<Incoming>,
-) -> Response<RespBody> {
-    handle_save_custom_provider_with(&state.opener, &state.registry, req).await
-}
-
-pub(super) async fn handle_save_custom_provider_with(
+async fn handle_save_custom_provider_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -220,30 +418,16 @@ pub(super) async fn handle_save_custom_provider_with(
     };
     let outcome = match opener.save_custom_provider(host_req).await {
         Ok(outcome) => outcome,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
-    let host_info = if let Some(reload) = outcome.reload {
+    let host_info = outcome.reload.map(|reload| {
         registry.emit_reload(&reload);
-        Some(mapper::map_host_info(reload.host_info))
-    } else {
-        None
-    };
+        mapper::map_host_info(reload.host_info)
+    });
     registry.emit_providers_updated();
-    let providers = match opener.providers_snapshot().await {
-        Ok(snapshot) => mapper::map_providers(snapshot),
-        Err(err) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiErrorCode::Internal,
-                &format!("failed to list providers: {err}"),
-            );
-        }
+    let providers = match providers_snapshot_or_500(opener).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
     json_response(
         StatusCode::OK,
@@ -259,38 +443,19 @@ pub(super) async fn handle_save_custom_provider_with(
     )
 }
 
-pub(super) async fn handle_delete_custom_provider(
-    state: &AppState,
-    provider_id: &str,
-) -> Response<RespBody> {
-    handle_delete_custom_provider_with(&state.opener, &state.registry, provider_id).await
-}
-
-pub(super) async fn handle_delete_custom_provider_with(
+async fn handle_delete_custom_provider_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
 ) -> Response<RespBody> {
     let deleted_id = match opener.delete_custom_provider(provider_id).await {
         Ok(id) => id,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
     registry.emit_providers_updated();
-    let providers = match opener.providers_snapshot().await {
-        Ok(snapshot) => mapper::map_providers(snapshot),
-        Err(err) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiErrorCode::Internal,
-                &format!("failed to list providers: {err}"),
-            );
-        }
+    let providers = match providers_snapshot_or_500(opener).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
     json_response(
         StatusCode::OK,
@@ -302,14 +467,7 @@ pub(super) async fn handle_delete_custom_provider_with(
     )
 }
 
-pub(super) async fn handle_chatgpt_start(
-    state: &Arc<AppState>,
-    provider_id: &str,
-) -> Response<RespBody> {
-    handle_chatgpt_start_with(state, &state.opener, &state.registry, provider_id).await
-}
-
-pub(super) async fn handle_chatgpt_start_with(
+async fn handle_chatgpt_start_with(
     state: &Arc<AppState>,
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
@@ -317,13 +475,7 @@ pub(super) async fn handle_chatgpt_start_with(
 ) -> Response<RespBody> {
     let login = match opener.start_chatgpt_login(provider_id).await {
         Ok(login) => login,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
     let seq = state.oauth_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let attempt_id = format!("oauth-{seq}");
@@ -399,7 +551,7 @@ pub(super) async fn handle_chatgpt_start_with(
     )
 }
 
-pub(super) async fn handle_chatgpt_paste(
+async fn handle_chatgpt_paste(
     state: &AppState,
     provider_id: &str,
     attempt_id: &str,
@@ -421,11 +573,7 @@ pub(super) async fn handle_chatgpt_paste(
             );
         };
         if entry.provider_id != provider_id {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                "provider mismatch for login attempt",
-            );
+            return bad_req("provider mismatch for login attempt");
         }
         entry.paste_tx.clone()
     };
@@ -439,7 +587,7 @@ pub(super) async fn handle_chatgpt_paste(
     json_response(StatusCode::OK, &serde_json::json!({ "accepted": true }))
 }
 
-pub(super) fn handle_chatgpt_cancel(
+fn handle_chatgpt_cancel(
     state: &AppState,
     provider_id: &str,
     attempt_id: &str,
@@ -456,11 +604,7 @@ pub(super) fn handle_chatgpt_cancel(
             );
         };
         if entry.provider_id != provider_id {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                "provider mismatch for login attempt",
-            );
+            return bad_req("provider mismatch for login attempt");
         }
         guard
             .remove(attempt_id)
@@ -490,39 +634,23 @@ pub(super) async fn handle_reset_vault_with(
                 &serde_json::json!({ "ok": true, "cleared": cleared }),
             )
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &format!("{err:#}"),
-        ),
+        Err(err) => bad_req(format!("{err:#}")),
     }
 }
 
-pub(super) async fn handle_probe_provider_models_with(
+async fn handle_probe_provider_models_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     provider_id: &str,
 ) -> Response<RespBody> {
     let probe = match opener.probe_provider_models(provider_id).await {
         Ok(probe) => probe,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
     registry.emit_providers_updated();
-    let providers = match opener.providers_snapshot().await {
-        Ok(snapshot) => mapper::map_providers(snapshot),
-        Err(err) => {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ApiErrorCode::Internal,
-                &format!("failed to list providers: {err}"),
-            );
-        }
+    let providers = match providers_snapshot_or_500(opener).await {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
     json_response(
         StatusCode::OK,
@@ -540,33 +668,27 @@ pub(super) async fn handle_probe_provider_models_with(
     )
 }
 
-pub(super) async fn handle_get_llama_server_status_with(
+async fn handle_get_llama_server_status_with(
     opener: &Arc<dyn SessionOpener>,
 ) -> Response<RespBody> {
     match opener.llama_server_status().await {
         Ok(status) => json_response(StatusCode::OK, &mapper::map_llama_server_status(status)),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            &err.to_string(),
-        ),
+        Err(err) => internal_err(err),
     }
 }
 
-pub(super) async fn handle_get_llama_server_config_with(
+async fn handle_get_llama_server_config_with(
     opener: &Arc<dyn SessionOpener>,
 ) -> Response<RespBody> {
-    match opener.llama_server_config().await {
-        Ok(cfg) => json_response(StatusCode::OK, &mapper::map_llama_server_config(cfg)),
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
-    }
+    ok_or_bad_req(
+        opener
+            .llama_server_config()
+            .await
+            .map(mapper::map_llama_server_config),
+    )
 }
 
-pub(super) async fn handle_save_llama_server_config_with(
+async fn handle_save_llama_server_config_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -580,15 +702,11 @@ pub(super) async fn handle_save_llama_server_config_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_llama_server_config(cfg))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_upsert_llama_server_model_with(
+async fn handle_upsert_llama_server_model_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -617,15 +735,11 @@ pub(super) async fn handle_upsert_llama_server_model_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_llama_server_config(cfg))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_remove_llama_server_model_with(
+async fn handle_remove_llama_server_model_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -639,27 +753,32 @@ pub(super) async fn handle_remove_llama_server_model_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_llama_server_config(cfg))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_start_llama_server_with(
+enum LocalServerAction {
+    Start,
+    Stop,
+}
+
+enum MlxServerAction {
+    Start { model: Option<String> },
+    Stop,
+}
+
+async fn handle_llama_action(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
+    action: LocalServerAction,
 ) -> Response<RespBody> {
-    let status = match opener.start_llama_server().await {
+    let res = match action {
+        LocalServerAction::Start => opener.start_llama_server().await,
+        LocalServerAction::Stop => opener.stop_llama_server().await,
+    };
+    let status = match res {
         Ok(status) => status,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
     registry.emit_providers_updated();
     let providers = opener
@@ -676,66 +795,25 @@ pub(super) async fn handle_start_llama_server_with(
     )
 }
 
-pub(super) async fn handle_stop_llama_server_with(
-    opener: &Arc<dyn SessionOpener>,
-    registry: &Arc<SessionRegistry>,
-) -> Response<RespBody> {
-    let status = match opener.stop_llama_server().await {
-        Ok(status) => status,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
-    };
-    registry.emit_providers_updated();
-    let providers = opener
-        .providers_snapshot()
-        .await
-        .ok()
-        .map(mapper::map_providers);
-    json_response(
-        StatusCode::OK,
-        &LlamaServerActionResponse {
-            status: mapper::map_llama_server_status(status),
-            providers,
-        },
-    )
-}
-
-pub(super) async fn handle_get_mlx_server_status_with(
-    opener: &Arc<dyn SessionOpener>,
-) -> Response<RespBody> {
+async fn handle_get_mlx_server_status_with(opener: &Arc<dyn SessionOpener>) -> Response<RespBody> {
     match opener.mlx_server_status().await {
         Ok(status) => json_response(StatusCode::OK, &mapper::map_mlx_server_status(status)),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            &format!("failed to read mlx_lm.server status: {err}"),
-        ),
+        Err(err) => internal_err(format!("failed to read mlx_lm.server status: {err}")),
     }
 }
 
-pub(super) async fn handle_start_mlx_server_with(
+async fn handle_mlx_action(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
-    req: Request<Incoming>,
+    action: MlxServerAction,
 ) -> Response<RespBody> {
-    let body: StartMlxServerRequest = match parse_optional_json(req).await {
-        Ok(req) => req,
-        Err(resp) => return resp,
+    let res = match action {
+        MlxServerAction::Start { model } => opener.start_mlx_server(model).await,
+        MlxServerAction::Stop => opener.stop_mlx_server().await,
     };
-    let status = match opener.start_mlx_server(body.model).await {
+    let status = match res {
         Ok(status) => status,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
+        Err(err) => return bad_req(err),
     };
     registry.emit_providers_updated();
     let providers = opener
@@ -752,36 +830,7 @@ pub(super) async fn handle_start_mlx_server_with(
     )
 }
 
-pub(super) async fn handle_stop_mlx_server_with(
-    opener: &Arc<dyn SessionOpener>,
-    registry: &Arc<SessionRegistry>,
-) -> Response<RespBody> {
-    let status = match opener.stop_mlx_server().await {
-        Ok(status) => status,
-        Err(err) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                &err.to_string(),
-            );
-        }
-    };
-    registry.emit_providers_updated();
-    let providers = opener
-        .providers_snapshot()
-        .await
-        .ok()
-        .map(mapper::map_providers);
-    json_response(
-        StatusCode::OK,
-        &MlxServerActionResponse {
-            status: mapper::map_mlx_server_status(status),
-            providers,
-        },
-    )
-}
-
-pub(super) async fn handle_set_llama_server_cache_dir_with(
+async fn handle_set_llama_server_cache_dir_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -795,15 +844,11 @@ pub(super) async fn handle_set_llama_server_cache_dir_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_llama_server_status(status))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_clean_llama_server_cache_with(
+async fn handle_clean_llama_server_cache_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
 ) -> Response<RespBody> {
@@ -819,28 +864,18 @@ pub(super) async fn handle_clean_llama_server_cache_with(
                 },
             )
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_get_hf_download_status_with(
-    opener: &Arc<dyn SessionOpener>,
-) -> Response<RespBody> {
+async fn handle_get_hf_download_status_with(opener: &Arc<dyn SessionOpener>) -> Response<RespBody> {
     match opener.hf_download_status().await {
         Ok(status) => json_response(StatusCode::OK, &mapper::map_hf_download_status(status)),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            &err.to_string(),
-        ),
+        Err(err) => internal_err(err),
     }
 }
 
-pub(super) async fn handle_start_hf_download_with(
+async fn handle_start_hf_download_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -860,15 +895,11 @@ pub(super) async fn handle_start_hf_download_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_hf_download_status(status))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_cancel_hf_download_with(
+async fn handle_cancel_hf_download_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
 ) -> Response<RespBody> {
@@ -877,28 +908,18 @@ pub(super) async fn handle_cancel_hf_download_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_hf_download_status(status))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
-pub(super) async fn handle_get_hf_models_with(
-    opener: &Arc<dyn SessionOpener>,
-) -> Response<RespBody> {
+async fn handle_get_hf_models_with(opener: &Arc<dyn SessionOpener>) -> Response<RespBody> {
     match opener.list_hf_models().await {
         Ok(snapshot) => json_response(StatusCode::OK, &mapper::map_hf_library(snapshot)),
-        Err(err) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            &err.to_string(),
-        ),
+        Err(err) => internal_err(err),
     }
 }
 
-pub(super) async fn handle_set_hf_download_dir_with(
+async fn handle_set_hf_download_dir_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -912,11 +933,7 @@ pub(super) async fn handle_set_hf_download_dir_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_hf_download_status(status))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }
 
@@ -932,27 +949,15 @@ pub(super) async fn handle_set_default_model_with(
     let provider = body.provider.trim();
     let model = body.model.trim();
     if provider.is_empty() || model.is_empty() {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            "provider and model must not be empty",
-        );
+        return bad_req("provider and model must not be empty");
     }
     if let Some(temp) = body.temperature
         && (!temp.is_finite() || !(0.0..=2.0).contains(&temp))
     {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            "temperature must be between 0.0 and 2.0",
-        );
+        return bad_req("temperature must be between 0.0 and 2.0");
     }
     if let Err(err) = opener.select_model(provider, model).await {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        );
+        return bad_req(err);
     }
     if let Err(err) = opener.confirm_model_selection(provider, model).await {
         eprintln!("failed to mark llama-cpp model load-on-startup: {err:#}");
@@ -977,17 +982,13 @@ pub(super) async fn handle_set_default_model_with(
         || sampling_update.temperature != meerai_host::SamplingFieldPatch::Unchanged)
         && let Err(err) = opener.set_default_sampling(sampling_update).await
     {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        );
+        return bad_req(err);
     }
     registry.emit_providers_updated();
     handle_get_providers_with(opener).await
 }
 
-pub(super) async fn handle_delete_hf_model_with(
+async fn handle_delete_hf_model_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,
     req: Request<Incoming>,
@@ -1001,10 +1002,6 @@ pub(super) async fn handle_delete_hf_model_with(
             registry.emit_providers_updated();
             json_response(StatusCode::OK, &mapper::map_hf_library(snapshot))
         }
-        Err(err) => json_error(
-            StatusCode::BAD_REQUEST,
-            ApiErrorCode::BadRequest,
-            &err.to_string(),
-        ),
+        Err(err) => bad_req(err),
     }
 }

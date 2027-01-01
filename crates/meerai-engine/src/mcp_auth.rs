@@ -596,7 +596,12 @@ impl McpAuthService {
         force_expired: bool,
     ) -> BTreeMap<String, bool> {
         let now = now_millis();
-        let mut refreshed_map = BTreeMap::new();
+        let margin = if force_expired {
+            0
+        } else {
+            OAUTH_REFRESH_MARGIN_MS
+        };
+        let mut pending = Vec::new();
         for server in configs {
             let McpTransport::Http { url, .. } = &server.transport else {
                 continue;
@@ -612,19 +617,34 @@ impl McpAuthService {
             else {
                 continue;
             };
-            let margin = if force_expired {
-                0
-            } else {
-                OAUTH_REFRESH_MARGIN_MS
-            };
-            let should_refresh = exp <= now.saturating_add(margin);
-            if !should_refresh {
-                continue;
+            if exp <= now.saturating_add(margin) {
+                pending.push((
+                    server.name.clone(),
+                    url.clone(),
+                    refresh,
+                    cid,
+                    token_ep,
+                    scopes,
+                ));
             }
-            if let Ok(refreshed) =
-                refresh_oauth_token_with_resource(&token_ep, &cid, &refresh, &scopes, Some(url))
-                    .await
-            {
+        }
+        let outcomes = futures::future::join_all(pending.into_iter().map(
+            |(name, url, refresh, cid, token_ep, scopes)| async move {
+                let res = refresh_oauth_token_with_resource(
+                    &token_ep,
+                    &cid,
+                    &refresh,
+                    &scopes,
+                    Some(&url),
+                )
+                .await;
+                (name, refresh, cid, token_ep, res)
+            },
+        ))
+        .await;
+        let mut refreshed_map = BTreeMap::new();
+        for (name, refresh, cid, token_ep, res) in outcomes {
+            if let Ok(refreshed) = res {
                 let next_cred = McpCredential::OAuth {
                     access_token: refreshed.access_token,
                     refresh_token: refreshed.refresh_token.or(Some(refresh)),
@@ -634,10 +654,10 @@ impl McpAuthService {
                     scopes: refreshed.scopes,
                 };
                 if self
-                    .write_stored_cred(project_root, &server.name, next_cred)
+                    .write_stored_cred(project_root, &name, next_cred)
                     .is_ok()
                 {
-                    refreshed_map.insert(server.name.clone(), true);
+                    refreshed_map.insert(name, true);
                 }
             }
         }
@@ -1212,8 +1232,18 @@ impl McpAuthService {
                     ),
                 )
                 .await;
-                if let Ok(Ok(query)) = result {
-                    match exchange_oauth_code_with_resource(
+                let key = (bg_scope, bg_name.clone());
+                let remove_if_matching = || async {
+                    let mut guard = bg_service.runtime.pending_oauth.lock().await;
+                    if guard
+                        .get(&key)
+                        .is_some_and(|entry| entry.state == pending_state.state)
+                    {
+                        guard.remove(&key);
+                    }
+                };
+                match result {
+                    Ok(Ok(query)) => match exchange_oauth_code_with_resource(
                         &pending_state.token_endpoint,
                         &pending_state.client_id,
                         &query.code,
@@ -1237,31 +1267,33 @@ impl McpAuthService {
                                 .write_stored_cred(&bg_root, &bg_name, cred)
                                 .is_ok()
                             {
-                                bg_service
-                                    .runtime
-                                    .pending_oauth
-                                    .lock()
-                                    .await
-                                    .remove(&(bg_scope, bg_name.clone()));
+                                remove_if_matching().await;
                                 let _ = bg_service.reload_registry_and_live(&bg_root).await;
                                 let _ = bg_service
                                     .runtime
                                     .events_tx
                                     .send(McpAuthNotice::Completed { server: bg_name });
+                            } else {
+                                remove_if_matching().await;
                             }
                         }
                         Err(err) => {
-                            bg_service
-                                .runtime
-                                .pending_oauth
-                                .lock()
-                                .await
-                                .remove(&(bg_scope, bg_name.clone()));
+                            remove_if_matching().await;
                             let _ = bg_service.runtime.events_tx.send(McpAuthNotice::Failed {
                                 server: bg_name,
                                 message: err.to_string(),
                             });
                         }
+                    },
+                    Ok(Err(err)) => {
+                        remove_if_matching().await;
+                        let _ = bg_service.runtime.events_tx.send(McpAuthNotice::Failed {
+                            server: bg_name,
+                            message: err.to_string(),
+                        });
+                    }
+                    Err(_) => {
+                        remove_if_matching().await;
                     }
                 }
             });

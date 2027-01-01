@@ -553,7 +553,7 @@ impl AppState {
     }
     pub(crate) fn send_plan_usage(&self, provider_id: &str) {
         let provider = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.provider(provider_id).cloned()
         };
         let plan_usage = provider.is_some_and(|provider| {

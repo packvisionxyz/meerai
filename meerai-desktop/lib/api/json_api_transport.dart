@@ -122,6 +122,66 @@ class JsonApiTransport {
     throw FormatException('$apiName $context expected a JSON object');
   }
 
+  Future<T> requestObject<T>(
+    String method,
+    String path,
+    String context,
+    T Function(Map<String, dynamic> json) fromJson, {
+    Map<String, String>? query,
+    Object? body,
+    Duration? timeout,
+  }) async {
+    final raw = await request(
+      method,
+      path,
+      query: query,
+      body: body,
+      timeout: timeout,
+    );
+    return fromJson(expectMap(raw, context));
+  }
+
+  Future<List<T>> requestList<T>(
+    String method,
+    String path,
+    String context,
+    String listKey,
+    T Function(Map<String, dynamic> json) fromJson, {
+    Map<String, String>? query,
+    Object? body,
+    Duration? timeout,
+  }) async {
+    final map = expectMap(
+      await request(method, path, query: query, body: body, timeout: timeout),
+      context,
+    );
+    final raw = map[listKey];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => fromJson(Map<String, dynamic>.from(item)))
+        .toList(growable: false);
+  }
+
+  Future<T> requestOptionalObject<T>(
+    String method,
+    String path,
+    T Function(Map<String, dynamic> json) fromJson,
+    T fallback, {
+    Map<String, String>? query,
+    Object? body,
+    Duration? timeout,
+  }) async {
+    final raw = await request(
+      method,
+      path,
+      query: query,
+      body: body,
+      timeout: timeout,
+    );
+    return raw is Map ? fromJson(Map<String, dynamic>.from(raw)) : fallback;
+  }
+
   Stream<SseEvent> subscribeEvents(
     String path, {
     String? lastEventId,

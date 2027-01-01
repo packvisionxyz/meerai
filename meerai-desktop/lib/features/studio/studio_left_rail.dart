@@ -1163,6 +1163,9 @@ class _AssetTreeSectionState extends State<_AssetTreeSection> {
   final Set<String> _collapsedGroups = {};
   final Set<String> _expandedBundles = {};
   bool _bundlesEnabled = true;
+  String _bundleCacheKey = '';
+  Map<String, WorkspaceAssetBundle> _cachedBundleByPrimary = const {};
+  Set<String> _cachedBundledPaths = const {};
 
   String? _readAssetMetaSync(String relPath) {
     final root = widget.controller.activeProject?.rootPath.trim() ?? '';
@@ -1431,16 +1434,37 @@ class _AssetTreeSectionState extends State<_AssetTreeSection> {
     final bundleByPrimary = <String, WorkspaceAssetBundle>{};
     final bundledPaths = <String>{};
     if (_bundlesEnabled) {
-      for (final dirPaths in pathsByParentDir.values) {
-        final detected = detectSiblingBundles(
-          dirPaths,
-          readSmallTextSync: _readAssetMetaSync,
-        );
-        for (final bundle in detected.bundles) {
-          bundleByPrimary[bundle.primaryRelPath] = bundle;
+      final root = widget.controller.activeProject?.rootPath.trim() ?? '';
+      final sig = StringBuffer(root)..write('|');
+      for (final entry in pathsByParentDir.entries) {
+        sig.write(entry.key);
+        sig.write(':');
+        for (final path in entry.value) {
+          sig.write(path);
+          sig.write(',');
         }
-        bundledPaths.addAll(detected.bundledPaths);
+        sig.write(';');
       }
+      final nextKey = sig.toString();
+      if (nextKey != _bundleCacheKey) {
+        final nextByPrimary = <String, WorkspaceAssetBundle>{};
+        final nextBundled = <String>{};
+        for (final dirPaths in pathsByParentDir.values) {
+          final detected = detectSiblingBundles(
+            dirPaths,
+            readSmallTextSync: _readAssetMetaSync,
+          );
+          for (final bundle in detected.bundles) {
+            nextByPrimary[bundle.primaryRelPath] = bundle;
+          }
+          nextBundled.addAll(detected.bundledPaths);
+        }
+        _bundleCacheKey = nextKey;
+        _cachedBundleByPrimary = nextByPrimary;
+        _cachedBundledPaths = nextBundled;
+      }
+      bundleByPrimary.addAll(_cachedBundleByPrimary);
+      bundledPaths.addAll(_cachedBundledPaths);
     }
 
     return Column(

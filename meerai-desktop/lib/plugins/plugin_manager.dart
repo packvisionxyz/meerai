@@ -218,6 +218,8 @@ class DesktopPluginManager extends ChangeNotifier {
     }
   }
 
+  Future<void> _transitionChain = Future<void>.value();
+
   void _onDaemonChanged() {
     if (_disposed) return;
     final running = daemon.isRunning;
@@ -226,18 +228,23 @@ class DesktopPluginManager extends ChangeNotifier {
       return;
     }
     _wasDaemonRunning = running;
-    unawaited(_dispatchDaemonTransition(running));
+    _transitionChain = _transitionChain.then(
+      (_) => _dispatchDaemonTransition(running),
+    );
     _notify();
   }
 
   Future<void> _dispatchDaemonTransition(bool running) async {
+    if (_disposed) return;
     for (final plugin in _plugins) {
       if (!plugin.isEnabled) continue;
-      if (running) {
-        await plugin.onDaemonStarted(daemon);
-      } else {
-        await plugin.onDaemonStopped(daemon);
-      }
+      try {
+        if (running) {
+          await plugin.onDaemonStarted(daemon);
+        } else {
+          await plugin.onDaemonStopped(daemon);
+        }
+      } catch (_) {}
     }
   }
 

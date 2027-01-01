@@ -973,82 +973,11 @@ impl SessionHost {
             }
         }
         if let Some(caps) = &effective_caps {
-            for grant in &caps.mcp_servers {
-                let resource = if grant.server == "*" {
-                    "*/*".to_string()
-                } else {
-                    format!("{}/*", grant.server)
-                };
-                match grant.permission {
-                    HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Mcp),
-                        resource,
-                        effect: Effect::Deny,
-                    }),
-                    HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Mcp),
-                        resource,
-                        effect: Effect::Ask,
-                    }),
-                    HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Mcp),
-                        resource,
-                        effect: Effect::Allow,
-                    }),
-                }
-            }
-            let has_allow = caps
-                .mcp_servers
-                .iter()
-                .any(|g| g.permission == HubPermissionLevel::Allow);
-            let has_ask = caps
-                .mcp_servers
-                .iter()
-                .any(|g| g.permission == HubPermissionLevel::Ask);
-            let has_wildcard_allow = caps
-                .mcp_servers
-                .iter()
-                .any(|g| g.server == "*" && g.permission == HubPermissionLevel::Allow);
-            if has_allow && !has_ask && !has_wildcard_allow {
-                capability_allows.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Mcp),
-                    resource: crate::mcp_auth::MCP_SEARCH_ALL_RESOURCE.to_string(),
-                    effect: Effect::Allow,
-                });
-            }
-            for grant in &caps.subagents {
-                match grant.permission {
-                    HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Subagent),
-                        resource: grant.agent_type.clone(),
-                        effect: Effect::Deny,
-                    }),
-                    HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Subagent),
-                        resource: grant.agent_type.clone(),
-                        effect: Effect::Ask,
-                    }),
-                    HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
-                        action: ActionSelector::Action(PermissionAction::Subagent),
-                        resource: grant.agent_type.clone(),
-                        effect: Effect::Allow,
-                    }),
-                }
-            }
-            if !caps.tools.is_empty() {
-                let tool_rules = caps
-                    .tools
-                    .iter()
-                    .map(|grant| ToolPermissionRule {
-                        pattern: grant.tool.clone(),
-                        effect: match grant.permission {
-                            HubPermissionLevel::Deny => Effect::Deny,
-                            HubPermissionLevel::Ask => Effect::Ask,
-                            HubPermissionLevel::Allow => Effect::Allow,
-                        },
-                    })
-                    .collect();
-                policy = policy.with_tool_rules(tool_rules);
+            let compiled = meerai_common::capabilities::compile_hub_capability_rules(caps);
+            agent_rules.extend(compiled.agent_rules);
+            capability_allows.extend(compiled.capability_allows);
+            if !compiled.tool_rules.is_empty() {
+                policy = policy.with_tool_rules(compiled.tool_rules);
             }
         }
         if !agent_rules.is_empty() {

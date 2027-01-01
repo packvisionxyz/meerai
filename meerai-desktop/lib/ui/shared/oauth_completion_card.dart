@@ -73,7 +73,7 @@ class _OAuthCompletionCardState extends State<OAuthCompletionCard> {
       if (_polling || !mounted) return;
       _polling = true;
       unawaited(
-        poll().whenComplete(() {
+        poll().catchError((Object _) => false).whenComplete(() {
           _polling = false;
         }),
       );

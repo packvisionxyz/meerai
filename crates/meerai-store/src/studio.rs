@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use meerai_core::env::now_millis;
 use meerai_core::network::{NetworkAccessMode, NetworkPolicy};
 use rusqlite::{OptionalExtension, Row, params};
@@ -6,32 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Store;
 
-macro_rules! studio_enum {
-    ($name:ident { $($(#[$meta:meta])* $variant:ident => $text:literal $(| $alias:literal)*),+ $(,)? }) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum $name {
-            $($(#[$meta])* $variant),+
-        }
-
-        impl $name {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text),+
-                }
-            }
-
-            pub fn parse(raw: &str) -> Result<Self> {
-                match raw.trim().to_ascii_lowercase().as_str() {
-                    $($text $(| $alias)* => Ok(Self::$variant),)+
-                    other => bail!("invalid {}: {other}", stringify!($name)),
-                }
-            }
-        }
-    };
-}
-
-studio_enum!(StudioKind {
+string_enum!(StudioKind {
     Game => "game",
     Video => "video",
     Audio => "audio",
@@ -48,7 +23,7 @@ studio_enum!(StudioKind {
     Custom => "custom",
 });
 
-studio_enum!(StudioModule {
+string_enum!(StudioModule {
     Game => "game",
     Video => "video",
     Audio => "audio",
@@ -64,7 +39,7 @@ studio_enum!(StudioModule {
     Hdl => "hdl",
 });
 
-studio_enum!(StudioAssetKind {
+string_enum!(StudioAssetKind {
     Concept => "concept",
     Story => "story",
     Dialogue => "dialogue",
@@ -125,13 +100,13 @@ studio_enum!(StudioAssetKind {
     Constitution => "constitution",
 });
 
-studio_enum!(StudioParseState {
+string_enum!(StudioParseState {
     Ok => "ok",
     Warning => "warning",
     Error => "error",
 });
 
-studio_enum!(StudioJobKind {
+string_enum!(StudioJobKind {
     Generate => "generate",
     Render => "render",
     Master => "master",
@@ -140,7 +115,7 @@ studio_enum!(StudioJobKind {
     Convert => "convert",
 });
 
-studio_enum!(StudioJobStatus {
+string_enum!(StudioJobStatus {
     Queued => "queued",
     Running => "running",
     Completed => "completed",
@@ -149,7 +124,7 @@ studio_enum!(StudioJobStatus {
     Interrupted => "interrupted",
 });
 
-studio_enum!(StudioEdgeRelation {
+string_enum!(StudioEdgeRelation {
     ConceptOf => "concept_of",
     Texture => "texture",
     AtlasPage => "atlas_page",
@@ -168,7 +143,7 @@ studio_enum!(StudioEdgeRelation {
     CodeRef => "code_ref",
 });
 
-studio_enum!(StudioEvalStatus {
+string_enum!(StudioEvalStatus {
     Queued => "queued",
     Running => "running",
     Completed => "completed",
@@ -177,39 +152,39 @@ studio_enum!(StudioEvalStatus {
     Interrupted => "interrupted",
 });
 
-studio_enum!(StudioSnapshotSource {
+string_enum!(StudioSnapshotSource {
     WorkingTree => "working_tree",
     GitHead => "git_head",
     GitCommit => "git_commit",
     Capture => "capture",
 });
 
-studio_enum!(StudioPlaytestState {
+string_enum!(StudioPlaytestState {
     Running => "running",
     Exited => "exited",
     Failed => "failed",
     Cancelled => "cancelled",
 });
 
-studio_enum!(StudioApprovalMode {
+string_enum!(StudioApprovalMode {
     Plan => "plan",
     Ask => "ask",
     Auto => "auto",
 });
 
-studio_enum!(StudioToolProfile {
+string_enum!(StudioToolProfile {
     Readonly => "readonly",
     Creative => "creative",
     Full => "full",
 });
 
-studio_enum!(StudioThreadKind {
+string_enum!(StudioThreadKind {
     Director => "director",
     DirectWorker => "direct_worker",
     ChangeRequest => "change_request",
 });
 
-studio_enum!(StudioThreadStatus {
+string_enum!(StudioThreadStatus {
     Idle => "idle",
     Running => "running",
     WaitingApproval => "waiting_approval",
@@ -217,20 +192,20 @@ studio_enum!(StudioThreadStatus {
     Archived => "archived",
 });
 
-studio_enum!(StudioPermissionKind {
+string_enum!(StudioPermissionKind {
     Network => "network",
     Binary => "binary",
     Mcp => "mcp",
     Hooks => "hooks",
 });
 
-studio_enum!(StudioPermissionStatus {
+string_enum!(StudioPermissionStatus {
     Pending => "pending",
     Approved => "approved",
     Denied => "denied",
 });
 
-studio_enum!(StudioReviewAutomationMode {
+string_enum!(StudioReviewAutomationMode {
     Autonomous => "autonomous",
     ReviewOnly => "review_only",
     Manual => "manual",
@@ -3054,7 +3029,7 @@ pub struct NewStudioPlaytestRun {
     pub state: StudioPlaytestState,
 }
 
-studio_enum!(StudioRepoAccessMode {
+string_enum!(StudioRepoAccessMode {
     None => "none",
     ReadOnly => "read_only",
     ReadWrite => "read_write",

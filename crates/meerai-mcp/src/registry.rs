@@ -231,29 +231,46 @@ impl McpRegistry {
         &self,
         read_only_only: bool,
     ) -> Vec<(String, Arc<McpConnection>)> {
-        let mut connected = Vec::new();
-        for server in self.servers.iter() {
-            if !server.is_connectable() {
+        let targets: Vec<(usize, String)> = self
+            .servers
+            .iter()
+            .filter(|server| server.is_connectable() && (!read_only_only || server.read_only))
+            .enumerate()
+            .map(|(idx, server)| (idx, server.name.clone()))
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, name) in targets {
+            let registry = self.clone();
+            set.spawn(async move {
+                let res = registry.ensure(&name).await;
+                (idx, name, res)
+            });
+        }
+        let mut results = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            let Ok((idx, name, res)) = joined else {
                 continue;
-            }
-            if read_only_only && !server.read_only {
-                continue;
-            }
-            match self.ensure(&server.name).await {
-                Ok(connection) => connected.push((server.name.clone(), connection)),
+            };
+            match res {
+                Ok(connection) => results.push((idx, name, connection)),
                 Err(McpError::AuthRequired(detail)) => {
                     let mut state = self.lock();
-                    state.failures.remove(&server.name);
-                    state.needs_auth.insert(server.name.clone(), detail);
+                    state.failures.remove(&name);
+                    state.needs_auth.insert(name, detail);
                 }
                 Err(error) => {
-                    self.lock()
-                        .failures
-                        .insert(server.name.clone(), error.to_string());
+                    self.lock().failures.insert(name, error.to_string());
                 }
             }
         }
-        connected
+        results.sort_by_key(|(idx, _, _)| *idx);
+        results
+            .into_iter()
+            .map(|(_, name, conn)| (name, conn))
+            .collect()
     }
 
     pub fn build_toolset(connection: Arc<McpConnection>, timeout_ms: u64) -> McpToolset {
@@ -294,12 +311,16 @@ impl McpRegistry {
 
     pub async fn shutdown(&self) {
         self.retired.send_replace(true);
+        let mut set = tokio::task::JoinSet::new();
         for connection in self.drain() {
             connection.invalidate();
             if let Ok(connection) = Arc::try_unwrap(connection) {
-                let _ = connection.shutdown().await;
+                set.spawn(async move {
+                    let _ = connection.shutdown().await;
+                });
             }
         }
+        while set.join_next().await.is_some() {}
     }
 }
 

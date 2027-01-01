@@ -399,17 +399,24 @@ class _StudioModeViewState extends State<StudioModeView> {
     if (_dismissedMigrationKeyByProject[project.id] == report.versionKey) {
       return null;
     }
+    final hasSchemaUpgrade = report.fromVersion < report.toVersion;
+    final hasTemplateUpgrade =
+        report.targetRuntime != null &&
+        report.fromTemplateVersion != null &&
+        report.toTemplateVersion != null &&
+        report.fromTemplateVersion! < report.toTemplateVersion!;
+    if (!hasSchemaUpgrade && !hasTemplateUpgrade && !report.hasLlmMergeItems) {
+      return null;
+    }
     final pendingCount = report.pendingItems.length;
     final label = report.hasLlmMergeItems
         ? 'Migrate with Director'
         : 'Apply Updates';
-    final versionDetail =
-        (report.targetRuntime != null &&
-            report.fromTemplateVersion != null &&
-            report.toTemplateVersion != null &&
-            report.fromTemplateVersion! < report.toTemplateVersion!)
+    final versionDetail = hasTemplateUpgrade
         ? 'Template ${report.targetRuntime} v${report.fromTemplateVersion} -> v${report.toTemplateVersion}'
-        : 'Schema v${report.fromVersion} -> v${report.toVersion}';
+        : hasSchemaUpgrade
+        ? 'Schema v${report.fromVersion} -> v${report.toVersion}'
+        : 'Studio project update';
     final message = report.hasLlmMergeItems
         ? '$versionDetail available ($pendingCount pending item${pendingCount == 1 ? '' : 's'}). Safe updates apply with a checkpoint; Director will merge customized files.'
         : '$versionDetail available ($pendingCount safe update${pendingCount == 1 ? '' : 's'}).';

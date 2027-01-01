@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
-import '../../api/workspace_vcs_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
@@ -174,22 +173,8 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
     try {
       final info = await client.listGitChanges(projectId);
       if (!mounted || widget.project.id != projectId) return;
-      final normalized = WorkspaceGitChangesInfo(
-        scopeId: info.projectId,
-        isGitRepo: info.isGitRepo,
-        entries: info.entries
-            .map(
-              (entry) => WorkspaceGitChangeEntryInfo(
-                status: entry.status,
-                path: entry.path,
-                staged: entry.staged,
-                unstaged: entry.unstaged,
-              ),
-            )
-            .toList(growable: false),
-      );
       setState(() {
-        _gitChanges = workspaceGitChangesToAgentChanges(normalized);
+        _gitChanges = workspaceGitChangesToAgentChanges(info);
       });
     } catch (_) {}
   }

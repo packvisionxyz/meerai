@@ -411,21 +411,25 @@ fn render_starter_content(raw: &str, project_name: &str, package_name: &str) -> 
         .replace("{{crate_name}}", &crate_name)
 }
 
-fn write_starter_template(
-    root: &Path,
-    starter: &StarterTemplateSpec,
-    project_name: &str,
-) -> Result<(), StudioError> {
+pub(crate) fn render_starter_file(raw: &str, project_name: &str) -> String {
     let safe_pkg = safe_package_name(project_name);
     let package_name = if safe_pkg.is_empty() {
         "meerai-studio-app"
     } else {
         &safe_pkg
     };
+    render_starter_content(raw, project_name, package_name)
+}
+
+fn write_starter_template(
+    root: &Path,
+    starter: &StarterTemplateSpec,
+    project_name: &str,
+) -> Result<(), StudioError> {
     for (rel_path, content) in starter.files {
         let dest = root.join(rel_path);
         if !dest.exists() {
-            let rendered = render_starter_content(content, project_name, package_name);
+            let rendered = render_starter_file(content, project_name);
             write_file_atomic(&dest, rendered.as_bytes())?;
         }
     }

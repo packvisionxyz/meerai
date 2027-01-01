@@ -819,8 +819,18 @@ impl HubRunner {
                     ),
                 )
                 .await;
-                if let Ok(Ok(query)) = result {
-                    match exchange_oauth_code_with_resource(
+                let key = (canonical.clone(), name.clone());
+                let remove_if_matching = || async {
+                    let mut guard = pending_map.lock().await;
+                    if guard
+                        .get(&key)
+                        .is_some_and(|entry| entry.state == pending_state.state)
+                    {
+                        guard.remove(&key);
+                    }
+                };
+                match result {
+                    Ok(Ok(query)) => match exchange_oauth_code_with_resource(
                         &pending_state.token_endpoint,
                         &pending_state.client_id,
                         &query.code,
@@ -841,14 +851,11 @@ impl HubRunner {
                                 scopes: tokens.scopes,
                             };
                             let vault_key = mcp_vault_key(&canonical, &name);
-                            if secrets
+                            let saved = secrets
                                 .write_credential(&vault_key, &Credential::Mcp(cred))
-                                .is_ok()
-                            {
-                                pending_map
-                                    .lock()
-                                    .await
-                                    .remove(&(canonical.clone(), name.clone()));
+                                .is_ok();
+                            remove_if_matching().await;
+                            if saved {
                                 let _ = opener.mcp_reload(Path::new(&canonical)).await;
                                 let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
                                     workspace: canonical.clone(),
@@ -861,10 +868,7 @@ impl HubRunner {
                             }
                         }
                         Err(_) => {
-                            pending_map
-                                .lock()
-                                .await
-                                .remove(&(canonical.clone(), name.clone()));
+                            remove_if_matching().await;
                             let _ = sse_tx.send(HubSseEvent::McpOauthResolved {
                                 workspace: canonical.clone(),
                                 server: name,
@@ -874,6 +878,9 @@ impl HubRunner {
                                 workspace: canonical,
                             });
                         }
+                    },
+                    Ok(Err(_)) | Err(_) => {
+                        remove_if_matching().await;
                     }
                 }
             });

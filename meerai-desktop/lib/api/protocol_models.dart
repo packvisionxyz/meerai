@@ -1836,116 +1836,61 @@ class HubThreadSummary {
   }
 }
 
-class HubTranscriptEntry {
+class HubTranscriptEntry extends AgentTranscriptEntry {
   const HubTranscriptEntry({
-    required this.type,
-    required this.id,
-    this.text = '',
-    this.reasoning = '',
-    this.name,
-    this.args = '',
-    this.status,
-    this.output,
-    this.editDiff = const [],
-    this.turnId,
+    required super.type,
+    required super.id,
+    super.text = '',
+    super.reasoning = '',
+    super.name,
+    super.args = '',
+    super.status,
+    super.output,
+    super.editDiff = const [],
+    super.turnId,
     this.source,
-    this.atMs = 0,
-    this.agent,
-    this.report,
-    this.childSessionId,
-    this.model,
-    this.stepsUsed,
-    this.maxSteps,
-    this.activeTool,
-    this.questions = const [],
-    this.answers = const [],
-    this.resolved = false,
+    super.atMs = 0,
+    super.agent,
+    super.report,
+    super.childSessionId,
+    super.model,
+    super.stepsUsed,
+    super.maxSteps,
+    super.activeTool,
+    super.questions = const [],
+    super.answers = const [],
+    super.resolved = false,
   });
 
-  final String type;
-  final String id;
-  final String text;
-  final String reasoning;
-  final String? name;
-  final String args;
-  final String? status;
-  final String? output;
-  final List<AgentUnifiedLine> editDiff;
-  final String? turnId;
   final String? source;
-  final int atMs;
-  final String? agent;
-  final String? report;
-  final String? childSessionId;
-  final String? model;
-  final int? stepsUsed;
-  final int? maxSteps;
-  final String? activeTool;
-  final List<Map<String, dynamic>> questions;
-  final List<Map<String, dynamic>> answers;
-  final bool resolved;
 
   factory HubTranscriptEntry.fromJson(Map<String, dynamic> json) {
-    final type = json['type']?.toString() ?? 'system';
+    final base = AgentTranscriptEntry.fromJson(json);
     final rawData = json['data'];
     final data = rawData is Map ? Map<String, dynamic>.from(rawData) : json;
-    final rawDiff = data['editDiff'] ?? data['edit_diff'];
-    final rawQuestions = data['questions'];
-    final rawAnswers = data['answers'];
     return HubTranscriptEntry(
-      type: type,
-      id: data['id']?.toString() ?? '',
-      text: data['text']?.toString() ?? data['message']?.toString() ?? '',
-      reasoning: data['reasoning']?.toString() ?? '',
-      name:
-          data['name']?.toString() ??
-          data['agentType']?.toString() ??
-          data['agent']?.toString(),
-      args: data['args']?.toString() ?? '',
-      status: data['status']?.toString(),
-      output: data['output']?.toString(),
-      editDiff: rawDiff is List
-          ? rawDiff
-                .whereType<Map>()
-                .map(
-                  (e) =>
-                      AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)),
-                )
-                .toList(growable: false)
-          : const [],
-      turnId: data['turnId']?.toString() ?? data['turn_id']?.toString(),
+      type: base.type,
+      id: base.id,
+      text: base.text,
+      reasoning: base.reasoning,
+      name: base.name,
+      args: base.args,
+      status: base.status,
+      output: base.output,
+      editDiff: base.editDiff,
+      turnId: base.turnId,
       source: data['source']?.toString(),
-      atMs:
-          (data['atMs'] as num?)?.toInt() ??
-          (data['at_ms'] as num?)?.toInt() ??
-          0,
-      agent: data['agent']?.toString(),
-      report: data['report']?.toString(),
-      childSessionId:
-          data['childSessionId']?.toString() ??
-          data['child_session_id']?.toString(),
-      model: data['model']?.toString(),
-      stepsUsed:
-          (data['stepsUsed'] as num?)?.toInt() ??
-          (data['steps_used'] as num?)?.toInt(),
-      maxSteps:
-          (data['maxSteps'] as num?)?.toInt() ??
-          (data['max_steps'] as num?)?.toInt(),
-      activeTool:
-          data['activeTool']?.toString() ?? data['active_tool']?.toString(),
-      questions: rawQuestions is List
-          ? rawQuestions
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false)
-          : const [],
-      answers: rawAnswers is List
-          ? rawAnswers
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false)
-          : const [],
-      resolved: data['resolved'] == true,
+      atMs: base.atMs,
+      agent: base.agent,
+      report: base.report,
+      childSessionId: base.childSessionId,
+      model: base.model,
+      stepsUsed: base.stepsUsed,
+      maxSteps: base.maxSteps,
+      activeTool: base.activeTool,
+      questions: base.questions,
+      answers: base.answers,
+      resolved: base.resolved,
     );
   }
 }

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use meerai_studio_core::dev::{DiffLineKind, compute_line_diff};
 use meerai_studio_core::kernel::{
     CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_AGENTS_MD_REL_PATH, STUDIO_MANIFEST_REL_PATH,
     STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, render_manifest_jsonc,
@@ -13,8 +14,8 @@ use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 use crate::scaffold::{
     PROJECT_STRUCTURE_DOC, THREEJS_MAIN_TS, THREEJS_TSCONFIG_JSON, THREEJS_VITE_CONFIG_TS,
-    find_starter_template, render_workers_guide, render_workspace_agents_md, safe_package_name,
-    template_changelog_between, template_version_for, write_file_atomic,
+    find_starter_template, render_starter_file, render_workers_guide, render_workspace_agents_md,
+    safe_package_name, template_changelog_between, template_version_for, write_file_atomic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,90 @@ pub struct StudioMigrationItem {
     pub summary: String,
     pub guidance: Option<String>,
     pub applied: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioTemplateFileStatus {
+    Identical,
+    Modified,
+    MissingInProject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioTemplateFileSummary {
+    pub rel_path: String,
+    pub status: StudioTemplateFileStatus,
+    pub template_lines: usize,
+    pub project_lines: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioTemplateFileDetail {
+    pub rel_path: String,
+    pub status: StudioTemplateFileStatus,
+    pub template_content: String,
+    pub project_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioTemplateInspection {
+    pub project_id: String,
+    pub target_runtime: String,
+    pub project_template_version: u32,
+    pub current_template_version: u32,
+    pub changelog: Vec<(u32, String)>,
+    pub files: Vec<StudioTemplateFileSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_file: Option<StudioTemplateFileDetail>,
+}
+
+const MAX_TEMPLATE_DIFF_LINES: usize = 300;
+
+fn format_template_diff(project_content: &str, template_content: &str) -> String {
+    let lines = compute_line_diff(project_content, template_content);
+    let changed: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind != DiffLineKind::Same)
+        .map(|(idx, _)| idx)
+        .collect();
+    if changed.is_empty() {
+        return String::new();
+    }
+    let mut keep = vec![false; lines.len()];
+    for idx in changed {
+        let start = idx.saturating_sub(2);
+        let end = (idx + 3).min(lines.len());
+        for slot in &mut keep[start..end] {
+            *slot = true;
+        }
+    }
+    let mut out = Vec::new();
+    let mut prev_kept = false;
+    for (idx, line) in lines.iter().enumerate() {
+        if !keep[idx] {
+            if prev_kept {
+                out.push("...".to_string());
+                prev_kept = false;
+            }
+            continue;
+        }
+        prev_kept = true;
+        if out.len() >= MAX_TEMPLATE_DIFF_LINES {
+            out.push("... (diff truncated)".to_string());
+            break;
+        }
+        let prefix = match line.kind {
+            DiffLineKind::Same => ' ',
+            DiffLineKind::Removed => '-',
+            DiffLineKind::Added => '+',
+        };
+        out.push(format!("{prefix}{}", line.text));
+    }
+    out.join("\n")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -219,6 +304,98 @@ pub(crate) fn format_director_migration_notice(report: &StudioMigrationReport) -
 }
 
 impl StudioEngine {
+    pub fn inspect_project_template(
+        &self,
+        project_id: &str,
+        rel_path: Option<&str>,
+        include_diff: bool,
+    ) -> Result<StudioTemplateInspection, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let manifest = self.read_manifest(project_id)?.manifest;
+        let target_runtime = manifest
+            .target_runtime
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                StudioError::InvalidInput("project has no target_runtime set".to_string())
+            })?;
+        let starter = find_starter_template(&target_runtime).ok_or_else(|| {
+            StudioError::InvalidInput(format!(
+                "no built-in starter template for target_runtime '{target_runtime}'"
+            ))
+        })?;
+        let current_template_version = template_version_for(&target_runtime).unwrap_or(1);
+        let project_template_version = manifest.template_version.unwrap_or(1);
+        let changelog = template_changelog_between(
+            &target_runtime,
+            project_template_version,
+            current_template_version,
+        );
+
+        let normalized_req = rel_path
+            .map(|raw| raw.trim().replace('\\', "/"))
+            .map(|s| s.strip_prefix("./").unwrap_or(&s).to_string())
+            .filter(|s| !s.is_empty());
+
+        let mut files = Vec::with_capacity(starter.files.len());
+        let mut requested_file = None;
+        for &(file_rel, raw_content) in starter.files {
+            let rendered = render_starter_file(raw_content, &manifest.project_name);
+            let disk_path = root.join(file_rel);
+            let project_content = if disk_path.is_file() {
+                Some(fs::read_to_string(&disk_path)?)
+            } else {
+                None
+            };
+            let status = match project_content.as_deref() {
+                None => StudioTemplateFileStatus::MissingInProject,
+                Some(existing) if existing == rendered => StudioTemplateFileStatus::Identical,
+                Some(_) => StudioTemplateFileStatus::Modified,
+            };
+            files.push(StudioTemplateFileSummary {
+                rel_path: file_rel.to_string(),
+                status,
+                template_lines: rendered.lines().count(),
+                project_lines: project_content.as_deref().map(|s| s.lines().count()),
+            });
+            if normalized_req.as_deref() == Some(file_rel) {
+                let diff = if include_diff {
+                    project_content
+                        .as_deref()
+                        .map(|existing| format_template_diff(existing, &rendered))
+                        .filter(|d| !d.is_empty())
+                } else {
+                    None
+                };
+                requested_file = Some(StudioTemplateFileDetail {
+                    rel_path: file_rel.to_string(),
+                    status,
+                    template_content: rendered,
+                    project_content,
+                    diff,
+                });
+            }
+        }
+        if let Some(req) = normalized_req
+            && requested_file.is_none()
+        {
+            return Err(StudioError::NotFound(format!(
+                "template file '{req}' in starter '{target_runtime}'"
+            )));
+        }
+
+        Ok(StudioTemplateInspection {
+            project_id: project.id,
+            target_runtime,
+            project_template_version,
+            current_template_version,
+            changelog,
+            files,
+            requested_file,
+        })
+    }
+
     pub fn check_project_migration(
         &self,
         project_id: &str,
@@ -517,32 +694,53 @@ impl StudioEngine {
         ) && from_tv < to_tv
             && !acknowledge_template_version
         {
+            let mut differing_paths = Vec::new();
+            if let Some(starter) = find_starter_template(rt) {
+                for &(file_rel, raw_content) in starter.files {
+                    let rendered = render_starter_file(raw_content, &manifest.project_name);
+                    let disk_path = root.join(file_rel);
+                    let matches = fs::read_to_string(&disk_path)
+                        .ok()
+                        .is_some_and(|existing| existing == rendered);
+                    if !matches {
+                        differing_paths.push(file_rel.to_string());
+                    }
+                }
+            }
             let changelog = template_changelog_between(rt, from_tv, to_tv);
             let extra_notes: Vec<String> = changelog
                 .into_iter()
                 .map(|(ver, note)| format!("v{ver}: {note}"))
                 .collect();
-            if !extra_notes.is_empty() {
+            if !differing_paths.is_empty() || !extra_notes.is_empty() {
+                let changelog_suffix = if extra_notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Changelog: {}.", extra_notes.join(" "))
+                };
                 if let Some(item) = items.iter_mut().find(|item| {
                     item.action == StudioMigrationAction::LlmMergeRequired
                         && item.kind == StudioMigrationItemKind::ThreeJsStarter
                 }) {
                     let base = item.guidance.take().unwrap_or_default();
                     item.guidance = Some(format!(
-                        "{base} Additional template changes: {}.",
-                        extra_notes.join(" ")
+                        "{base} Call studio_inspect_template() and studio_inspect_template(rel_path: \"<path>\") to compare updated template files.{changelog_suffix}"
                     ));
                 } else {
+                    let rel_path = if differing_paths.is_empty() {
+                        STUDIO_MANIFEST_REL_PATH.to_string()
+                    } else {
+                        differing_paths.join(", ")
+                    };
                     items.push(StudioMigrationItem {
                         kind: StudioMigrationItemKind::TemplateVersion,
                         action: StudioMigrationAction::LlmMergeRequired,
-                        rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+                        rel_path,
                         summary: format!(
                             "Template '{rt}' updated from v{from_tv} to v{to_tv}."
                         ),
                         guidance: Some(format!(
-                            "Review and merge template changes while preserving CONSTITUTION.md rules: {}. Then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<edited paths>]).",
-                            extra_notes.join(" ")
+                            "Call studio_inspect_template() and studio_inspect_template(rel_path: \"<path>\") to inspect updated starter template files and diffs against this project. Merge relevant improvements while preserving gameplay, architecture, and CONSTITUTION.md rules, verify build/preview, then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<edited paths>]) to update template_version and commit.{changelog_suffix}"
                         )),
                         applied: false,
                     });
@@ -844,6 +1042,16 @@ mod tests {
                 scaffold: true,
             })
             .unwrap();
+        engine
+            .update_modules(
+                &rs_proj.id,
+                vec![StudioModule::Game, StudioModule::Audio],
+                None,
+            )
+            .unwrap();
+        let after_modules = engine.check_project_migration(&rs_proj.id).unwrap();
+        assert!(after_modules.up_to_date);
+
         let mut rs_manifest = engine.read_manifest(&rs_proj.id).unwrap().manifest;
         assert_eq!(rs_manifest.template_version, Some(1));
         rs_manifest.template_version = Some(0);
@@ -852,30 +1060,34 @@ mod tests {
             render_manifest_jsonc(&rs_manifest).unwrap(),
         )
         .unwrap();
+        fs::write(rs_dir.join("src/main.rs"), "fn main() { /* custom */ }\n").unwrap();
 
         let rs_check = engine.check_project_migration(&rs_proj.id).unwrap();
         assert!(!rs_check.up_to_date);
         assert_eq!(rs_check.from_template_version, Some(0));
         assert_eq!(rs_check.to_template_version, Some(1));
+        assert!(rs_check.items.iter().any(|item| {
+            item.kind == StudioMigrationItemKind::TemplateVersion
+                && item.action == StudioMigrationAction::LlmMergeRequired
+        }));
         let notice = format_director_migration_notice(&rs_check).unwrap();
         assert!(notice.contains("template rust_gpu v0 -> v1"));
 
-        let rs_apply = engine.migrate_project(&rs_proj.id, true).unwrap();
-        assert!(rs_apply.up_to_date);
-        assert_eq!(
-            engine
-                .read_manifest(&rs_proj.id)
-                .unwrap()
-                .manifest
-                .template_version,
-            Some(1)
-        );
+        let insp = engine
+            .inspect_project_template(&rs_proj.id, Some("src/main.rs"), true)
+            .unwrap();
+        assert_eq!(insp.project_template_version, 0);
+        assert_eq!(insp.current_template_version, 1);
+        let detail = insp.requested_file.unwrap();
+        assert_eq!(detail.status, StudioTemplateFileStatus::Modified);
+        assert!(!detail.template_content.is_empty());
+        assert!(detail.diff.is_some());
 
         let escape_err = engine.migrate_project_with_options(
             &rs_proj.id,
             StudioMigrateOptions {
                 apply: true,
-                acknowledge_template_version: false,
+                acknowledge_template_version: true,
                 merged_paths: vec!["../escape.txt".to_string()],
             },
         );
@@ -887,13 +1099,21 @@ mod tests {
                 &rs_proj.id,
                 StudioMigrateOptions {
                     apply: true,
-                    acknowledge_template_version: false,
+                    acknowledge_template_version: true,
                     merged_paths: vec!["src/main.rs".to_string()],
                 },
             )
             .unwrap();
         assert!(merged.up_to_date);
         assert!(merged.commit_sha.is_some());
+        assert_eq!(
+            engine
+                .read_manifest(&rs_proj.id)
+                .unwrap()
+                .manifest
+                .template_version,
+            Some(1)
+        );
         let changes = engine.list_project_git_changes(&rs_proj.id).unwrap();
         assert!(!changes.entries.iter().any(|e| e.path == "src/main.rs"));
     }

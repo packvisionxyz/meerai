@@ -17,6 +17,7 @@ meerai-core = { workspace = true }
 meerai-host = { workspace = true }
 meerai-mcp = { workspace = true }
 meerai-policy = { workspace = true }
+meerai-protocol = { workspace = true }
 meerai-session = { workspace = true }
 meerai-store = { workspace = true }
 

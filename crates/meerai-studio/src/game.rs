@@ -505,12 +505,22 @@ impl StudioEngine {
     ) -> Result<StudioPlaytestRun, StudioError> {
         let _ = self.get_project(project_id)?;
         let mut exit_code = Some(0);
-        if let Ok(procs) = self.playtest_procs().lock()
-            && let Some(proc) = procs.get(run_id)
-            && proc.project_id == project_id
-            && let Ok(mut guard) = proc.child.lock()
-            && let Some(mut child) = guard.take()
-        {
+        let child_opt = self
+            .playtest_procs()
+            .lock()
+            .ok()
+            .and_then(|mut procs| {
+                if procs
+                    .get(run_id)
+                    .is_some_and(|p| p.project_id == project_id)
+                {
+                    procs.remove(run_id)
+                } else {
+                    None
+                }
+            })
+            .and_then(|proc| proc.child.lock().ok().and_then(|mut g| g.take()));
+        if let Some(mut child) = child_opt {
             match child.try_wait() {
                 Ok(Some(status)) => exit_code = status.code(),
                 _ => {

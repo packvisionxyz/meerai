@@ -187,29 +187,26 @@ pub(super) async fn dispatch_hub_api(
         return resp;
     }
 
+    let req = match providers::try_dispatch_provider_route(
+        state,
+        &mount.opener,
+        &mount.registry,
+        providers::ProviderRouteStyle::Hub,
+        method,
+        path,
+        req,
+    )
+    .await
+    {
+        Ok(resp) => return resp,
+        Err(req) => req,
+    };
+
     match *method {
         Method::GET => dispatch_hub_get(state, mount, runner, &req, path).await,
         Method::POST => dispatch_hub_post(state, mount, runner, req, path).await,
-        Method::PUT => dispatch_hub_put(mount, req, path).await,
         Method::DELETE => dispatch_hub_delete(mount, &req, path).await,
         _ => method_not_allowed(),
-    }
-}
-
-async fn dispatch_hub_put(
-    mount: &Arc<HubMount>,
-    req: Request<Incoming>,
-    path: &str,
-) -> Response<RespBody> {
-    match path {
-        "/api/hub/defaults/model" => {
-            providers::handle_set_default_model_with(&mount.opener, &mount.registry, req).await
-        }
-        _ => json_error(
-            StatusCode::NOT_FOUND,
-            ApiErrorCode::NotFound,
-            "unknown hub endpoint",
-        ),
     }
 }
 
@@ -673,24 +670,6 @@ async fn dispatch_hub_get(
         }
         "/api/hub/notifications" => {
             return json_response(StatusCode::OK, &runner.list_notifications());
-        }
-        "/api/hub/providers" => {
-            return providers::handle_get_providers_with(&mount.opener).await;
-        }
-        "/api/hub/providers/llama-cpp/server" => {
-            return providers::handle_get_llama_server_status_with(&mount.opener).await;
-        }
-        "/api/hub/providers/mlx/server" => {
-            return providers::handle_get_mlx_server_status_with(&mount.opener).await;
-        }
-        "/api/hub/providers/llama-cpp/config" => {
-            return providers::handle_get_llama_server_config_with(&mount.opener).await;
-        }
-        "/api/hub/providers/llama-cpp/hf-download" | "/api/hub/hf/download" => {
-            return providers::handle_get_hf_download_status_with(&mount.opener).await;
-        }
-        "/api/hub/hf/models" => {
-            return providers::handle_get_hf_models_with(&mount.opener).await;
         }
         "/api/hub/worker-templates" => {
             return json_response(StatusCode::OK, &runner.worker_templates());
@@ -1558,83 +1537,6 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
-        "/api/hub/providers/custom" => {
-            return providers::handle_save_custom_provider_with(
-                &mount.opener,
-                &mount.registry,
-                req,
-            )
-            .await;
-        }
-        "/api/hub/providers/llama-cpp/config/model" => {
-            return providers::handle_upsert_llama_server_model_with(
-                &mount.opener,
-                &mount.registry,
-                req,
-            )
-            .await;
-        }
-        "/api/hub/providers/llama-cpp/config/model/remove" => {
-            return providers::handle_remove_llama_server_model_with(
-                &mount.opener,
-                &mount.registry,
-                req,
-            )
-            .await;
-        }
-        "/api/hub/providers/llama-cpp/config" => {
-            return providers::handle_save_llama_server_config_with(
-                &mount.opener,
-                &mount.registry,
-                req,
-            )
-            .await;
-        }
-        "/api/hub/providers/llama-cpp/server/start" => {
-            super::drain_body(req.into_body()).await;
-            return providers::handle_start_llama_server_with(&mount.opener, &mount.registry).await;
-        }
-        "/api/hub/providers/llama-cpp/server/stop" => {
-            super::drain_body(req.into_body()).await;
-            return providers::handle_stop_llama_server_with(&mount.opener, &mount.registry).await;
-        }
-        "/api/hub/providers/mlx/server/start" => {
-            return providers::handle_start_mlx_server_with(&mount.opener, &mount.registry, req)
-                .await;
-        }
-        "/api/hub/providers/mlx/server/stop" => {
-            super::drain_body(req.into_body()).await;
-            return providers::handle_stop_mlx_server_with(&mount.opener, &mount.registry).await;
-        }
-        "/api/hub/providers/llama-cpp/cache" => {
-            return providers::handle_set_llama_server_cache_dir_with(
-                &mount.opener,
-                &mount.registry,
-                req,
-            )
-            .await;
-        }
-        "/api/hub/providers/llama-cpp/cache/clean" => {
-            super::drain_body(req.into_body()).await;
-            return providers::handle_clean_llama_server_cache_with(&mount.opener, &mount.registry)
-                .await;
-        }
-        "/api/hub/providers/llama-cpp/hf-download" | "/api/hub/hf/download" => {
-            return providers::handle_start_hf_download_with(&mount.opener, &mount.registry, req)
-                .await;
-        }
-        "/api/hub/providers/llama-cpp/hf-download/cancel" | "/api/hub/hf/download/cancel" => {
-            super::drain_body(req.into_body()).await;
-            return providers::handle_cancel_hf_download_with(&mount.opener, &mount.registry).await;
-        }
-        "/api/hub/hf/config" => {
-            return providers::handle_set_hf_download_dir_with(&mount.opener, &mount.registry, req)
-                .await;
-        }
-        "/api/hub/hf/models/delete" => {
-            return providers::handle_delete_hf_model_with(&mount.opener, &mount.registry, req)
-                .await;
-        }
         "/api/hub/providers/copy-from-agent" => {
             super::drain_body(req.into_body()).await;
             let entries = match state.opener.list_vault_provider_credentials().await {
@@ -2210,48 +2112,6 @@ async fn dispatch_hub_post(
         };
     }
 
-    if let Some(pid) = extract_hub_provider_action(path, "api-key") {
-        return providers::handle_set_api_key_with(&mount.opener, &mount.registry, pid, req).await;
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "base-url") {
-        return providers::handle_set_base_url_with(&mount.opener, &mount.registry, pid, req).await;
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "extension") {
-        return providers::handle_set_provider_extension_with(
-            &mount.opener,
-            &mount.registry,
-            pid,
-            req,
-        )
-        .await;
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "context-window") {
-        return providers::handle_set_model_context_window_with(
-            &mount.opener,
-            &mount.registry,
-            pid,
-            req,
-        )
-        .await;
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "probe") {
-        super::drain_body(req.into_body()).await;
-        return providers::handle_probe_provider_models_with(&mount.opener, &mount.registry, pid)
-            .await;
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "chatgpt/start") {
-        super::drain_body(req.into_body()).await;
-        return providers::handle_chatgpt_start_with(state, &mount.opener, &mount.registry, pid)
-            .await;
-    }
-    if let Some((pid, attempt)) = extract_hub_chatgpt_action(path, "paste") {
-        return providers::handle_chatgpt_paste(state, pid, attempt, req).await;
-    }
-    if let Some((pid, attempt)) = extract_hub_chatgpt_action(path, "cancel") {
-        super::drain_body(req.into_body()).await;
-        return providers::handle_chatgpt_cancel(state, pid, attempt);
-    }
-
     not_found()
 }
 
@@ -2323,13 +2183,6 @@ async fn dispatch_hub_delete(
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
             Err(err) => hub_err_response(err),
         };
-    }
-    if let Some(pid) = extract_hub_provider_action(path, "credential") {
-        return providers::handle_remove_credential_with(&mount.opener, &mount.registry, pid).await;
-    }
-    if let Some(pid) = extract_hub_single_provider_id(path) {
-        return providers::handle_delete_custom_provider_with(&mount.opener, &mount.registry, pid)
-            .await;
     }
     not_found()
 }
@@ -2674,36 +2527,6 @@ fn extract_hub_inbox_action<'a>(path: &'a str, section: &str) -> Option<(&'a str
         None
     } else {
         Some((session_id, request_id))
-    }
-}
-
-fn extract_hub_provider_action<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
-    let rest = path.strip_prefix("/api/hub/providers/")?;
-    let id = rest.strip_suffix(&format!("/{suffix}"))?;
-    if id.is_empty() || id.contains('/') {
-        None
-    } else {
-        Some(id)
-    }
-}
-
-fn extract_hub_single_provider_id(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix("/api/hub/providers/")?;
-    if rest.is_empty() || rest == "custom" || rest == "copy-from-agent" || rest.contains('/') {
-        None
-    } else {
-        Some(rest)
-    }
-}
-
-fn extract_hub_chatgpt_action<'a>(path: &'a str, action: &str) -> Option<(&'a str, &'a str)> {
-    let rest = path.strip_prefix("/api/hub/providers/")?;
-    let (id, tail) = rest.split_once("/chatgpt/")?;
-    let attempt = tail.strip_suffix(&format!("/{action}"))?;
-    if id.is_empty() || id.contains('/') || attempt.is_empty() || attempt.contains('/') {
-        None
-    } else {
-        Some((id, attempt))
     }
 }
 

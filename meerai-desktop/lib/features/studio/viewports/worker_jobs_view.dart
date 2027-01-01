@@ -171,57 +171,89 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     }
   }
 
+  int _reloadSeq = 0;
+  int _jobsPollSeq = 0;
+  bool _jobsPollInFlight = false;
+
   Future<void> _reloadJobsOnly() async {
     final client = widget.client;
-    if (client == null || !widget.showJobs) return;
+    if (client == null || !widget.showJobs || _jobsPollInFlight) return;
+    final reqProjectId = widget.project.id;
+    final seq = ++_jobsPollSeq;
+    _jobsPollInFlight = true;
     try {
-      final jobs = await client.listJobs(widget.project.id);
-      if (!mounted) return;
+      final jobs = await client.listJobs(reqProjectId);
+      if (!mounted ||
+          seq != _jobsPollSeq ||
+          widget.project.id != reqProjectId) {
+        return;
+      }
       setState(() => _jobs = jobs);
       _syncJobPolling();
     } catch (_) {
       _stopJobPolling();
+    } finally {
+      _jobsPollInFlight = false;
     }
   }
 
   Future<void> _reload() async {
     final client = widget.client;
     if (client == null) return;
-    try {
-      final workers = await client.listWorkers(widget.project.id);
-      var jobs = _jobs;
-      var changeRequests = _changeRequests;
-      if (widget.showJobs) {
-        try {
-          jobs = await client.listJobs(widget.project.id);
-        } catch (_) {}
-        try {
-          changeRequests = await client.listChangeRequests(widget.project.id);
-        } catch (_) {}
+    final reqProjectId = widget.project.id;
+    final seq = ++_reloadSeq;
+
+    Future<T?> safe<T>(Future<T> Function() fn) async {
+      try {
+        return await fn();
+      } catch (_) {
+        return null;
       }
-      ProvidersCatalog? catalog = _providersCatalog;
-      try {
-        catalog = await client.fetchProvidersCatalog();
-      } catch (_) {}
-      var mcpCatalog = _mcpCatalog;
-      try {
-        mcpCatalog = await client.fetchMcpCatalog(projectId: widget.project.id);
-      } catch (_) {}
-      if (!mounted) return;
+    }
+
+    try {
+      final workersFuture = client.listWorkers(reqProjectId);
+      final jobsFuture = widget.showJobs
+          ? safe(() => client.listJobs(reqProjectId))
+          : Future<List<StudioJobInfo>?>.value(null);
+      final crsFuture = widget.showJobs
+          ? safe(() => client.listChangeRequests(reqProjectId))
+          : Future<List<StudioChangeRequestInfo>?>.value(null);
+      final catalogFuture = safe(client.fetchProvidersCatalog);
+      final mcpFuture = safe(
+        () => client.fetchMcpCatalog(projectId: reqProjectId),
+      );
+      final results = await Future.wait<Object?>([
+        workersFuture,
+        jobsFuture,
+        crsFuture,
+        catalogFuture,
+        mcpFuture,
+      ]);
+      if (!mounted || seq != _reloadSeq || widget.project.id != reqProjectId) {
+        return;
+      }
+      final workers = results[0] as List<StudioWorkerInfo>;
+      final jobs = results[1] as List<StudioJobInfo>?;
+      final changeRequests = results[2] as List<StudioChangeRequestInfo>?;
+      final catalog = results[3] as ProvidersCatalog?;
+      final mcpCatalog = results[4] as List<StudioMcpPresetInfo>?;
       setState(() {
         _workers = workers;
         if (widget.showJobs) {
-          _jobs = jobs;
-          _changeRequests = changeRequests;
+          if (jobs != null) _jobs = jobs;
+          if (changeRequests != null) _changeRequests = changeRequests;
         }
-        _providersCatalog = catalog;
-        _mcpCatalog = mcpCatalog;
+        if (catalog != null) _providersCatalog = catalog;
+        if (mcpCatalog != null) _mcpCatalog = mcpCatalog;
         _syncDefaultQuickRole();
         _error = null;
       });
       _syncJobPolling();
     } catch (err) {
-      if (!mounted) return;
+      if (!mounted || seq != _reloadSeq || widget.project.id != reqProjectId) {
+        return;
+      }
       setState(() => _error = err.toString());
     }
   }

@@ -325,15 +325,16 @@ pub async fn run_event_loop(
             last_title = desired_title;
         }
 
-        if app.pending_reload {
-            app.pending_reload = false;
-            app.pending_quiet_reload = false;
-            app.perform_reload().await;
-            needs_redraw = true;
-        } else if app.pending_quiet_reload {
-            app.pending_quiet_reload = false;
-            app.perform_reload_quiet().await;
-            needs_redraw = true;
+        match std::mem::take(&mut app.pending_reload) {
+            crate::app::PendingReload::Loud => {
+                app.perform_reload().await;
+                needs_redraw = true;
+            }
+            crate::app::PendingReload::Quiet => {
+                app.perform_reload_quiet().await;
+                needs_redraw = true;
+            }
+            crate::app::PendingReload::None => {}
         }
 
         if app.should_quit {
@@ -1010,7 +1011,7 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                         }
                     });
                 } else {
-                    app.pending_quiet_reload = true;
+                    app.pending_reload.request_quiet();
                 }
             }
             PendingSessionAction::SetSampling {

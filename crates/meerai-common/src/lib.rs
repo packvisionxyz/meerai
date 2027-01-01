@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod definitions;
 pub mod hf;
 pub mod hooks;

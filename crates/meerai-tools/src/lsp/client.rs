@@ -190,10 +190,8 @@ impl LspClient {
     ) -> Result<bool, String> {
         let key = uri.as_str().to_string();
         let mut docs = self.opened_docs.lock().await;
-        match docs.get_mut(&key) {
+        match docs.get(&key) {
             None => {
-                docs.insert(key, (1, content.to_string()));
-                drop(docs);
                 let params = DidOpenTextDocumentParams {
                     text_document: TextDocumentItem {
                         uri: uri.clone(),
@@ -203,13 +201,11 @@ impl LspClient {
                     },
                 };
                 self.notify("textDocument/didOpen", params).await?;
+                docs.insert(key, (1, content.to_string()));
                 Ok(true)
             }
             Some((version, previous)) if previous != content => {
-                *version += 1;
-                let next_version = *version;
-                *previous = content.to_string();
-                drop(docs);
+                let next_version = *version + 1;
                 if let Ok(mut diags) = self.diagnostics.lock() {
                     diags.remove(&key);
                 }
@@ -225,6 +221,7 @@ impl LspClient {
                     }],
                 };
                 self.notify("textDocument/didChange", params).await?;
+                docs.insert(key, (next_version, content.to_string()));
                 Ok(true)
             }
             Some(_) => Ok(false),
@@ -236,9 +233,6 @@ impl LspClient {
         method: &str,
         params: P,
     ) -> Result<R, String> {
-        if !self.is_alive() {
-            return Err("language server process exited".to_string());
-        }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let payload = json!({
             "jsonrpc": "2.0",
@@ -253,6 +247,9 @@ impl LspClient {
                 .pending
                 .lock()
                 .map_err(|_| "pending request lock poisoned".to_string())?;
+            if !self.alive.load(Ordering::SeqCst) {
+                return Err("language server process exited".to_string());
+            }
             guard.insert(id, tx);
         }
 

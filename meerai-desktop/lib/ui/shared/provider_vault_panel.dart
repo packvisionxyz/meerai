@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/agent_api_client.dart';
 import '../../api/hub_api_client.dart';
+import '../../api/provider_vault_api_mixin.dart';
 import '../../api/studio_api_client.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
@@ -78,11 +79,18 @@ class ProviderVaultAdapter {
     this.loadHfModels,
   });
 
-  factory ProviderVaultAdapter.agent(AgentApiClient client) {
+  factory ProviderVaultAdapter._fromClient(
+    ProviderVaultApiMixin client, {
+    required String profileLabel,
+    required String subtitle,
+    required bool showSampling,
+    Future<CopyProvidersResult> Function()? copyFromAgent,
+    Future<void> Function()? resetVault,
+  }) {
     return ProviderVaultAdapter(
-      profileLabel: 'Agent',
-      subtitle: 'Provider API keys, OAuth tokens, and base URLs only. Environment variables live in the Hub Vault.',
-      showSampling: true,
+      profileLabel: profileLabel,
+      subtitle: subtitle,
+      showSampling: showSampling,
       loadCatalog: client.fetchProvidersCatalog,
       setApiKey: (id, key) async {
         await client.setProviderApiKey(id, key);
@@ -102,6 +110,8 @@ class ProviderVaultAdapter {
       startChatGptLogin: client.startChatGptLogin,
       pasteChatGptLogin: client.pasteChatGptLogin,
       cancelChatGptLogin: client.cancelChatGptLogin,
+      copyFromAgent: copyFromAgent,
+      resetVault: resetVault,
       probeProviderModels: client.probeProviderModels,
       loadLlamaServerStatus: client.fetchLlamaServerStatus,
       startLlamaServer: client.startLlamaServer,
@@ -116,101 +126,37 @@ class ProviderVaultAdapter {
       startMlxServer: (model) => client.startMlxServer(model: model),
       stopMlxServer: client.stopMlxServer,
       loadHfModels: client.fetchHfModels,
+    );
+  }
+
+  factory ProviderVaultAdapter.agent(AgentApiClient client) {
+    return ProviderVaultAdapter._fromClient(
+      client,
+      profileLabel: 'Agent',
+      subtitle: 'Provider API keys, OAuth tokens, and base URLs only. Environment variables live in the Hub Vault.',
+      showSampling: true,
     );
   }
 
   factory ProviderVaultAdapter.hub(HubApiClient client) {
-    return ProviderVaultAdapter(
+    return ProviderVaultAdapter._fromClient(
+      client,
       profileLabel: 'Hub',
       subtitle: 'Hub provider API keys, OAuth tokens, and base URLs only. Environment variables live in the Hub Vault.',
       showSampling: false,
-      loadCatalog: client.fetchProvidersCatalog,
-      setApiKey: (id, key) async {
-        await client.setProviderApiKey(id, key);
-        return client.fetchProvidersCatalog();
-      },
-      setBaseUrl: (id, url) async {
-        await client.setProviderBaseUrl(id, url);
-        return client.fetchProvidersCatalog();
-      },
-      setProviderExtension: client.setProviderExtension,
-      removeCredential: (id) async {
-        await client.deleteProviderCredential(id);
-        return client.fetchProvidersCatalog();
-      },
-      saveCustomProvider: client.saveCustomProvider,
-      deleteCustomProvider: client.deleteCustomProvider,
-      startChatGptLogin: client.startChatGptLogin,
-      pasteChatGptLogin: client.pasteChatGptLogin,
-      cancelChatGptLogin: client.cancelChatGptLogin,
       copyFromAgent: client.copyProvidersFromAgent,
       resetVault: client.resetVault,
-      probeProviderModels: client.probeProviderModels,
-      loadLlamaServerStatus: client.fetchLlamaServerStatus,
-      startLlamaServer: client.startLlamaServer,
-      stopLlamaServer: client.stopLlamaServer,
-      loadLlamaServerConfig: client.fetchLlamaServerConfig,
-      saveLlamaServerConfig: client.saveLlamaServerConfig,
-      upsertLlamaServerModel: client.upsertLlamaServerModel,
-      removeLlamaServerModel: client.removeLlamaServerModel,
-      setLlamaServerCacheDir: client.setLlamaServerCacheDir,
-      cleanLlamaServerCache: client.cleanLlamaServerCache,
-      loadMlxServerStatus: client.fetchMlxServerStatus,
-      startMlxServer: (model) => client.startMlxServer(model: model),
-      stopMlxServer: client.stopMlxServer,
-      loadHfModels: client.fetchHfModels,
     );
   }
 
   factory ProviderVaultAdapter.studio(StudioApiClient client) {
-    return ProviderVaultAdapter(
+    return ProviderVaultAdapter._fromClient(
+      client,
       profileLabel: 'Studio',
       subtitle: 'Isolated Studio provider credentials and OAuth tokens. Never shared with Agent or Hub unless copied.',
       showSampling: false,
-      loadCatalog: client.fetchProvidersCatalog,
-      setApiKey: (id, key) async {
-        await client.setProviderApiKey(id, key);
-        return client.fetchProvidersCatalog();
-      },
-      setBaseUrl: (id, url) async {
-        await client.setProviderBaseUrl(id, url);
-        return client.fetchProvidersCatalog();
-      },
-      setProviderExtension: client.setProviderExtension,
-      removeCredential: (id) async {
-        await client.deleteProviderCredential(id);
-        return client.fetchProvidersCatalog();
-      },
-      saveCustomProvider: (body) async {
-        await client.saveCustomProvider(body);
-        return client.fetchProvidersCatalog();
-      },
-      deleteCustomProvider: (id) async {
-        await client.deleteCustomProvider(id);
-        return client.fetchProvidersCatalog();
-      },
-      startChatGptLogin: client.startChatGptLogin,
-      pasteChatGptLogin: (id, attemptId, input) async {
-        await client.pasteChatGptLogin(id, attemptId, input);
-        return client.fetchProvidersCatalog();
-      },
-      cancelChatGptLogin: client.cancelChatGptLogin,
       copyFromAgent: client.copyProvidersFromAgent,
       resetVault: client.resetVault,
-      probeProviderModels: client.probeProviderModels,
-      loadLlamaServerStatus: client.fetchLlamaServerStatus,
-      startLlamaServer: client.startLlamaServer,
-      stopLlamaServer: client.stopLlamaServer,
-      loadLlamaServerConfig: client.fetchLlamaServerConfig,
-      saveLlamaServerConfig: client.saveLlamaServerConfig,
-      upsertLlamaServerModel: client.upsertLlamaServerModel,
-      removeLlamaServerModel: client.removeLlamaServerModel,
-      setLlamaServerCacheDir: client.setLlamaServerCacheDir,
-      cleanLlamaServerCache: client.cleanLlamaServerCache,
-      loadMlxServerStatus: client.fetchMlxServerStatus,
-      startMlxServer: (model) => client.startMlxServer(model: model),
-      stopMlxServer: client.stopMlxServer,
-      loadHfModels: client.fetchHfModels,
     );
   }
 

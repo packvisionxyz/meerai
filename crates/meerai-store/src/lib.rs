@@ -1,8 +1,33 @@
-#[macro_use]
-mod hub;
+macro_rules! string_enum {
+    ($(#[$enum_meta:meta])* $name:ident { $($(#[$var_meta:meta])* $variant:ident => $text:literal $(| $alias:literal)*),+ $(,)? }) => {
+        $(#[$enum_meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($(#[$var_meta])* $variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            pub fn parse(raw: &str) -> anyhow::Result<Self> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    $($text $(| $alias)* => Ok(Self::$variant),)+
+                    other => anyhow::bail!("invalid {}: {other}", stringify!($name)),
+                }
+            }
+        }
+    };
+}
+
 mod config;
 mod db;
 mod files;
+mod hub;
 mod hub_audit;
 mod hub_connector;
 mod hub_env;

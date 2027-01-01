@@ -221,6 +221,7 @@ class _StudioChatViewState extends State<StudioChatView> {
   String _selectedRole = 'director';
   bool _sending = false;
   bool _loadingThread = false;
+  int _loadSeq = 0;
   int _refreshSeq = 0;
   String? _error;
   String? _notice;
@@ -567,63 +568,69 @@ class _StudioChatViewState extends State<StudioChatView> {
   Future<void> _load() async {
     final client = widget.client;
     if (client == null) return;
-    try {
-      final workers = await client.listWorkers(widget.project.id);
-      if (!mounted) return;
-      setState(() => _workers = workers);
-    } catch (_) {}
-    try {
-      final threads = await client.listThreads(widget.project.id);
-      if (!mounted) return;
-      setState(() {
+    final loadSeq = ++_loadSeq;
+    final reqProjectId = widget.project.id;
+
+    Future<T?> safe<T>(Future<T> Function() fn) async {
+      try {
+        return await fn();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final results = await Future.wait<Object?>([
+      safe(() => client.listWorkers(reqProjectId)),
+      safe(() => client.listThreads(reqProjectId)),
+      safe(client.fetchProvidersCatalog),
+      safe(() => client.listProjectSkills(reqProjectId)),
+      safe(() => client.listMilestones(reqProjectId)),
+      safe(() => client.listAssets(reqProjectId)),
+      safe(() => client.listProjectFiles(reqProjectId)),
+    ]);
+    if (!mounted || loadSeq != _loadSeq || widget.project.id != reqProjectId) {
+      return;
+    }
+
+    final workers = results[0] as List<StudioWorkerInfo>?;
+    final threads = results[1] as List<StudioThreadInfo>?;
+    final catalog = results[2] as ProvidersCatalog?;
+    final skills = results[3] as List<StudioSkillInfo>?;
+    final milestones = results[4] as List<StudioMilestoneInfo>?;
+    final assets = results[5] as List<StudioAssetInfo>?;
+    final listing = results[6] as StudioDirListing?;
+
+    final paths = <String>{...?widget.initialFiles};
+    if (assets != null) {
+      for (final asset in assets) {
+        if (asset.relPath.isNotEmpty) paths.add(asset.relPath);
+      }
+    }
+    if (listing != null) {
+      for (final entry in listing.entries) {
+        if (!entry.isDir && entry.relPath.isNotEmpty) paths.add(entry.relPath);
+      }
+    }
+    final sortedFiles = paths.toList()..sort();
+
+    setState(() {
+      if (workers != null) _workers = workers;
+      if (threads != null) {
         _threads = threads;
         final scoped = _scopedThreads;
         if (_activeThreadId == null && scoped.isNotEmpty) {
           _activeThreadId = scoped.first.id;
         }
-      });
+      }
+      if (catalog != null) _providersCatalog = catalog;
+      if (skills != null) _skills = skills;
+      if (milestones != null) _milestones = milestones;
+      _mentionFiles = sortedFiles;
+    });
+    if (threads != null) {
       _syncDraftForCurrentKey();
-    } catch (_) {}
-    try {
-      final catalog = await client.fetchProvidersCatalog();
-      if (!mounted) return;
-      setState(() => _providersCatalog = catalog);
-    } catch (_) {}
-    try {
-      final skills = await client.listProjectSkills(widget.project.id);
-      if (!mounted) return;
-      setState(() => _skills = skills);
-    } catch (_) {}
-    try {
-      final milestones = await client.listMilestones(widget.project.id);
-      if (!mounted) return;
-      setState(() => _milestones = milestones);
-    } catch (_) {}
-    await _loadMentionFiles(client);
+    }
     await _refreshChatOnly();
-  }
-
-  Future<void> _loadMentionFiles(StudioApiClient client) async {
-    final paths = <String>{...?widget.initialFiles};
-    try {
-      final assets = await client.listAssets(widget.project.id);
-      for (final asset in assets) {
-        if (asset.relPath.isNotEmpty) {
-          paths.add(asset.relPath);
-        }
-      }
-    } catch (_) {}
-    try {
-      final listing = await client.listProjectFiles(widget.project.id);
-      for (final entry in listing.entries) {
-        if (!entry.isDir && entry.relPath.isNotEmpty) {
-          paths.add(entry.relPath);
-        }
-      }
-    } catch (_) {}
-    if (!mounted) return;
-    final sorted = paths.toList()..sort();
-    setState(() => _mentionFiles = sorted);
   }
 
   Future<void> _refreshChatOnly() async {

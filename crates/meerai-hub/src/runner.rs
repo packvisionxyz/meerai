@@ -12,8 +12,8 @@ use meerai_host::{
     replay_entry_to_live,
 };
 use meerai_policy::{
-    ActionSelector, ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionAction,
-    PermissionRule, ToolPermissionRule, rules_from_yaml,
+    ApprovalMode, DirAccessLevel, DirPermissionRule, Effect, PermissionRule, ToolPermissionRule,
+    rules_from_yaml,
 };
 use meerai_session::{
     ApprovalDecision, ContentBlock, GrantScope, RequestId, SessionEvent, SessionId,
@@ -21,11 +21,11 @@ use meerai_session::{
 };
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState,
-    HubCostWindow, HubDirAccess, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
-    HubPermissionRequestKind, HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunQuery,
-    HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger,
-    HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation,
-    HubWorkspaceLink, HubWorkspacePatch, IngressOutcome, MemoryScope, NewHubAgent, NewHubIngress,
+    HubCostWindow, HubDirAccess, HubNotifyMode, HubPermissionRequest, HubPermissionRequestKind,
+    HubPermissionRequestStatus, HubRun, HubRunOrigin, HubRunQuery, HubRunState, HubRunSummary,
+    HubTask, HubTaskPatch, HubTaskStatus, HubToolProfile, HubTrigger, HubTriggerKind,
+    HubTriggerPatch, HubWebhookAuthMode, HubWorkspaceDir, HubWorkspaceIsolation, HubWorkspaceLink,
+    HubWorkspacePatch, IngressOutcome, MemoryScope, NewHubAgent, NewHubIngress,
     NewHubPermissionRequest, NewHubRun, NewHubTask, NewHubTrigger, NewHubWorkspace, Store,
 };
 use tokio::sync::broadcast;
@@ -588,7 +588,7 @@ impl HubRunner {
         };
         tokio::spawn(async move {
             let mut owner_cache: HashMap<String, (String, String, HubAgentRole)> = HashMap::new();
-            let mut orch_cache: HashMap<String, Option<String>> = HashMap::new();
+            let mut orch_cache: HashMap<String, (u64, Option<String>)> = HashMap::new();
             let mut last_delta_ms: HashMap<String, u64> = HashMap::new();
             loop {
                 match rx.recv().await {
@@ -644,7 +644,9 @@ impl HubRunner {
                             continue;
                         };
                         let orch_id = if role == HubAgentRole::Worker {
-                            if let Some(cached) = orch_cache.get(&workspace) {
+                            if let Some((cached_at, cached)) = orch_cache.get(&workspace)
+                                && now.saturating_sub(*cached_at) < 10_000
+                            {
                                 cached.clone()
                             } else {
                                 let found = store
@@ -653,7 +655,7 @@ impl HubRunner {
                                     .ok()
                                     .flatten()
                                     .map(|o| o.id);
-                                orch_cache.insert(workspace.clone(), found.clone());
+                                orch_cache.insert(workspace.clone(), (now, found.clone()));
                                 found
                             }
                         } else {
@@ -1145,12 +1147,49 @@ impl HubRunner {
             .ok_or_else(|| HubError::NotFound(format!("workspace {canonical} not found")))
     }
 
+    fn ensure_and_patch_workspace(
+        &self,
+        workspace: &str,
+        patch: HubWorkspacePatch,
+    ) -> Result<(String, meerai_store::HubWorkspace), HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+        let existing = match hub.get_workspace_by_path(&canonical)? {
+            Some(ws) => ws,
+            None => {
+                let name = Path::new(&canonical)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("workspace")
+                    .to_string();
+                hub.create_workspace(&NewHubWorkspace {
+                    name,
+                    path: canonical.clone(),
+                    orchestrator_provider: None,
+                    orchestrator_model: None,
+                    default_effort: None,
+                    default_temperature: None,
+                    max_cost_usd: None,
+                    cost_window: HubCostWindow::Lifetime,
+                    network_policy: None,
+                    dirs: Vec::new(),
+                })?
+            }
+        };
+        let updated = hub
+            .update_workspace(&existing.id, &patch)?
+            .unwrap_or(existing);
+        Ok((canonical, updated))
+    }
+
     pub async fn update_workspace_budget(
         &self,
         req: UpdateWorkspaceBudgetRequest,
     ) -> Result<WorkspaceCatalogDto, HubError> {
-        let canonical = canonicalize_workspace(Path::new(&req.workspace))
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
         if let Some(Some(cap)) = req.max_cost_usd
             && (!cap.is_finite() || cap < 0.0)
         {
@@ -1158,39 +1197,14 @@ impl HubRunner {
                 "max_cost_usd must be a non-negative finite number".to_string(),
             ));
         }
-        let hub = self.store.hub();
-        hub.register_workspace(&canonical)?;
-        let updated = if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-            hub.update_workspace(
-                &existing.id,
-                &HubWorkspacePatch {
-                    max_cost_usd: req.max_cost_usd,
-                    cost_window: req.cost_window,
-                    ..Default::default()
-                },
-            )?
-            .unwrap_or(existing)
-        } else {
-            let name = Path::new(&canonical)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
-            hub.create_workspace(&NewHubWorkspace {
-                name,
-                path: canonical.clone(),
-                orchestrator_provider: None,
-                orchestrator_model: None,
-                default_effort: None,
-                default_temperature: None,
-                max_cost_usd: req.max_cost_usd.flatten(),
-                cost_window: req.cost_window.unwrap_or(HubCostWindow::Lifetime),
-                network_policy: None,
-                dirs: Vec::new(),
-            })?
-        };
+        let (canonical, updated) = self.ensure_and_patch_workspace(
+            &req.workspace,
+            HubWorkspacePatch {
+                max_cost_usd: req.max_cost_usd,
+                cost_window: req.cost_window,
+                ..Default::default()
+            },
+        )?;
         let _ = update_workspace_config_settings(Path::new(&canonical), &updated);
         let _ = trust_workspace_config_settings_in_store(Path::new(&canonical), &self.store);
         self.supervisor.update_active_workspace_budget(
@@ -1208,48 +1222,13 @@ impl HubRunner {
         &self,
         req: UpdateWorkspaceHoldRequest,
     ) -> Result<WorkspaceCatalogDto, HubError> {
-        let canonical = canonicalize_workspace(Path::new(&req.workspace))
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let hub = self.store.hub();
-        hub.register_workspace(&canonical)?;
-        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-            hub.update_workspace(
-                &existing.id,
-                &HubWorkspacePatch {
-                    dispatch_held: Some(req.held),
-                    ..Default::default()
-                },
-            )?;
-        } else {
-            let name = Path::new(&canonical)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
-            hub.create_workspace(&NewHubWorkspace {
-                name,
-                path: canonical.clone(),
-                orchestrator_provider: None,
-                orchestrator_model: None,
-                default_effort: None,
-                default_temperature: None,
-                max_cost_usd: None,
-                cost_window: HubCostWindow::Lifetime,
-                network_policy: None,
-                dirs: Vec::new(),
-            })?;
-            if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-                hub.update_workspace(
-                    &existing.id,
-                    &HubWorkspacePatch {
-                        dispatch_held: Some(req.held),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
+        let (canonical, _) = self.ensure_and_patch_workspace(
+            &req.workspace,
+            HubWorkspacePatch {
+                dispatch_held: Some(req.held),
+                ..Default::default()
+            },
+        )?;
         self.record_audit(
             AuditEvent::operator(ACTION_WORKSPACE_HOLD)
                 .workspace(canonical.clone())
@@ -1273,48 +1252,13 @@ impl HubRunner {
         &self,
         req: crate::dto::UpdateWorkspaceAutoCommitRequest,
     ) -> Result<WorkspaceCatalogDto, HubError> {
-        let canonical = canonicalize_workspace(Path::new(&req.workspace))
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        let hub = self.store.hub();
-        hub.register_workspace(&canonical)?;
-        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-            hub.update_workspace(
-                &existing.id,
-                &HubWorkspacePatch {
-                    auto_commit: Some(req.enabled),
-                    ..Default::default()
-                },
-            )?;
-        } else {
-            let name = Path::new(&canonical)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
-            hub.create_workspace(&NewHubWorkspace {
-                name,
-                path: canonical.clone(),
-                orchestrator_provider: None,
-                orchestrator_model: None,
-                default_effort: None,
-                default_temperature: None,
-                max_cost_usd: None,
-                cost_window: HubCostWindow::Lifetime,
-                network_policy: None,
-                dirs: Vec::new(),
-            })?;
-            if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-                hub.update_workspace(
-                    &existing.id,
-                    &HubWorkspacePatch {
-                        auto_commit: Some(req.enabled),
-                        ..Default::default()
-                    },
-                )?;
-            }
-        }
+        let (canonical, _) = self.ensure_and_patch_workspace(
+            &req.workspace,
+            HubWorkspacePatch {
+                auto_commit: Some(req.enabled),
+                ..Default::default()
+            },
+        )?;
         self.record_audit(
             AuditEvent::operator(crate::audit::ACTION_WORKSPACE_AUTO_COMMIT)
                 .workspace(canonical.clone())
@@ -1330,41 +1274,15 @@ impl HubRunner {
         &self,
         req: UpdateWorkspaceNetworkRequest,
     ) -> Result<WorkspaceCatalogDto, HubError> {
-        let canonical = canonicalize_workspace(Path::new(&req.workspace))
-            .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let policy =
             validate_hub_network_policy(req.network_policy).map_err(HubError::BadRequest)?;
-        let hub = self.store.hub();
-        hub.register_workspace(&canonical)?;
-        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
-            hub.update_workspace(
-                &existing.id,
-                &HubWorkspacePatch {
-                    network_policy: Some(Some(policy)),
-                    ..Default::default()
-                },
-            )?;
-        } else {
-            let name = Path::new(&canonical)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .unwrap_or("workspace")
-                .to_string();
-            hub.create_workspace(&NewHubWorkspace {
-                name,
-                path: canonical.clone(),
-                orchestrator_provider: None,
-                orchestrator_model: None,
-                default_effort: None,
-                default_temperature: None,
-                max_cost_usd: None,
-                cost_window: HubCostWindow::Lifetime,
-                network_policy: Some(policy),
-                dirs: Vec::new(),
-            })?;
-        }
+        let (canonical, _) = self.ensure_and_patch_workspace(
+            &req.workspace,
+            HubWorkspacePatch {
+                network_policy: Some(Some(policy)),
+                ..Default::default()
+            },
+        )?;
         self.emit_sse(HubSseEvent::WorkspaceUpdated {
             workspace: canonical.clone(),
         });
@@ -5230,17 +5148,18 @@ impl HubRunner {
         agent: &HubAgent,
         thread_key: Option<&str>,
     ) -> Result<SessionId, HubError> {
+        let lock_key = (agent.id.clone(), thread_key.map(str::to_string));
         let lock = {
             let mut map = self
                 .thread_locks
                 .lock()
                 .map_err(|_| HubError::Internal(anyhow::anyhow!("thread lock map poisoned")))?;
-            map.entry((agent.id.clone(), thread_key.map(str::to_string)))
+            map.entry(lock_key.clone())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
                 .clone()
         };
-        let _guard = lock.lock().await;
-        open_or_create_thread(
+        let guard = lock.lock().await;
+        let result = open_or_create_thread(
             &self.store,
             &self.registry,
             &self.opener,
@@ -5249,7 +5168,14 @@ impl HubRunner {
             thread_key,
             DEFAULT_RUN_MAX_TURN_SECS,
         )
-        .await
+        .await;
+        drop(guard);
+        if let Ok(mut map) = self.thread_locks.lock()
+            && Arc::strong_count(&lock) <= 2
+        {
+            map.remove(&lock_key);
+        }
+        result
     }
 
     pub async fn run_new_thread(&self, agent_id: &str, prompt: String) -> Result<HubRun, HubError> {
@@ -8671,80 +8597,10 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
     }
     let mut tool_rules = Vec::new();
     if let Some(caps) = &effective_caps {
-        for grant in &caps.mcp_servers {
-            let resource = if grant.server == "*" {
-                "*/*".to_string()
-            } else {
-                format!("{}/*", grant.server)
-            };
-            match grant.permission {
-                HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Mcp),
-                    resource,
-                    effect: Effect::Deny,
-                }),
-                HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Mcp),
-                    resource,
-                    effect: Effect::Ask,
-                }),
-                HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Mcp),
-                    resource,
-                    effect: Effect::Allow,
-                }),
-            }
-        }
-        let has_allow = caps
-            .mcp_servers
-            .iter()
-            .any(|g| g.permission == HubPermissionLevel::Allow);
-        let has_ask = caps
-            .mcp_servers
-            .iter()
-            .any(|g| g.permission == HubPermissionLevel::Ask);
-        let has_wildcard_allow = caps
-            .mcp_servers
-            .iter()
-            .any(|g| g.server == "*" && g.permission == HubPermissionLevel::Allow);
-        if has_allow && !has_ask && !has_wildcard_allow {
-            capability_allows.push(PermissionRule {
-                action: ActionSelector::Action(PermissionAction::Mcp),
-                resource: "_all/mcp-search".to_string(),
-                effect: Effect::Allow,
-            });
-        }
-        for grant in &caps.subagents {
-            match grant.permission {
-                HubPermissionLevel::Deny => agent_rules.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Subagent),
-                    resource: grant.agent_type.clone(),
-                    effect: Effect::Deny,
-                }),
-                HubPermissionLevel::Ask => agent_rules.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Subagent),
-                    resource: grant.agent_type.clone(),
-                    effect: Effect::Ask,
-                }),
-                HubPermissionLevel::Allow => capability_allows.push(PermissionRule {
-                    action: ActionSelector::Action(PermissionAction::Subagent),
-                    resource: grant.agent_type.clone(),
-                    effect: Effect::Allow,
-                }),
-            }
-        }
-        tool_rules = caps
-            .tools
-            .iter()
-            .map(|grant| ToolPermissionRule {
-                pattern: grant.tool.clone(),
-                effect: match grant.permission {
-                    HubPermissionLevel::Deny => Effect::Deny,
-                    HubPermissionLevel::Ask => Effect::Ask,
-                    HubPermissionLevel::Allow => Effect::Allow,
-                },
-            })
-            .collect();
+        let compiled = meerai_common::capabilities::compile_hub_capability_rules(caps);
+        agent_rules.extend(compiled.agent_rules);
+        capability_allows.extend(compiled.capability_allows);
+        tool_rules = compiled.tool_rules;
     }
 
     LivePolicyUpdate {

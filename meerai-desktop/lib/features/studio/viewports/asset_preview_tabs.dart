@@ -70,6 +70,25 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
   @override
   void didUpdateWidget(covariant AssetPreviewTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId) {
+      for (final ctrl in _editors.values) {
+        ctrl.dispose();
+      }
+      _editors.clear();
+      _baseShas.clear();
+      _loadingIds.clear();
+      _error = null;
+      _savingId = null;
+    } else {
+      final openIds = widget.tabs.map((t) => t.asset.id).toSet();
+      final closedIds = _editors.keys
+          .where((id) => !openIds.contains(id))
+          .toList();
+      for (final id in closedIds) {
+        _editors.remove(id)?.dispose();
+        _baseShas.remove(id);
+      }
+    }
     final active = _activeTab;
     if (active != null && _isTextKind(active.asset)) {
       unawaited(_ensureDocumentLoaded(active.asset.id));
@@ -145,15 +164,20 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
     final loader = widget.documentLoader;
     final client = widget.client;
     if (loader == null && client == null) return;
+    final reqProjectId = widget.projectId;
     _loadingIds.add(assetId);
     try {
       final doc = loader != null
           ? await loader(assetId)
-          : await client!.getDocument(widget.projectId, assetId);
-      if (!mounted) return;
+          : await client!.getDocument(reqProjectId, assetId);
+      if (!mounted ||
+          widget.projectId != reqProjectId ||
+          !widget.tabs.any((t) => t.asset.id == assetId)) {
+        return;
+      }
       final ctrl = TextEditingController(text: doc.content);
       ctrl.addListener(() {
-        if (mounted) widget.onPin(assetId);
+        if (mounted && widget.projectId == reqProjectId) widget.onPin(assetId);
       });
       setState(() {
         _editors[assetId] = ctrl;
@@ -161,7 +185,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         _error = null;
       });
     } catch (err) {
-      if (mounted) {
+      if (mounted && widget.projectId == reqProjectId) {
         setState(() => _error = err.toString());
       }
     } finally {

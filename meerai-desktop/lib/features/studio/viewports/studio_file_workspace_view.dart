@@ -12,6 +12,7 @@ import '../../../api/studio_api_client.dart';
 import '../../../bridge/rust_bridge.dart';
 import '../../../shell/ide_launcher.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/syntax_highlight_cache.dart';
 import '../../../ui/shared/workspace_bundles.dart';
 import '../../../ui/shared/workspace_file_operations.dart';
 import '../../../ui/shared/workspace_files_panel.dart';
@@ -241,6 +242,8 @@ bool _hasWebPreview(StudioFileKind kind) => switch (kind) {
   _ => false,
 };
 
+enum _BufferIoState { idle, loading, saving }
+
 class _FileBuffer {
   _FileBuffer({
     required this.relPath,
@@ -260,12 +263,13 @@ class _FileBuffer {
   String? localAbsolutePath;
   bool isBinary = false;
   String? loadError;
-  bool loading = false;
-  bool saving = false;
+  _BufferIoState ioState = _BufferIoState.idle;
   bool externalChangeDetected = false;
   bool suppressDirtyNotify = false;
   final Map<int, List<({String kind, String text})>> highlightCache = {};
 
+  bool get loading => ioState == _BufferIoState.loading;
+  bool get saving => ioState == _BufferIoState.saving;
   bool get isDirty => controller.text != originalContent;
 }
 
@@ -451,6 +455,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
     bool notifyStart = true,
   }) async {
     if (_loadingPaths.contains(relPath)) return;
+    final projectId = widget.project.id;
     final buf = _ensureBuffer(relPath);
     if (force) {
       buf.externalChangeDetected = false;
@@ -459,8 +464,13 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       _bundleCache.clear();
     }
     _loadingPaths.add(relPath);
-    buf.loading = true;
+    buf.ioState = _BufferIoState.loading;
     if (notifyStart && mounted) setState(() {});
+
+    bool isStale() =>
+        !mounted ||
+        widget.project.id != projectId ||
+        !identical(_buffers[relPath], buf);
 
     try {
       final root = widget.project.rootPath.trim();
@@ -477,7 +487,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
         if (stat.type == FileSystemEntityType.notFound) {
           throw StateError('File not found: $relPath');
         }
-        if (!mounted) return;
+        if (isStale()) return;
         buf.localAbsolutePath = resolved;
         buf.sizeBytes = stat.size;
         buf.modifiedAt = stat.modified;
@@ -493,11 +503,16 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
         }
 
         final raf = await file.open();
-        final toRead = stat.size > _maxEditableBytes
-            ? _maxEditableBytes
-            : stat.size;
-        final bytes = await raf.read(toRead);
-        await raf.close();
+        final List<int> bytes;
+        try {
+          final toRead = stat.size > _maxEditableBytes
+              ? _maxEditableBytes
+              : stat.size;
+          bytes = await raf.read(toRead);
+        } finally {
+          await raf.close();
+        }
+        if (isStale()) return;
         final truncated = stat.size > _maxEditableBytes;
         final probeLen = bytes.length < _binaryProbeBytes
             ? bytes.length
@@ -526,11 +541,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
         final client = widget.controller.client;
         if (client != null && !truncated) {
           try {
-            final meta = await client.readProjectFile(
-              widget.project.id,
-              relPath,
-            );
-            if (mounted && meta.sha256 != null) {
+            final meta = await client.readProjectFile(projectId, relPath);
+            if (!isStale() && meta.sha256 != null) {
               buf.baseSha256 = meta.sha256;
             }
           } catch (_) {}
@@ -544,8 +556,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
           buf.loadError = null;
           return;
         }
-        final remote = await client.readProjectFile(widget.project.id, relPath);
-        if (!mounted) return;
+        final remote = await client.readProjectFile(projectId, relPath);
+        if (isStale()) return;
         buf.suppressDirtyNotify = true;
         buf.controller.text = remote.content;
         buf.originalContent = remote.content;
@@ -556,20 +568,26 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
         buf.suppressDirtyNotify = false;
       }
     } catch (err) {
-      if (!mounted) return;
+      if (isStale()) return;
       buf.loadError = err.toString();
     } finally {
       _loadingPaths.remove(relPath);
-      buf.loading = false;
+      if (identical(_buffers[relPath], buf)) {
+        buf.ioState = _BufferIoState.idle;
+      }
       if (mounted) setState(() {});
     }
   }
 
   Future<void> _saveBuffer(_FileBuffer buf) async {
-    if (buf.saving || buf.truncated || !_isTextEditableKind(buf.kind)) return;
+    if (buf.ioState != _BufferIoState.idle ||
+        buf.truncated ||
+        !_isTextEditableKind(buf.kind)) {
+      return;
+    }
     final nextContent = buf.controller.text;
     setState(() {
-      buf.saving = true;
+      buf.ioState = _BufferIoState.saving;
       _statusMessage = null;
       _statusIsError = false;
     });
@@ -635,7 +653,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       });
     } finally {
       if (mounted) {
-        setState(() => buf.saving = false);
+        setState(() => buf.ioState = _BufferIoState.idle);
       }
     }
   }
@@ -741,57 +759,15 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
     String lang,
     Color baseColor,
     bool isDark,
-  ) {
-    final activeBridge = widget.bridge ?? MeeraiRustBridge.instance;
-    if (!activeBridge.isNativeLoaded || line.isEmpty || lang.isEmpty) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-    var cached = buf.highlightCache[lineIndex];
-    if (cached == null) {
-      try {
-        final raw = activeBridge.highlightCode(lang, line);
-        final tokens = raw is List && raw.isNotEmpty
-            ? (raw.first is List ? raw.first as List : raw)
-            : const [];
-        final parsed = <({String kind, String text})>[];
-        for (final token in tokens) {
-          if (token is! Map) continue;
-          parsed.add((
-            kind: token['kind']?.toString() ?? 'plain',
-            text: token['text']?.toString() ?? '',
-          ));
-        }
-        cached = parsed;
-      } catch (_) {
-        cached = const [];
-      }
-      buf.highlightCache[lineIndex] = cached;
-    }
-    if (cached.isEmpty) {
-      return [
-        TextSpan(
-          text: line,
-          style: TextStyle(color: baseColor),
-        ),
-      ];
-    }
-    return [
-      for (final token in cached)
-        TextSpan(
-          text: token.text,
-          style: TextStyle(
-            color: token.kind == 'plain'
-                ? baseColor
-                : AppSyntaxColors.forKind(token.kind, dark: isDark),
-          ),
-        ),
-    ];
-  }
+  ) => highlightCodeLineSpans(
+    bridge: widget.bridge ?? MeeraiRustBridge.instance,
+    line: line,
+    lang: lang,
+    baseColor: baseColor,
+    isDark: isDark,
+    cache: buf.highlightCache,
+    lineIndex: lineIndex,
+  );
 
   Widget _buildEditor(_FileBuffer buf, AppColors colors) {
     if (buf.loading) {

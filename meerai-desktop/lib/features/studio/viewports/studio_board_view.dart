@@ -14,6 +14,7 @@ import '../../../ui/widgets/search_field.dart';
 import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
+import '../../../utils/coalesced_refresh.dart';
 import 'studio_board_widgets.dart';
 
 enum StudioBoardSortMode {
@@ -384,8 +385,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   StudioBoardSortMode _sortMode = StudioBoardSortMode.manual;
   bool _showFilters = false;
   bool _loading = false;
-  bool _fetching = false;
-  bool _reloadPending = false;
+  final CoalescedRefresh _boardRefresh = CoalescedRefresh();
   final Set<String> _startingCrIds = <String>{};
   final Set<String> _expandedCardIds = <String>{};
   String? _quickAddColumnId;
@@ -700,73 +700,71 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  Future<void> _load({bool silent = false}) async {
-    final client = widget.client;
-    if (client == null) return;
-    if (_fetching) {
-      _reloadPending = true;
-      return;
-    }
-    _fetching = true;
-    final showSpinner =
-        !silent || (_milestones.isEmpty && _changeRequests.isEmpty);
-    if (showSpinner) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-    final requestedProjectId = widget.projectId;
-    final requestedMilestoneId = _selectedMilestoneId;
-    try {
-      List<StudioBoardColumnInfo> columns = _columns;
-      try {
-        final fetchedCols = await client.listBoardColumns(requestedProjectId);
-        if (fetchedCols.isNotEmpty) {
-          columns = fetchedCols;
+  Future<void> _load({bool silent = false}) {
+    if (widget.client == null) return Future<void>.value();
+    var currentSilent = silent;
+    return _boardRefresh.trigger(
+      () async {
+        final client = widget.client;
+        if (client == null || !mounted) return;
+        final isSilent = currentSilent;
+        currentSilent = true;
+        final showSpinner =
+            !isSilent || (_milestones.isEmpty && _changeRequests.isEmpty);
+        if (showSpinner) {
+          setState(() {
+            _loading = true;
+            _error = null;
+          });
         }
-      } catch (_) {
-        columns = StudioBoardColumnInfo.defaultColumns;
-      }
-      final milestones = await client.listMilestones(requestedProjectId);
-      final effectiveMilestoneId =
-          requestedMilestoneId != null &&
-              milestones.any((m) => m.id == requestedMilestoneId)
-          ? requestedMilestoneId
-          : null;
-      List<StudioWorkerInfo> workers = _workers;
-      try {
-        workers = await client.listWorkers(requestedProjectId);
-      } catch (_) {
-        workers = const [];
-      }
-      final crs = await client.listChangeRequests(
-        requestedProjectId,
-        milestoneId: effectiveMilestoneId,
-      );
-      if (!mounted || widget.projectId != requestedProjectId) return;
-      setState(() {
-        _columns = columns;
-        _milestones = milestones;
-        _workers = workers;
-        _selectedMilestoneId = effectiveMilestoneId;
-        _changeRequests = crs;
-        _loading = false;
-        _error = null;
-      });
-    } catch (err) {
-      if (!mounted || widget.projectId != requestedProjectId) return;
-      setState(() {
-        _error = err.toString();
-        _loading = false;
-      });
-    } finally {
-      _fetching = false;
-      if (_reloadPending && mounted) {
-        _reloadPending = false;
-        unawaited(_load(silent: true));
-      }
-    }
+        final requestedProjectId = widget.projectId;
+        final requestedMilestoneId = _selectedMilestoneId;
+        try {
+          final metaResults = await Future.wait<Object>([
+            client
+                .listBoardColumns(requestedProjectId)
+                .then(
+                  (c) =>
+                      c.isNotEmpty ? c : StudioBoardColumnInfo.defaultColumns,
+                )
+                .catchError((Object _) => StudioBoardColumnInfo.defaultColumns),
+            client.listMilestones(requestedProjectId),
+            client
+                .listWorkers(requestedProjectId)
+                .catchError((Object _) => const <StudioWorkerInfo>[]),
+          ]);
+          final columns = metaResults[0] as List<StudioBoardColumnInfo>;
+          final milestones = metaResults[1] as List<StudioMilestoneInfo>;
+          final workers = metaResults[2] as List<StudioWorkerInfo>;
+          final effectiveMilestoneId =
+              requestedMilestoneId != null &&
+                  milestones.any((m) => m.id == requestedMilestoneId)
+              ? requestedMilestoneId
+              : null;
+          final crs = await client.listChangeRequests(
+            requestedProjectId,
+            milestoneId: effectiveMilestoneId,
+          );
+          if (!mounted || widget.projectId != requestedProjectId) return;
+          setState(() {
+            _columns = columns;
+            _milestones = milestones;
+            _workers = workers;
+            _selectedMilestoneId = effectiveMilestoneId;
+            _changeRequests = crs;
+            _loading = false;
+            _error = null;
+          });
+        } catch (err) {
+          if (!mounted || widget.projectId != requestedProjectId) return;
+          setState(() {
+            _error = err.toString();
+            _loading = false;
+          });
+        }
+      },
+      shouldContinue: () => mounted,
+    );
   }
 
   List<({String id, String label})> get _availableAgents {
@@ -1795,6 +1793,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
     if (cr.columnId != null && cr.columnId!.isNotEmpty) {
       await _updateCrStatus(cr, cr.status, columnId: '');
+      if (!mounted) return;
     }
     final isReqBlocked = cr.isRequirementBlocked;
     if (isReqBlocked &&

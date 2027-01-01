@@ -442,11 +442,11 @@ impl StdioTransport {
     }
 
     fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+        self.closed.load(Ordering::SeqCst)
     }
 
     fn invalidate(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.closed.store(true, Ordering::SeqCst);
         fail_all_pending(&self.pending, "MCP connection closed");
         if let Some(task) = self
             .reader_task
@@ -485,17 +485,17 @@ impl StdioTransport {
             ));
         };
         if let Err(error) = writer.write_all(line.as_bytes()).await {
-            self.closed.store(true, Ordering::Release);
+            self.closed.store(true, Ordering::SeqCst);
             fail_all_pending(&self.pending, &format!("write failed: {error}"));
             return Err(McpError::Transport(format!("write stdin: {error}")));
         }
         if let Err(error) = writer.write_all(b"\n").await {
-            self.closed.store(true, Ordering::Release);
+            self.closed.store(true, Ordering::SeqCst);
             fail_all_pending(&self.pending, &format!("write failed: {error}"));
             return Err(McpError::Transport(format!("write stdin: {error}")));
         }
         if let Err(error) = writer.flush().await {
-            self.closed.store(true, Ordering::Release);
+            self.closed.store(true, Ordering::SeqCst);
             fail_all_pending(&self.pending, &format!("flush failed: {error}"));
             return Err(McpError::Transport(format!("flush stdin: {error}")));
         }
@@ -507,11 +507,6 @@ impl StdioTransport {
         method: &str,
         params: Option<Value>,
     ) -> McpResult<JsonRpcResponse> {
-        if self.is_closed() {
-            return Err(McpError::Transport(
-                "MCP stdio transport closed".to_string(),
-            ));
-        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = JsonRpcRequest {
             jsonrpc: "2.0",
@@ -523,10 +518,15 @@ impl StdioTransport {
             .map_err(|error| McpError::Protocol(format!("encode request: {error}")))?;
 
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, tx);
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(McpError::Transport(
+                    "MCP stdio transport closed".to_string(),
+                ));
+            }
+            pending.insert(id, tx);
+        }
 
         if let Err(error) = self.send_raw(&payload).await {
             self.pending
@@ -607,7 +607,7 @@ async fn stdio_reader_loop<R: AsyncRead + Unpin>(
             Err(error) => break format!("MCP stdio read failed: {error}"),
         }
     };
-    closed.store(true, Ordering::Release);
+    closed.store(true, Ordering::SeqCst);
     fail_all_pending(&pending, &close_reason);
 }
 

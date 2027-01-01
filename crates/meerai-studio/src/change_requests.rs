@@ -37,6 +37,11 @@ struct CrRuntimeWork {
     thread_ids: Vec<String>,
 }
 
+enum QueueLogStyle {
+    Direct,
+    Prefixed,
+}
+
 pub fn unmet_cr_dependencies(
     all_crs: &[StudioChangeRequest],
     cr: &StudioChangeRequest,
@@ -1673,6 +1678,35 @@ impl StudioEngine {
         }
     }
 
+    fn queue_cr_decision(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        decided_by: &str,
+        reason: String,
+        log_style: QueueLogStyle,
+    ) -> Result<StudioCrScheduleOutcome, StudioError> {
+        let updated = self.update_change_request(
+            project_id,
+            cr_id,
+            StudioChangeRequestPatch {
+                status: Some(StudioChangeRequestStatus::Queued),
+                ..Default::default()
+            },
+        )?;
+        let log_msg = match log_style {
+            QueueLogStyle::Prefixed => format!("Queued: {reason}"),
+            QueueLogStyle::Direct => reason.clone(),
+        };
+        self.append_cr_log(project_id, &updated.id, "decision", decided_by, log_msg);
+        Ok(StudioCrScheduleOutcome {
+            change_request: updated,
+            decision: "queued".to_string(),
+            decided_by: decided_by.to_string(),
+            reason,
+        })
+    }
+
     pub async fn schedule_change_request(
         &self,
         project_id: &str,
@@ -1727,21 +1761,13 @@ impl StudioEngine {
                     "cannot start in parallel: {reason}"
                 )));
             }
-            let updated = self.update_change_request(
+            return self.queue_cr_decision(
                 project_id,
                 cr_id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::Queued),
-                    ..Default::default()
-                },
-            )?;
-            self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
-            return Ok(StudioCrScheduleOutcome {
-                change_request: updated,
-                decision: "queued".to_string(),
-                decided_by: "scheduler".to_string(),
+                "scheduler",
                 reason,
-            });
+                QueueLogStyle::Direct,
+            );
         }
 
         match schedule {
@@ -1786,21 +1812,7 @@ impl StudioEngine {
             }
             StudioCrScheduleMode::Queue => {
                 let reason = "Queued in To Do to run after ongoing ticket(s) complete".to_string();
-                let updated = self.update_change_request(
-                    project_id,
-                    cr_id,
-                    StudioChangeRequestPatch {
-                        status: Some(StudioChangeRequestStatus::Queued),
-                        ..Default::default()
-                    },
-                )?;
-                self.append_cr_log(project_id, &updated.id, "decision", "operator", &reason);
-                Ok(StudioCrScheduleOutcome {
-                    change_request: updated,
-                    decision: "queued".to_string(),
-                    decided_by: "operator".to_string(),
-                    reason,
-                })
+                self.queue_cr_decision(project_id, cr_id, "operator", reason, QueueLogStyle::Direct)
             }
             StudioCrScheduleMode::Auto => {
                 let explicit_mode = requested_mode
@@ -1822,27 +1834,13 @@ impl StudioEngine {
                             "Owned paths overlap with unapplied ticket(s): {}",
                             format_cr_labels(&overlapping_holders)
                         );
-                        let updated = self.update_change_request(
+                        return self.queue_cr_decision(
                             project_id,
                             cr_id,
-                            StudioChangeRequestPatch {
-                                status: Some(StudioChangeRequestStatus::Queued),
-                                ..Default::default()
-                            },
-                        )?;
-                        self.append_cr_log(
-                            project_id,
-                            &updated.id,
-                            "decision",
                             "scheduler",
-                            format!("Queued: {reason}"),
-                        );
-                        return Ok(StudioCrScheduleOutcome {
-                            change_request: updated,
-                            decision: "queued".to_string(),
-                            decided_by: "scheduler".to_string(),
                             reason,
-                        });
+                            QueueLogStyle::Prefixed,
+                        );
                     }
                     let open_for_direct: Vec<StudioChangeRequest> = scope_holders
                         .iter()
@@ -1859,27 +1857,13 @@ impl StudioEngine {
                             "checkpoint_direct cannot start while unapplied ticket(s) ({}) are open in this repo; switch to git_worktree or apply/revert open ticket(s) first",
                             format_cr_labels(&open_for_direct)
                         );
-                        let updated = self.update_change_request(
+                        return self.queue_cr_decision(
                             project_id,
                             cr_id,
-                            StudioChangeRequestPatch {
-                                status: Some(StudioChangeRequestStatus::Queued),
-                                ..Default::default()
-                            },
-                        )?;
-                        self.append_cr_log(
-                            project_id,
-                            &updated.id,
-                            "decision",
                             "scheduler",
-                            format!("Queued: {reason}"),
-                        );
-                        return Ok(StudioCrScheduleOutcome {
-                            change_request: updated,
-                            decision: "queued".to_string(),
-                            decided_by: "scheduler".to_string(),
                             reason,
-                        });
+                            QueueLogStyle::Prefixed,
+                        );
                     }
                     if let Some(m) = explicit_mode {
                         let clamped =
@@ -1934,27 +1918,13 @@ impl StudioEngine {
                 if ongoing.len() >= MAX_PARALLEL_CRS {
                     let reason =
                         format!("Max parallel limit reached ({MAX_PARALLEL_CRS}); queued in To Do");
-                    let updated = self.update_change_request(
+                    return self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(
-                        project_id,
-                        &updated.id,
-                        "decision",
                         "scheduler",
-                        format!("Queued: {reason}"),
-                    );
-                    return Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by: "scheduler".to_string(),
                         reason,
-                    });
+                        QueueLogStyle::Prefixed,
+                    );
                 }
 
                 if has_overlapping_owned_paths(&cr, &scope_holders) {
@@ -1975,27 +1945,13 @@ impl StudioEngine {
                             format_cr_labels(&overlapping_holders)
                         )
                     };
-                    let updated = self.update_change_request(
+                    return self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(
-                        project_id,
-                        &updated.id,
-                        "decision",
                         "scheduler",
-                        format!("Queued: {reason}"),
-                    );
-                    return Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by: "scheduler".to_string(),
                         reason,
-                    });
+                        QueueLogStyle::Prefixed,
+                    );
                 }
 
                 if explicit_mode == Some(StudioExecutionMode::CheckpointDirect)
@@ -2012,74 +1968,38 @@ impl StudioEngine {
                         "checkpoint_direct cannot start while unapplied ticket(s) ({}) are open in this repo; switch to git_worktree or apply/revert open ticket(s) first",
                         format_cr_labels(&open_for_direct)
                     );
-                    let updated = self.update_change_request(
+                    return self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(
-                        project_id,
-                        &updated.id,
-                        "decision",
                         "scheduler",
-                        format!("Queued: {reason}"),
-                    );
-                    return Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by: "scheduler".to_string(),
                         reason,
-                    });
+                        QueueLogStyle::Prefixed,
+                    );
                 }
 
                 if !env.can_use_worktree() {
                     let reason =
                         "Cannot run in parallel without a committed Git repository".to_string();
-                    let updated = self.update_change_request(
+                    return self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(
-                        project_id,
-                        &updated.id,
-                        "decision",
                         "scheduler",
-                        format!("Queued: {reason}"),
-                    );
-                    return Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by: "scheduler".to_string(),
                         reason,
-                    });
+                        QueueLogStyle::Prefixed,
+                    );
                 }
 
                 if explicit_mode == Some(StudioExecutionMode::CheckpointDirect) {
                     let reason =
                         "Queued: checkpoint_direct cannot run in parallel with ongoing ticket(s)"
                             .to_string();
-                    let updated = self.update_change_request(
+                    return self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
-                    return Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by: "scheduler".to_string(),
+                        "scheduler",
                         reason,
-                    });
+                        QueueLogStyle::Direct,
+                    );
                 }
 
                 if has_disjoint_owned_paths(&cr, &ongoing) {
@@ -2158,27 +2078,13 @@ impl StudioEngine {
                         reason,
                     })
                 } else {
-                    let updated = self.update_change_request(
+                    self.queue_cr_decision(
                         project_id,
                         cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::Queued),
-                            ..Default::default()
-                        },
-                    )?;
-                    self.append_cr_log(
-                        project_id,
-                        &updated.id,
-                        "decision",
                         &decided_by,
-                        format!("Queued: {reason}"),
-                    );
-                    Ok(StudioCrScheduleOutcome {
-                        change_request: updated,
-                        decision: "queued".to_string(),
-                        decided_by,
                         reason,
-                    })
+                        QueueLogStyle::Prefixed,
+                    )
                 }
             }
         }

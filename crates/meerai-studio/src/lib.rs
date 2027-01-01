@@ -156,7 +156,8 @@ pub use meerai_studio_core::sprite::{
 pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
 pub use migrate::{
     StudioMigrateOptions, StudioMigrationAction, StudioMigrationItem, StudioMigrationItemKind,
-    StudioMigrationReport,
+    StudioMigrationReport, StudioTemplateFileDetail, StudioTemplateFileStatus,
+    StudioTemplateFileSummary, StudioTemplateInspection,
 };
 pub use repos::{
     BindStudioRepoInput, StudioCrossRepoTicketLink, StudioProjectRepoView, StudioRepoGraph,

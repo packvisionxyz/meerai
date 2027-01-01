@@ -91,7 +91,6 @@ pub use hub::HUB_SESSION_HEADER;
 use memory::*;
 use models::*;
 use prompts::*;
-use providers::*;
 use respond::*;
 use sessions::*;
 use settings::*;
@@ -1245,6 +1244,21 @@ async fn dispatch_privileged_route(
         return unauthorized_response("authentication required for privileged routes");
     }
 
+    let req = match providers::try_dispatch_provider_route(
+        state,
+        &state.opener,
+        &state.registry,
+        providers::ProviderRouteStyle::Agent,
+        method,
+        path,
+        req,
+    )
+    .await
+    {
+        Ok(resp) => return resp,
+        Err(req) => req,
+    };
+
     match *method {
         Method::GET => {
             match path {
@@ -1257,22 +1271,6 @@ async fn dispatch_privileged_route(
                 "/api/workspace/changes" => return handle_workspace_changes(state).await,
                 "/api/workspace/diff" => return handle_workspace_diff(state, &req).await,
                 "/api/workspace/reveal" => return handle_workspace_reveal(state).await,
-                "/api/providers" => return handle_get_providers(state).await,
-                "/api/providers/llama-cpp/server" => {
-                    return handle_get_llama_server_status_with(&state.opener).await;
-                }
-                "/api/providers/mlx/server" => {
-                    return handle_get_mlx_server_status_with(&state.opener).await;
-                }
-                "/api/providers/llama-cpp/config" => {
-                    return handle_get_llama_server_config_with(&state.opener).await;
-                }
-                "/api/providers/llama-cpp/hf-download" | "/api/hf/download" => {
-                    return handle_get_hf_download_status_with(&state.opener).await;
-                }
-                "/api/hf/models" => {
-                    return handle_get_hf_models_with(&state.opener).await;
-                }
                 "/api/memories" => return handle_memories(state, &req).await,
                 "/api/routes" => return handle_routes(state).await,
                 "/api/packs" => return handle_packs(state).await,
@@ -1301,20 +1299,8 @@ async fn dispatch_privileged_route(
             if let Some(raw_id) = extract_single_memory_id(path) {
                 return handle_delete_memory(state, raw_id).await;
             }
-            if let Some(pid) = extract_provider_action(path, "credential") {
-                return handle_remove_credential(state, pid).await;
-            }
-            if let Some(pid) = extract_single_provider_id(path) {
-                return handle_delete_custom_provider(state, pid).await;
-            }
             not_found()
         }
-        Method::PUT => match path {
-            "/api/defaults/model" => {
-                handle_set_default_model_with(&state.opener, &state.registry, req).await
-            }
-            _ => not_found(),
-        },
         Method::POST => {
             match path {
                 "/api/workspace/stage" => return handle_workspace_stage(state, req).await,
@@ -1323,116 +1309,6 @@ async fn dispatch_privileged_route(
                 "/api/reload" => {
                     drain_body(req.into_body()).await;
                     return handle_reload(state).await;
-                }
-                "/api/providers/custom" => return handle_save_custom_provider(state, req).await,
-                "/api/providers/llama-cpp/config/model" => {
-                    let resp =
-                        handle_upsert_llama_server_model_with(&state.opener, &state.registry, req)
-                            .await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/config/model/remove" => {
-                    let resp =
-                        handle_remove_llama_server_model_with(&state.opener, &state.registry, req)
-                            .await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/config" => {
-                    let resp =
-                        handle_save_llama_server_config_with(&state.opener, &state.registry, req)
-                            .await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/server/start" => {
-                    drain_body(req.into_body()).await;
-                    let resp = handle_start_llama_server_with(&state.opener, &state.registry).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/server/stop" => {
-                    drain_body(req.into_body()).await;
-                    let resp = handle_stop_llama_server_with(&state.opener, &state.registry).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/mlx/server/start" => {
-                    let resp =
-                        handle_start_mlx_server_with(&state.opener, &state.registry, req).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/mlx/server/stop" => {
-                    drain_body(req.into_body()).await;
-                    let resp = handle_stop_mlx_server_with(&state.opener, &state.registry).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/cache" => {
-                    let resp =
-                        handle_set_llama_server_cache_dir_with(&state.opener, &state.registry, req)
-                            .await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/cache/clean" => {
-                    drain_body(req.into_body()).await;
-                    let resp =
-                        handle_clean_llama_server_cache_with(&state.opener, &state.registry).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/hf-download" | "/api/hf/download" => {
-                    let resp =
-                        handle_start_hf_download_with(&state.opener, &state.registry, req).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/providers/llama-cpp/hf-download/cancel" | "/api/hf/download/cancel" => {
-                    drain_body(req.into_body()).await;
-                    let resp = handle_cancel_hf_download_with(&state.opener, &state.registry).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/hf/config" => {
-                    let resp =
-                        handle_set_hf_download_dir_with(&state.opener, &state.registry, req).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
-                }
-                "/api/hf/models/delete" => {
-                    let resp =
-                        handle_delete_hf_model_with(&state.opener, &state.registry, req).await;
-                    if resp.status().is_success() {
-                        state.emit_all_providers_updated();
-                    }
-                    return resp;
                 }
                 "/api/mcp/auth/start" => return handle_mcp_auth_start(state, req).await,
                 "/api/mcp/auth/complete" => return handle_mcp_auth_complete(state, req).await,
@@ -1451,42 +1327,6 @@ async fn dispatch_privileged_route(
             }
             if let Some(raw_id) = extract_session_action(path, "workspace") {
                 return handle_switch_workspace(state, raw_id, req).await;
-            }
-            if let Some(pid) = extract_provider_action(path, "api-key") {
-                return handle_set_api_key(state, pid, req).await;
-            }
-            if let Some(pid) = extract_provider_action(path, "base-url") {
-                let resp = handle_set_base_url(state, pid, req).await;
-                if resp.status().is_success() && matches!(pid, "llama-cpp" | "mlx") {
-                    state.emit_all_providers_updated();
-                }
-                return resp;
-            }
-            if let Some(pid) = extract_provider_action(path, "extension") {
-                return handle_set_provider_extension(state, pid, req).await;
-            }
-            if let Some(pid) = extract_provider_action(path, "context-window") {
-                return handle_set_model_context_window(state, pid, req).await;
-            }
-            if let Some(pid) = extract_provider_action(path, "probe") {
-                drain_body(req.into_body()).await;
-                let resp =
-                    handle_probe_provider_models_with(&state.opener, &state.registry, pid).await;
-                if resp.status().is_success() && matches!(pid, "llama-cpp" | "mlx") {
-                    state.emit_all_providers_updated();
-                }
-                return resp;
-            }
-            if let Some(pid) = extract_provider_action(path, "chatgpt/start") {
-                drain_body(req.into_body()).await;
-                return handle_chatgpt_start(state, pid).await;
-            }
-            if let Some((pid, attempt)) = extract_provider_chatgpt_action(path, "paste") {
-                return handle_chatgpt_paste(state, pid, attempt, req).await;
-            }
-            if let Some((pid, attempt)) = extract_provider_chatgpt_action(path, "cancel") {
-                drain_body(req.into_body()).await;
-                return handle_chatgpt_cancel(state, pid, attempt);
             }
             if let Some(raw_id) = extract_session_action(path, "open") {
                 drain_body(req.into_body()).await;

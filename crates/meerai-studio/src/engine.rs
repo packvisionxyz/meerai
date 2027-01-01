@@ -21,7 +21,7 @@ use tokio::sync::broadcast;
 use crate::error::StudioError;
 use crate::scaffold::{
     StudioGitAuthor, ensure_scaffold_files, manifest_path, new_project_id, read_manifest_sha256,
-    template_version_for, write_file_atomic,
+    render_workers_guide, template_version_for, write_file_atomic,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 128;
@@ -491,56 +491,33 @@ impl StudioEngine {
         let cwd = std::fs::canonicalize(root)?;
         let cmd_str = command.to_string();
         let env_map = self.project_shell_env(project_id);
-        let output =
-            tokio::task::spawn_blocking(move || -> Result<std::process::Output, StudioError> {
-                use std::process::{Command, Stdio};
-                let mut proc = if cfg!(windows) {
-                    let mut c = Command::new("cmd");
-                    c.args(["/C", &cmd_str]);
-                    c
-                } else {
-                    let mut c = Command::new("sh");
-                    c.args(["-c", &cmd_str]);
-                    c
-                };
-                proc.current_dir(&cwd)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                for (k, v) in env_map {
-                    proc.env(k, v);
-                }
-                let mut child = proc.spawn().map_err(|e| {
-                    StudioError::Io(format!("failed to start preview build '{cmd_str}': {e}"))
-                })?;
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => {
-                            return child.wait_with_output().map_err(|e| {
-                                StudioError::Io(format!("failed to read preview build output: {e}"))
-                            });
-                        }
-                        Ok(None) => {
-                            if std::time::Instant::now() >= deadline {
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                return Err(StudioError::Io(format!(
-                                    "preview build '{cmd_str}' timed out after 300s"
-                                )));
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                        Err(e) => {
-                            return Err(StudioError::Io(format!(
-                                "failed while waiting for preview build: {e}"
-                            )));
-                        }
-                    }
-                }
-            })
-            .await
-            .map_err(|e| StudioError::Io(format!("preview build task failed: {e}")))??;
+        let mut proc = if cfg!(windows) {
+            let mut c = tokio::process::Command::new("cmd");
+            c.args(["/C", &cmd_str]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.args(["-c", &cmd_str]);
+            c
+        };
+        proc.current_dir(&cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        for (k, v) in env_map {
+            proc.env(k, v);
+        }
+        let child = proc.spawn().map_err(|e| {
+            StudioError::Io(format!("failed to start preview build '{cmd_str}': {e}"))
+        })?;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            child.wait_with_output(),
+        )
+        .await
+        .map_err(|_| StudioError::Io(format!("preview build '{cmd_str}' timed out after 300s")))?
+        .map_err(|e| StudioError::Io(format!("failed to read preview build output: {e}")))?;
         if output.status.success() {
             return Ok(());
         }
@@ -656,19 +633,33 @@ impl StudioEngine {
         let server = crate::browser::LoopbackStaticServer::start(serve_root).await?;
         let port = server.port;
         let started_at_ms = meerai_core::env::now_millis() as i64;
-        self.inner
+        let mut servers = self
+            .inner
             .preview_servers
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                project_id.to_string(),
-                ActivePreviewServer {
-                    dir_rel: dir_rel.clone(),
-                    port,
-                    started_at_ms,
-                    _server: server,
-                },
-            );
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = servers.get(project_id)
+            && existing.dir_rel == dir_rel
+        {
+            return Ok(StudioLivePreviewStatus {
+                running: true,
+                url: Some(format!("http://127.0.0.1:{}/", existing.port)),
+                dir: Some(existing.dir_rel.clone()),
+                available_dirs,
+                build_command,
+                started_at_ms: Some(existing.started_at_ms),
+            });
+        }
+        servers.insert(
+            project_id.to_string(),
+            ActivePreviewServer {
+                dir_rel: dir_rel.clone(),
+                port,
+                started_at_ms,
+                _server: server,
+            },
+        );
+        drop(servers);
         Ok(StudioLivePreviewStatus {
             running: true,
             url: Some(format!("http://127.0.0.1:{port}/")),
@@ -1352,6 +1343,7 @@ impl StudioEngine {
         }
         let manifest = parse_manifest(raw_jsonc)?;
         write_file_atomic(&path, raw_jsonc.as_bytes())?;
+        sync_workers_guide_if_present(&root, &manifest.modules);
         let sha256 = sha256_hex(raw_jsonc.as_bytes());
         let modules = manifest
             .modules
@@ -1478,6 +1470,7 @@ impl StudioEngine {
             manifest.modules = deduped.iter().copied().map(module_to_id).collect();
             let rendered = render_manifest_jsonc(&manifest)?;
             write_file_atomic(&path, rendered.as_bytes())?;
+            sync_workers_guide_if_present(&root, &manifest.modules);
             next_sha = Some(sha256_hex(rendered.as_bytes()));
         } else if base_sha256.is_some() {
             return Err(StudioError::Conflict(
@@ -1506,6 +1499,18 @@ impl StudioEngine {
     pub async fn shutdown_wait(&self) {
         self.inner.stop_background_tasks();
     }
+}
+
+fn sync_workers_guide_if_present(root: &Path, modules: &[StudioModuleId]) {
+    let guide_path = root.join("docs/WORKERS_GUIDE.md");
+    if !guide_path.is_file() && !root.join("docs").is_dir() {
+        return;
+    }
+    let expected = render_workers_guide(modules);
+    if fs::read_to_string(&guide_path).ok().as_deref() == Some(expected.as_str()) {
+        return;
+    }
+    let _ = write_file_atomic(&guide_path, expected.as_bytes());
 }
 
 fn kind_to_id(kind: StudioKind) -> StudioKindId {

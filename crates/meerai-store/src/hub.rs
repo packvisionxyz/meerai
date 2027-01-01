@@ -10,32 +10,6 @@ use crate::hub_permissions::HubAgentCapabilities;
 
 const HUB_WORKSPACES_KEY: &str = "hub_workspaces";
 
-macro_rules! string_enum {
-    ($(#[$enum_meta:meta])* $name:ident { $($(#[$var_meta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
-        $(#[$enum_meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum $name {
-            $($(#[$var_meta])* $variant),+
-        }
-
-        impl $name {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text),+
-                }
-            }
-
-            pub fn parse(raw: &str) -> Result<Self> {
-                match raw.trim().to_ascii_lowercase().as_str() {
-                    $($text => Ok(Self::$variant),)+
-                    other => bail!("invalid {}: {other}", stringify!($name)),
-                }
-            }
-        }
-    };
-}
-
 string_enum!(HubAgentRole {
     Orchestrator => "orchestrator",
     Worker => "worker",

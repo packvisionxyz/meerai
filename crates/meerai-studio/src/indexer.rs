@@ -1009,52 +1009,109 @@ fn classify_asset_kind(rel_path: &str) -> Option<StudioAssetKind> {
     }
 }
 
-fn inspect_asset(
-    kind: StudioAssetKind,
-    rel_path: &str,
-    bytes: &[u8],
-) -> (
+type InspectOutcome = (
     String,
     String,
     StudioParseState,
     Vec<(String, StudioEdgeRelation)>,
-) {
-    let mut edges = Vec::new();
+);
+
+fn inspect_err(
+    err: impl std::fmt::Display,
+    edges: Vec<(String, StudioEdgeRelation)>,
+) -> InspectOutcome {
+    (
+        "{}".to_string(),
+        serde_json::json!([err.to_string()]).to_string(),
+        StudioParseState::Error,
+        edges,
+    )
+}
+
+fn inspect_json_ok(
+    summary: String,
+    diags: String,
+    state: StudioParseState,
+    edges: Vec<(String, StudioEdgeRelation)>,
+) -> InspectOutcome {
+    (summary, diags, state, edges)
+}
+
+fn inspect_bytes_ok<T: serde::Serialize, E: std::fmt::Display>(
+    res: Result<T, E>,
+    edges: Vec<(String, StudioEdgeRelation)>,
+) -> InspectOutcome {
+    match res {
+        Ok(info) => inspect_json_ok(
+            serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+            "[]".to_string(),
+            StudioParseState::Ok,
+            edges,
+        ),
+        Err(err) => inspect_err(err, edges),
+    }
+}
+
+fn inspect_utf8<T, E: std::fmt::Display>(
+    bytes: &[u8],
+    edges: Vec<(String, StudioEdgeRelation)>,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+    map_ok: impl FnOnce(T, Vec<(String, StudioEdgeRelation)>) -> InspectOutcome,
+) -> InspectOutcome {
+    match std::str::from_utf8(bytes)
+        .map_err(|_| "invalid UTF-8".to_string())
+        .and_then(|s| parse(s).map_err(|e| e.to_string()))
+    {
+        Ok(val) => map_ok(val, edges),
+        Err(err) => inspect_err(err, edges),
+    }
+}
+
+fn inspect_utf8_ok<T: serde::Serialize, E: std::fmt::Display>(
+    bytes: &[u8],
+    edges: Vec<(String, StudioEdgeRelation)>,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> InspectOutcome {
+    inspect_utf8(bytes, edges, parse, |info, edges| {
+        inspect_json_ok(
+            serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+            "[]".to_string(),
+            StudioParseState::Ok,
+            edges,
+        )
+    })
+}
+
+fn inspect_utf8_warnings<T: serde::Serialize, E: std::fmt::Display>(
+    bytes: &[u8],
+    edges: Vec<(String, StudioEdgeRelation)>,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+    warnings: impl FnOnce(&T) -> &[String],
+) -> InspectOutcome {
+    inspect_utf8(bytes, edges, parse, |info, edges| {
+        let w = warnings(&info);
+        let state = if w.is_empty() {
+            StudioParseState::Ok
+        } else {
+            StudioParseState::Warning
+        };
+        inspect_json_ok(
+            serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+            serde_json::to_string(w).unwrap_or_else(|_| "[]".to_string()),
+            state,
+            edges,
+        )
+    })
+}
+
+fn inspect_asset(kind: StudioAssetKind, rel_path: &str, bytes: &[u8]) -> InspectOutcome {
+    let edges = Vec::new();
     match kind {
         StudioAssetKind::Model3d if rel_path.ends_with(".glb") => {
-            match meerai_studio_render::inspect_glb(bytes) {
-                Ok(info) => (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    "[]".to_string(),
-                    StudioParseState::Ok,
-                    edges,
-                ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err.to_string()]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
-            }
+            inspect_bytes_ok(meerai_studio_render::inspect_glb(bytes), edges)
         }
         StudioAssetKind::Model3d if rel_path.ends_with(".obj") => {
-            match std::str::from_utf8(bytes)
-                .map_err(|_| "invalid UTF-8".to_string())
-                .and_then(|s| meerai_studio_render::inspect_obj(s).map_err(|e| e.to_string()))
-            {
-                Ok(info) => (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    "[]".to_string(),
-                    StudioParseState::Ok,
-                    edges,
-                ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
-            }
+            inspect_utf8_ok(bytes, edges, meerai_studio_render::inspect_obj)
         }
         StudioAssetKind::GaussianSplat => {
             let fmt = if rel_path.ends_with(".spz") {
@@ -1062,24 +1119,14 @@ fn inspect_asset(
             } else {
                 "ply"
             };
-            match meerai_studio_render::inspect_gaussian_splat(fmt, bytes) {
-                Ok(info) => (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    "[]".to_string(),
-                    StudioParseState::Ok,
-                    edges,
-                ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err.to_string()]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
-            }
+            inspect_bytes_ok(
+                meerai_studio_render::inspect_gaussian_splat(fmt, bytes),
+                edges,
+            )
         }
         StudioAssetKind::Texture | StudioAssetKind::Concept if rel_path.ends_with(".png") => {
             match inspect_png_header(bytes) {
-                Ok(info) => (
+                Ok(info) => inspect_json_ok(
                     serde_json::json!({
                         "width": info.width,
                         "height": info.height,
@@ -1091,93 +1138,63 @@ fn inspect_asset(
                     StudioParseState::Ok,
                     edges,
                 ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err.to_string()]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
+                Err(err) => inspect_err(err, edges),
             }
         }
         StudioAssetKind::Timeline if rel_path.ends_with(".timeline.json") => {
-            match std::str::from_utf8(bytes)
-                .map_err(|_| "invalid UTF-8".to_string())
-                .and_then(|s| parse_timeline(s).map_err(|e| e.to_string()))
-            {
-                Ok(doc) => {
-                    for track in &doc.tracks {
-                        for clip in &track.clips {
-                            edges.push((
-                                clip.asset_rel_path.clone(),
-                                StudioEdgeRelation::TimelineClip,
-                            ));
-                        }
+            inspect_utf8(bytes, edges, parse_timeline, |doc, mut edges| {
+                for track in &doc.tracks {
+                    for clip in &track.clips {
+                        edges.push((
+                            clip.asset_rel_path.clone(),
+                            StudioEdgeRelation::TimelineClip,
+                        ));
                     }
-                    (
-                        serde_json::json!({
-                            "id": doc.id,
-                            "fps": doc.fps,
-                            "durationMs": doc.duration_ms,
-                            "trackCount": doc.tracks.len(),
-                        })
-                        .to_string(),
-                        "[]".to_string(),
-                        StudioParseState::Ok,
-                        edges,
-                    )
                 }
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err]).to_string(),
-                    StudioParseState::Error,
+                inspect_json_ok(
+                    serde_json::json!({
+                        "id": doc.id,
+                        "fps": doc.fps,
+                        "durationMs": doc.duration_ms,
+                        "trackCount": doc.tracks.len(),
+                    })
+                    .to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
                     edges,
-                ),
-            }
+                )
+            })
         }
         StudioAssetKind::AgentFlow | StudioAssetKind::AnimSm | StudioAssetKind::Dialogue => {
-            match std::str::from_utf8(bytes)
-                .map_err(|_| "invalid UTF-8".to_string())
-                .and_then(|s| parse_graph(s).map_err(|e| e.to_string()))
-            {
-                Ok(graph) => {
-                    let report = validate_graph(&graph);
-                    for node in &graph.nodes {
-                        if let Some(asset_ref) = node.asset_ref.as_deref() {
-                            edges.push((asset_ref.to_string(), StudioEdgeRelation::AnimRef));
-                        }
+            inspect_utf8(bytes, edges, parse_graph, |graph, mut edges| {
+                let report = validate_graph(&graph);
+                for node in &graph.nodes {
+                    if let Some(asset_ref) = node.asset_ref.as_deref() {
+                        edges.push((asset_ref.to_string(), StudioEdgeRelation::AnimRef));
                     }
-                    let state = if report.valid {
-                        StudioParseState::Ok
-                    } else {
-                        StudioParseState::Warning
-                    };
-                    (
-                        serde_json::json!({
-                            "id": graph.id,
-                            "nodeCount": graph.nodes.len(),
-                            "edgeCount": graph.edges.len(),
-                            "hasCycle": report.has_cycle,
-                        })
-                        .to_string(),
-                        serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
-                        state,
-                        edges,
-                    )
                 }
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err]).to_string(),
-                    StudioParseState::Error,
+                let state = if report.valid {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                };
+                inspect_json_ok(
+                    serde_json::json!({
+                        "id": graph.id,
+                        "nodeCount": graph.nodes.len(),
+                        "edgeCount": graph.edges.len(),
+                        "hasCycle": report.has_cycle,
+                    })
+                    .to_string(),
+                    serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
+                    state,
                     edges,
-                ),
-            }
+                )
+            })
         }
         StudioAssetKind::Sprite if rel_path.ends_with(".aseprite.json") => {
-            match std::str::from_utf8(bytes)
-                .map_err(|_| "invalid UTF-8".to_string())
-                .and_then(|s| parse_aseprite_json(s).map_err(|e| e.to_string()))
-            {
-                Ok(summary) => (
+            inspect_utf8(bytes, edges, parse_aseprite_json, |summary, edges| {
+                inspect_json_ok(
                     serde_json::json!({
                         "frameCount": summary.frames.len(),
                         "tagCount": summary.tags.len(),
@@ -1186,152 +1203,97 @@ fn inspect_asset(
                     "[]".to_string(),
                     StudioParseState::Ok,
                     edges,
-                ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
-            }
+                )
+            })
         }
         StudioAssetKind::Constitution if rel_path.ends_with(".jsonc") => {
             if let Ok(s) = std::str::from_utf8(bytes) {
                 let _ = parse_manifest(s);
             }
-            (
+            inspect_json_ok(
                 "{}".to_string(),
                 "[]".to_string(),
                 StudioParseState::Ok,
                 edges,
             )
         }
-        StudioAssetKind::PromptSpec => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_prompt_yaml(s).map_err(|e| e.to_string()))
-        {
-            Ok(spec) => (
-                serde_json::json!({
-                    "id": spec.id,
-                    "name": spec.name,
-                    "variableCount": spec.variables.len(),
-                    "hasSchema": spec.output_schema.is_some(),
-                })
-                .to_string(),
-                "[]".to_string(),
-                StudioParseState::Ok,
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::EvalSuite => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_eval_suite(s).map_err(|e| e.to_string()))
-        {
-            Ok(suite) => (
-                serde_json::json!({
-                    "id": suite.id,
-                    "testCount": suite.tests.len(),
-                    "maxEvalCostUsd": suite.max_eval_cost_usd,
-                })
-                .to_string(),
-                "[]".to_string(),
-                StudioParseState::Ok,
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::OtelTrace => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_otel_trace(s).map_err(|e| e.to_string()))
-        {
-            Ok(trace) => {
+        StudioAssetKind::PromptSpec => {
+            inspect_utf8(bytes, edges, parse_prompt_yaml, |spec, edges| {
+                inspect_json_ok(
+                    serde_json::json!({
+                        "id": spec.id,
+                        "name": spec.name,
+                        "variableCount": spec.variables.len(),
+                        "hasSchema": spec.output_schema.is_some(),
+                    })
+                    .to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                )
+            })
+        }
+        StudioAssetKind::EvalSuite => {
+            inspect_utf8(bytes, edges, parse_eval_suite, |suite, edges| {
+                inspect_json_ok(
+                    serde_json::json!({
+                        "id": suite.id,
+                        "testCount": suite.tests.len(),
+                        "maxEvalCostUsd": suite.max_eval_cost_usd,
+                    })
+                    .to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                )
+            })
+        }
+        StudioAssetKind::OtelTrace => {
+            inspect_utf8(bytes, edges, parse_otel_trace, |trace, edges| {
                 let summary = summarize_otel_trace(&trace);
-                (
+                inspect_json_ok(
                     serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_string()),
                     "[]".to_string(),
                     StudioParseState::Ok,
                     edges,
                 )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
+            })
+        }
+        StudioAssetKind::A2aCard => inspect_utf8(bytes, edges, parse_a2a_card, |card, edges| {
+            let report = validate_a2a_card(&card);
+            let state = if report.valid {
+                StudioParseState::Ok
+            } else {
+                StudioParseState::Warning
+            };
+            inspect_json_ok(
+                serde_json::json!({
+                    "name": card.name,
+                    "version": card.version,
+                    "skillCount": card.skills.len(),
+                })
+                .to_string(),
+                serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
+                state,
                 edges,
-            ),
-        },
-        StudioAssetKind::A2aCard => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_a2a_card(s).map_err(|e| e.to_string()))
-        {
-            Ok(card) => {
-                let report = validate_a2a_card(&card);
-                let state = if report.valid {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                (
-                    serde_json::json!({
-                        "name": card.name,
-                        "version": card.version,
-                        "skillCount": card.skills.len(),
-                    })
-                    .to_string(),
-                    serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
+            )
+        }),
+        StudioAssetKind::McpSpec => inspect_utf8(bytes, edges, parse_mcp_spec, |spec, edges| {
+            let audit = audit_mcp_tool_budgets(&spec);
+            let state = if audit.within_budget {
+                StudioParseState::Ok
+            } else {
+                StudioParseState::Warning
+            };
+            inspect_json_ok(
+                serde_json::to_string(&audit).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&audit.flagged_tools).unwrap_or_else(|_| "[]".to_string()),
+                state,
                 edges,
-            ),
-        },
-        StudioAssetKind::McpSpec => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_mcp_spec(s).map_err(|e| e.to_string()))
-        {
-            Ok(spec) => {
-                let audit = audit_mcp_tool_budgets(&spec);
-                let state = if audit.within_budget {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                (
-                    serde_json::to_string(&audit).unwrap_or_else(|_| "{}".to_string()),
-                    serde_json::to_string(&audit.flagged_tools)
-                        .unwrap_or_else(|_| "[]".to_string()),
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::DesignDoc => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_design_doc(s).map_err(|e| e.to_string()))
-        {
-            Ok(doc) => (
+            )
+        }),
+        StudioAssetKind::DesignDoc => inspect_utf8(bytes, edges, parse_design_doc, |doc, edges| {
+            inspect_json_ok(
                 serde_json::json!({
                     "id": doc.id,
                     "artboardCount": doc.artboards.len(),
@@ -1340,40 +1302,24 @@ fn inspect_asset(
                 "[]".to_string(),
                 StudioParseState::Ok,
                 edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::DesignTokens => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_design_tokens(s).map_err(|e| e.to_string()))
-        {
-            Ok(file) => (
-                serde_json::json!({
-                    "specVersion": file.spec_version,
-                    "tokenCount": file.tokens.len(),
-                })
-                .to_string(),
-                "[]".to_string(),
-                StudioParseState::Ok,
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::Screen => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_screen_doc(s).map_err(|e| e.to_string()))
-        {
-            Ok(doc) => (
+            )
+        }),
+        StudioAssetKind::DesignTokens => {
+            inspect_utf8(bytes, edges, parse_design_tokens, |file, edges| {
+                inspect_json_ok(
+                    serde_json::json!({
+                        "specVersion": file.spec_version,
+                        "tokenCount": file.tokens.len(),
+                    })
+                    .to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                )
+            })
+        }
+        StudioAssetKind::Screen => inspect_utf8(bytes, edges, parse_screen_doc, |doc, edges| {
+            inspect_json_ok(
                 serde_json::json!({
                     "id": doc.id,
                     "widgetCount": doc.widgets.len(),
@@ -1383,191 +1329,70 @@ fn inspect_asset(
                 "[]".to_string(),
                 StudioParseState::Ok,
                 edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::DawProject => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_daw_project(s).map_err(|e| e.to_string()))
-        {
-            Ok(daw) => (
-                serde_json::json!({
-                    "id": daw.id,
-                    "sampleRate": daw.sample_rate,
-                    "durationMs": daw.duration_ms,
-                    "trackCount": daw.tracks.len(),
-                })
-                .to_string(),
-                "[]".to_string(),
-                StudioParseState::Ok,
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::Sfx => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| parse_sfx_bank(s).map_err(|e| e.to_string()))
-        {
-            Ok(bank) => {
-                let report = validate_sfx_bank(&bank);
-                let state = if report.valid {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                (
+            )
+        }),
+        StudioAssetKind::DawProject => {
+            inspect_utf8(bytes, edges, parse_daw_project, |daw, edges| {
+                inspect_json_ok(
                     serde_json::json!({
-                        "id": bank.id,
-                        "cueCount": bank.cues.len(),
+                        "id": daw.id,
+                        "sampleRate": daw.sample_rate,
+                        "durationMs": daw.duration_ms,
+                        "trackCount": daw.tracks.len(),
                     })
                     .to_string(),
-                    serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::Audio if rel_path.to_ascii_lowercase().ends_with(".wav") => {
-            match inspect_wav_header(bytes) {
-                Ok(info) => (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                     "[]".to_string(),
                     StudioParseState::Ok,
                     edges,
-                ),
-                Err(err) => (
-                    "{}".to_string(),
-                    serde_json::json!([err.to_string()]).to_string(),
-                    StudioParseState::Error,
-                    edges,
-                ),
-            }
+                )
+            })
         }
-        StudioAssetKind::IfcModel => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_ifc(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => {
-                let state = if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                let diags =
-                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
-                (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    diags,
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
+        StudioAssetKind::Sfx => inspect_utf8(bytes, edges, parse_sfx_bank, |bank, edges| {
+            let report = validate_sfx_bank(&bank);
+            let state = if report.valid {
+                StudioParseState::Ok
+            } else {
+                StudioParseState::Warning
+            };
+            inspect_json_ok(
+                serde_json::json!({
+                    "id": bank.id,
+                    "cueCount": bank.cues.len(),
+                })
+                .to_string(),
+                serde_json::to_string(&report).unwrap_or_else(|_| "[]".to_string()),
+                state,
                 edges,
-            ),
-        },
-        StudioAssetKind::CadDrawing => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_dxf(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => {
-                let state = if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                let diags =
-                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
-                (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    diags,
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::GeoJson => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_geojson(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => {
-                let state = if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                let diags =
-                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
-                (
-                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                    diags,
-                    state,
-                    edges,
-                )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::BimSchedule => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| evaluate_boq(s).map_err(|e| e.to_string()))
-        {
-            Ok(report) => {
-                let state = if report.valid {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                };
-                let diags =
-                    serde_json::to_string(&report.warnings).unwrap_or_else(|_| "[]".to_string());
-                (
+            )
+        }),
+        StudioAssetKind::Audio if rel_path.to_ascii_lowercase().ends_with(".wav") => {
+            inspect_bytes_ok(inspect_wav_header(bytes), edges)
+        }
+        StudioAssetKind::IfcModel => {
+            inspect_utf8_warnings(bytes, edges, inspect_ifc, |i| &i.warnings)
+        }
+        StudioAssetKind::CadDrawing => {
+            inspect_utf8_warnings(bytes, edges, inspect_dxf, |i| &i.warnings)
+        }
+        StudioAssetKind::GeoJson => {
+            inspect_utf8_warnings(bytes, edges, inspect_geojson, |i| &i.warnings)
+        }
+        StudioAssetKind::BimSchedule => {
+            inspect_utf8(bytes, edges, evaluate_boq, |report, edges| {
+                inspect_json_ok(
                     serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string()),
-                    diags,
-                    state,
+                    serde_json::to_string(&report.warnings).unwrap_or_else(|_| "[]".to_string()),
+                    if report.valid {
+                        StudioParseState::Ok
+                    } else {
+                        StudioParseState::Warning
+                    },
                     edges,
                 )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::CalcSheet => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| evaluate_calc_sheet(s).map_err(|e| e.to_string()))
-        {
-            Ok(report) => {
+            })
+        }
+        StudioAssetKind::CalcSheet => {
+            inspect_utf8(bytes, edges, evaluate_calc_sheet, |report, edges| {
                 let state = if report.all_passed && report.warnings.is_empty() {
                     StudioParseState::Ok
                 } else {
@@ -1580,109 +1405,28 @@ fn inspect_asset(
                         report.failed_check_ids.join(", ")
                     ));
                 }
-                (
+                inspect_json_ok(
                     serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string()),
                     serde_json::to_string(&diags).unwrap_or_else(|_| "[]".to_string()),
                     state,
                     edges,
                 )
-            }
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::Schematic => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_kicad_sch(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::PcbLayout => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_kicad_pcb(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::Gerber => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_gerber(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::SpiceNetlist => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_spice(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::BomSchedule => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| evaluate_bom(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
+            })
+        }
+        StudioAssetKind::Schematic => {
+            inspect_utf8_warnings(bytes, edges, inspect_kicad_sch, |i| &i.warnings)
+        }
+        StudioAssetKind::PcbLayout => {
+            inspect_utf8_warnings(bytes, edges, inspect_kicad_pcb, |i| &i.warnings)
+        }
+        StudioAssetKind::Gerber => {
+            inspect_utf8_warnings(bytes, edges, inspect_gerber, |i| &i.warnings)
+        }
+        StudioAssetKind::SpiceNetlist => {
+            inspect_utf8_warnings(bytes, edges, inspect_spice, |i| &i.warnings)
+        }
+        StudioAssetKind::BomSchedule => inspect_utf8(bytes, edges, evaluate_bom, |info, edges| {
+            inspect_json_ok(
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
                 if info.valid {
@@ -1691,99 +1435,21 @@ fn inspect_asset(
                     StudioParseState::Warning
                 },
                 edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::RtlSource => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_rtl(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::TimingConstraint => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_sdc(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::WaveformVcd => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_vcd(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        StudioAssetKind::IcLayout => match std::str::from_utf8(bytes)
-            .map_err(|_| "invalid UTF-8".to_string())
-            .and_then(|s| inspect_ic_layout(s).map_err(|e| e.to_string()))
-        {
-            Ok(info) => (
-                serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
-                serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() {
-                    StudioParseState::Ok
-                } else {
-                    StudioParseState::Warning
-                },
-                edges,
-            ),
-            Err(err) => (
-                "{}".to_string(),
-                serde_json::json!([err]).to_string(),
-                StudioParseState::Error,
-                edges,
-            ),
-        },
-        _ => (
+            )
+        }),
+        StudioAssetKind::RtlSource => {
+            inspect_utf8_warnings(bytes, edges, inspect_rtl, |i| &i.warnings)
+        }
+        StudioAssetKind::TimingConstraint => {
+            inspect_utf8_warnings(bytes, edges, inspect_sdc, |i| &i.warnings)
+        }
+        StudioAssetKind::WaveformVcd => {
+            inspect_utf8_warnings(bytes, edges, inspect_vcd, |i| &i.warnings)
+        }
+        StudioAssetKind::IcLayout => {
+            inspect_utf8_warnings(bytes, edges, inspect_ic_layout, |i| &i.warnings)
+        }
+        _ => inspect_json_ok(
             "{}".to_string(),
             "[]".to_string(),
             StudioParseState::Ok,

@@ -320,7 +320,7 @@ impl AppState {
                 let action = match key.code {
                     KeyCode::Esc => {
                         let selected = {
-                            let rt = self.runtime.read().unwrap();
+                            let rt = self.runtime_read();
                             rt.catalog
                                 .providers()
                                 .iter()
@@ -343,7 +343,7 @@ impl AppState {
                                 api_key.clear();
                                 self.invalidate_key_status();
                                 let provider_info = {
-                                    let rt = self.runtime.read().unwrap();
+                                    let rt = self.runtime_read();
                                     rt.catalog.provider(&provider_id).cloned()
                                 };
                                 if let Some(info) = provider_info {
@@ -401,7 +401,7 @@ impl AppState {
 
                     let clean_url = base_url.trim().to_string();
                     {
-                        let mut rt = self.runtime.write().unwrap();
+                        let mut rt = self.runtime_write();
                         if clean_url.is_empty() {
                             rt.base_urls.remove(&provider_id);
                         } else {
@@ -1535,7 +1535,7 @@ impl AppState {
                                     .and_then(|list| list.iter().find(|m| m.id == target_model))
                                     .and_then(|m| m.context_window.or(m.n_ctx_train));
                                 {
-                                    let mut rt = self.runtime.write().unwrap();
+                                    let mut rt = self.runtime_write();
                                     rt.set_model_context_window(
                                         &target_provider,
                                         &target_model,

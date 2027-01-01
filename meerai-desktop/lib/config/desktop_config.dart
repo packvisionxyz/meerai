@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
+
+import 'atomic_file_store.dart';
 
 enum DesktopAppMode {
   agent('agent', 'Agent'),
@@ -397,9 +398,6 @@ class DesktopConfigRepository {
   final String path;
   String? _lastLoadError;
 
-  static int _tempCounter = 0;
-  static final Map<String, Future<void>> _saveQueues = <String, Future<void>>{};
-
   String? get lastLoadError => _lastLoadError;
 
   Future<DesktopConfig?> load() async {
@@ -416,13 +414,16 @@ class DesktopConfigRepository {
   }
 
   Future<void> save(DesktopConfig config) {
-    return _enqueue(() => _writeAtomic(config));
+    return AtomicFileStore.enqueue(
+      path,
+      () => AtomicFileStore.writeAtomicPrivate(path, config.toYaml()),
+    );
   }
 
   Future<DesktopConfig> update(
     DesktopConfig Function(DesktopConfig current) mutate,
   ) {
-    return _enqueue(() async {
+    return AtomicFileStore.enqueue(path, () async {
       final file = File(path);
       DesktopConfig current = const DesktopConfig();
       if (await file.exists()) {
@@ -430,53 +431,9 @@ class DesktopConfigRepository {
         current = DesktopConfig.fromYaml(raw);
       }
       final next = mutate(current);
-      await _writeAtomic(next);
+      await AtomicFileStore.writeAtomicPrivate(path, next.toYaml());
       return next;
     });
-  }
-
-  Future<T> _enqueue<T>(Future<T> Function() action) {
-    final key = p.normalize(p.absolute(path));
-    final previous = _saveQueues[key] ?? Future<void>.value();
-    final next = previous.catchError((Object _) {}).then((_) => action());
-    final done = next.then((_) {}, onError: (Object _) {});
-    _saveQueues[key] = done;
-    done.whenComplete(() {
-      if (identical(_saveQueues[key], done)) {
-        _saveQueues.remove(key);
-      }
-    });
-    return next;
-  }
-
-  Future<void> _writeAtomic(DesktopConfig config) async {
-    final dir = Directory(p.dirname(path));
-    await dir.create(recursive: true);
-
-    final tempPath =
-        '$path.$pid.${DateTime.now().microsecondsSinceEpoch}.${_tempCounter++}.tmp';
-    final tempFile = File(tempPath);
-    try {
-      await tempFile.writeAsString(config.toYaml(), flush: true);
-      await _ensurePrivateMode(tempFile);
-      await tempFile.rename(path);
-      await _ensurePrivateMode(File(path));
-    } catch (_) {
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {}
-      }
-      rethrow;
-    }
-  }
-
-  static Future<void> _ensurePrivateMode(File file) async {
-    if (Platform.isWindows) return;
-    final stat = await file.stat();
-    if ((stat.mode & 0x1FF) != 0x180) {
-      await Process.run('chmod', ['600', file.path]);
-    }
   }
 }
 

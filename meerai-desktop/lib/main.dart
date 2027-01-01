@@ -79,20 +79,21 @@ Future<void> main(List<String> args) async {
     stderr.writeln('[desktop] $configLoadError');
   }
   MeeraiShell.startupWarning.value = configLoadError;
-  controller.setRemoteTarget(url: initialDesktopConfig.remoteServerUrl);
-  unawaited(
-    CliSlotSecretStore(
-      resolveBinary: MeeraiBinaryLocator.resolve,
-      slot: remoteApiTokenSlot,
-    ).readSecret().then((token) {
-      if (token != null && token.isNotEmpty) {
-        controller.setRemoteTarget(
-          url: initialDesktopConfig.remoteServerUrl,
-          bearerToken: token,
-        );
+  final initialRemoteUrl = initialDesktopConfig.remoteServerUrl;
+  controller.setRemoteTarget(url: initialRemoteUrl);
+  if (initialRemoteUrl != null && initialRemoteUrl.trim().isNotEmpty) {
+    try {
+      final token = await CliSlotSecretStore(
+        resolveBinary: MeeraiBinaryLocator.resolve,
+        slot: remoteApiTokenSlot,
+      ).readSecret();
+      if (token != null &&
+          token.isNotEmpty &&
+          controller.remoteServerUrl == initialRemoteUrl) {
+        controller.setRemoteTarget(url: initialRemoteUrl, bearerToken: token);
       }
-    }),
-  );
+    } catch (_) {}
+  }
 
   const processStarter = SystemDaemonProcessStarter();
   final cloudflaredPlugin = CloudflaredPlugin(

@@ -39,6 +39,7 @@ class AgentController extends ChangeNotifier {
   Timer? _workspaceRefreshTimer;
   String? _lastEventId;
   int _selectSeq = 0;
+  int _refreshSeq = 0;
   int _diffSeq = 0;
   bool _disposed = false;
   bool _loading = false;
@@ -757,6 +758,7 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> refresh({bool clearError = false}) async {
+    final refreshSeq = ++_refreshSeq;
     final seqAtStart = _selectSeq;
     final prevActiveId = activeSessionId;
     _loading = _snapshot == null;
@@ -774,7 +776,7 @@ class AgentController extends ChangeNotifier {
           _providersCatalog,
         ),
       ]);
-      if (_disposed) return;
+      if (_disposed || refreshSeq != _refreshSeq) return;
       final snap = results[0] as AgentSnapshot;
       _snapshot = snap;
       if (_lastEventId == null && snap.eventId > 0) {
@@ -1285,11 +1287,15 @@ class AgentController extends ChangeNotifier {
             },
           )
           .toList(growable: false);
+      final seqAtStart = _selectSeq;
       await client.submitPrompt(sid, trimmed, attachments: payloadAttachments);
       if (attachments == null) {
         _attachments.clear();
       }
-      _activeSession = await client.fetchSessionDetail(sid);
+      final detail = await client.fetchSessionDetail(sid);
+      if (!_disposed && _selectSeq == seqAtStart && activeSessionId == sid) {
+        _activeSession = detail;
+      }
       return true;
     } catch (err) {
       _error = formatApiError(err);
@@ -1369,10 +1375,14 @@ class AgentController extends ChangeNotifier {
   Future<void> cancelActive() async {
     final sid = activeSessionId;
     if (sid == null) return;
+    final seqAtStart = _selectSeq;
     try {
       await client.cancelSession(sid);
-      _activeSession = await client.fetchSessionDetail(sid);
-      _notify();
+      final detail = await client.fetchSessionDetail(sid);
+      if (!_disposed && _selectSeq == seqAtStart && activeSessionId == sid) {
+        _activeSession = detail;
+        _notify();
+      }
     } catch (err) {
       _error = formatApiError(err);
       _notify();
@@ -1486,10 +1496,14 @@ class AgentController extends ChangeNotifier {
   Future<void> setMode(String mode) async {
     try {
       final sid = await _ensureActiveSessionId();
+      final seqAtStart = _selectSeq;
       await client.setMode(sid, mode);
       final detail = await client.fetchSessionDetail(sid);
-      _activeSession = detail;
+      if (_disposed) return;
       _upsertSessionSummary(detail.summary);
+      if (_selectSeq == seqAtStart && activeSessionId == sid) {
+        _activeSession = detail;
+      }
       _notify();
     } catch (err) {
       _error = formatApiError(err);
@@ -1587,9 +1601,13 @@ class AgentController extends ChangeNotifier {
             break;
           }
         }
+        final diffSeq = ++_diffSeq;
         final loaded = await client.fetchFileDiff(path, status: status);
-        _selectedDiff = loaded;
+        if (_disposed) return;
         _diffCache[path] = loaded;
+        if (diffSeq == _diffSeq && _selectedDiffPath == path) {
+          _selectedDiff = loaded;
+        }
       }
       _reconcileSelectedDiff();
       _notify();

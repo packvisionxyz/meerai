@@ -671,8 +671,43 @@ impl StudioEngine {
         }
         let engine = self.clone();
         let mut rx = engine.registry().subscribe_agent_events();
+        let mut reg_rx = match engine.registry().subscribe(None) {
+            meerai_host::SubscribeResult::Replay { rx, .. }
+            | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => rx,
+        };
         tokio::spawn(async move {
-            while let Ok((ev_sid, event)) = rx.recv().await {
+            loop {
+                let (ev_sid, event) = tokio::select! {
+                    msg = rx.recv() => match msg {
+                        Ok(item) => item,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if engine.registry().session_summary(&session_id).is_none() {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
+                    reg = reg_rx.recv() => match reg {
+                        Ok(ev)
+                            if matches!(
+                                &ev.kind,
+                                meerai_host::RegistryEventKind::SessionClosed { session_id: closed_id, .. }
+                                if closed_id == &session_id
+                            ) =>
+                        {
+                            break;
+                        }
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if engine.registry().session_summary(&session_id).is_none() {
+                                break;
+                            }
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
+                };
                 if ev_sid != session_id {
                     continue;
                 }

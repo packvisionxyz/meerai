@@ -42,6 +42,8 @@ typedef IdeProcessRunner = Future<bool> Function(
   List<String> args,
 );
 
+enum _IdeDetectionState { uninitialized, detectingInitial, ready, refreshing }
+
 class IdeLauncher extends ChangeNotifier {
   IdeLauncher({
     IdeDetector? detector,
@@ -52,21 +54,27 @@ class IdeLauncher extends ChangeNotifier {
        _installed = initialInstalled == null
            ? const <InstalledIde>[]
            : List<InstalledIde>.unmodifiable(initialInstalled),
-       _detected = initialInstalled != null;
+       _detectionState = initialInstalled != null
+           ? _IdeDetectionState.ready
+           : _IdeDetectionState.uninitialized;
 
   static final IdeLauncher instance = IdeLauncher();
 
   final IdeDetector _detector;
   final IdeProcessRunner _runner;
   List<InstalledIde> _installed;
-  bool _detected;
-  bool _detecting = false;
+  _IdeDetectionState _detectionState;
   Future<List<InstalledIde>>? _pending;
   IdeKind? _preferredKind;
 
   List<InstalledIde> get installed => _installed;
   bool get hasInstalledIde => _installed.isNotEmpty;
-  bool get isDetecting => _detecting;
+  bool get _hasDetected =>
+      _detectionState == _IdeDetectionState.ready ||
+      _detectionState == _IdeDetectionState.refreshing;
+  bool get isDetecting =>
+      _detectionState == _IdeDetectionState.detectingInitial ||
+      _detectionState == _IdeDetectionState.refreshing;
 
   InstalledIde? get preferredIde {
     if (_installed.isEmpty) return null;
@@ -78,17 +86,33 @@ class IdeLauncher extends ChangeNotifier {
     return _installed.first;
   }
 
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+
+  void _notify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   Future<List<InstalledIde>> ensureDetected({bool force = false}) {
-    if (_detected && !force) {
+    if (_hasDetected && !force) {
       return Future<List<InstalledIde>>.value(_installed);
     }
     if (_pending != null && !force) {
       return _pending!;
     }
-    _detecting = true;
+    _detectionState = _hasDetected
+        ? _IdeDetectionState.refreshing
+        : _IdeDetectionState.detectingInitial;
     final future = _runDetection();
     _pending = future;
-    notifyListeners();
+    _notify();
     return future;
   }
 
@@ -96,7 +120,6 @@ class IdeLauncher extends ChangeNotifier {
     try {
       final found = await _detector();
       _installed = List<InstalledIde>.unmodifiable(found);
-      _detected = true;
       if (_preferredKind != null &&
           !_installed.any((ide) => ide.kind == _preferredKind)) {
         _preferredKind = null;
@@ -104,26 +127,25 @@ class IdeLauncher extends ChangeNotifier {
       return _installed;
     } catch (_) {
       _installed = const <InstalledIde>[];
-      _detected = true;
       return _installed;
     } finally {
-      _detecting = false;
+      _detectionState = _IdeDetectionState.ready;
       _pending = null;
-      notifyListeners();
+      _notify();
     }
   }
 
   Future<bool> openPath(String path, {InstalledIde? ide, int? line}) async {
     final trimmed = path.trim();
     if (trimmed.isEmpty) return false;
-    if (!_detected) {
+    if (!_hasDetected) {
       await ensureDetected();
     }
     final target = ide ?? preferredIde;
     if (target == null) return false;
     if (_preferredKind != target.kind) {
       _preferredKind = target.kind;
-      notifyListeners();
+      _notify();
     }
 
     if (line != null &&

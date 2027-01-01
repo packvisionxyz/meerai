@@ -185,6 +185,138 @@ pub(crate) fn matches_tool_pattern(pattern: &str, tool_name: &str) -> bool {
     pattern == tool_name
 }
 
+macro_rules! delegate_toolset_passthrough_methods {
+    () => {
+        fn name(&self) -> String {
+            self.inner.name()
+        }
+
+        fn effect_of(&self, fn_name: &str) -> EffectClass {
+            self.inner.effect_of(fn_name)
+        }
+
+        fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+            self.inner.effect_of_call(fn_name, args)
+        }
+
+        fn should_spill_output(&self, fn_name: &str) -> bool {
+            self.inner.should_spill_output(fn_name)
+        }
+
+        fn grant_path_root(&self, root: &Path) {
+            self.inner.grant_path_root(root);
+        }
+
+        fn grant_read_path_root(&self, root: &Path) {
+            self.inner.grant_read_path_root(root);
+        }
+
+        fn grant_write_path_root(&self, root: &Path) {
+            self.inner.grant_write_path_root(root);
+        }
+
+        fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+            self.inner.replace_extra_path_roots(read_roots, write_roots);
+        }
+
+        fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
+            self.inner
+                .replace_policy_path_roots(read_roots, write_roots);
+        }
+    };
+}
+
+macro_rules! delegate_filtered_toolset {
+    ($ty:ty, |$self_ident:ident, $name_ident:ident| $pred:expr) => {
+        #[async_trait]
+        impl Toolset for $ty {
+            delegate_toolset_passthrough_methods!();
+
+            fn definition(&self) -> Vec<ToolDefinition> {
+                self.inner
+                    .definition()
+                    .into_iter()
+                    .filter(|def| {
+                        let $self_ident = self;
+                        let $name_ident = def.name.as_str();
+                        $pred
+                    })
+                    .collect()
+            }
+
+            fn contain(&self, fn_name: &str) -> bool {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                $pred && self.inner.contain(fn_name)
+            }
+
+            async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+                }
+                self.inner.invoke(fn_name, args).await
+            }
+
+            async fn invoke_structured(
+                &self,
+                fn_name: &str,
+                args: &str,
+            ) -> Result<ToolRun, ToolError> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+                }
+                self.inner.invoke_structured(fn_name, args).await
+            }
+
+            async fn invoke_structured_unsandboxed(
+                &self,
+                fn_name: &str,
+                args: &str,
+            ) -> Result<ToolRun, ToolError> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+                }
+                self.inner
+                    .invoke_structured_unsandboxed(fn_name, args)
+                    .await
+            }
+
+            fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return None;
+                }
+                self.inner.permission_spec(fn_name)
+            }
+
+            fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return None;
+                }
+                self.inner.permission_resource(fn_name, args)
+            }
+
+            fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
+                let $self_ident = self;
+                let $name_ident = fn_name;
+                if !($pred) {
+                    return Vec::new();
+                }
+                self.inner.permission_resources(fn_name, args)
+            }
+        }
+    };
+}
+
 pub struct AllowlistToolset {
     pub inner: Box<dyn Toolset>,
     pub patterns: Vec<String>,
@@ -198,105 +330,7 @@ impl AllowlistToolset {
     }
 }
 
-#[async_trait]
-impl Toolset for AllowlistToolset {
-    fn name(&self) -> String {
-        self.inner.name()
-    }
-
-    fn definition(&self) -> Vec<ToolDefinition> {
-        self.inner
-            .definition()
-            .into_iter()
-            .filter(|def| self.allowed(&def.name))
-            .collect()
-    }
-
-    fn contain(&self, fn_name: &str) -> bool {
-        self.allowed(fn_name) && self.inner.contain(fn_name)
-    }
-
-    fn effect_of(&self, fn_name: &str) -> EffectClass {
-        self.inner.effect_of(fn_name)
-    }
-
-    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
-        self.inner.effect_of_call(fn_name, args)
-    }
-
-    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke(fn_name, args).await
-    }
-
-    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke_structured(fn_name, args).await
-    }
-
-    async fn invoke_structured_unsandboxed(
-        &self,
-        fn_name: &str,
-        args: &str,
-    ) -> Result<ToolRun, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner
-            .invoke_structured_unsandboxed(fn_name, args)
-            .await
-    }
-
-    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        if !self.allowed(fn_name) {
-            return None;
-        }
-        self.inner.permission_spec(fn_name)
-    }
-
-    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        if !self.allowed(fn_name) {
-            return None;
-        }
-        self.inner.permission_resource(fn_name, args)
-    }
-
-    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
-        if !self.allowed(fn_name) {
-            return Vec::new();
-        }
-        self.inner.permission_resources(fn_name, args)
-    }
-
-    fn should_spill_output(&self, fn_name: &str) -> bool {
-        self.inner.should_spill_output(fn_name)
-    }
-
-    fn grant_path_root(&self, root: &Path) {
-        self.inner.grant_path_root(root);
-    }
-
-    fn grant_read_path_root(&self, root: &Path) {
-        self.inner.grant_read_path_root(root);
-    }
-
-    fn grant_write_path_root(&self, root: &Path) {
-        self.inner.grant_write_path_root(root);
-    }
-
-    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner.replace_extra_path_roots(read_roots, write_roots);
-    }
-
-    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner
-            .replace_policy_path_roots(read_roots, write_roots);
-    }
-}
+delegate_filtered_toolset!(AllowlistToolset, |s, fn_name| s.allowed(fn_name));
 
 pub struct CapabilityToolsToolset {
     pub inner: Box<dyn Toolset>,
@@ -333,105 +367,7 @@ impl CapabilityToolsToolset {
     }
 }
 
-#[async_trait]
-impl Toolset for CapabilityToolsToolset {
-    fn name(&self) -> String {
-        self.inner.name()
-    }
-
-    fn definition(&self) -> Vec<ToolDefinition> {
-        self.inner
-            .definition()
-            .into_iter()
-            .filter(|def| self.allowed(&def.name))
-            .collect()
-    }
-
-    fn contain(&self, fn_name: &str) -> bool {
-        self.allowed(fn_name) && self.inner.contain(fn_name)
-    }
-
-    fn effect_of(&self, fn_name: &str) -> EffectClass {
-        self.inner.effect_of(fn_name)
-    }
-
-    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
-        self.inner.effect_of_call(fn_name, args)
-    }
-
-    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke(fn_name, args).await
-    }
-
-    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke_structured(fn_name, args).await
-    }
-
-    async fn invoke_structured_unsandboxed(
-        &self,
-        fn_name: &str,
-        args: &str,
-    ) -> Result<ToolRun, ToolError> {
-        if !self.allowed(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner
-            .invoke_structured_unsandboxed(fn_name, args)
-            .await
-    }
-
-    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        if !self.allowed(fn_name) {
-            return None;
-        }
-        self.inner.permission_spec(fn_name)
-    }
-
-    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        if !self.allowed(fn_name) {
-            return None;
-        }
-        self.inner.permission_resource(fn_name, args)
-    }
-
-    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
-        if !self.allowed(fn_name) {
-            return Vec::new();
-        }
-        self.inner.permission_resources(fn_name, args)
-    }
-
-    fn should_spill_output(&self, fn_name: &str) -> bool {
-        self.inner.should_spill_output(fn_name)
-    }
-
-    fn grant_path_root(&self, root: &Path) {
-        self.inner.grant_path_root(root);
-    }
-
-    fn grant_read_path_root(&self, root: &Path) {
-        self.inner.grant_read_path_root(root);
-    }
-
-    fn grant_write_path_root(&self, root: &Path) {
-        self.inner.grant_write_path_root(root);
-    }
-
-    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner.replace_extra_path_roots(read_roots, write_roots);
-    }
-
-    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner
-            .replace_policy_path_roots(read_roots, write_roots);
-    }
-}
+delegate_filtered_toolset!(CapabilityToolsToolset, |s, fn_name| s.allowed(fn_name));
 
 pub struct DisabledToolsToolset {
     pub inner: Box<dyn Toolset>,
@@ -446,105 +382,7 @@ impl DisabledToolsToolset {
     }
 }
 
-#[async_trait]
-impl Toolset for DisabledToolsToolset {
-    fn name(&self) -> String {
-        self.inner.name()
-    }
-
-    fn definition(&self) -> Vec<ToolDefinition> {
-        self.inner
-            .definition()
-            .into_iter()
-            .filter(|def| !self.is_disabled(&def.name))
-            .collect()
-    }
-
-    fn contain(&self, fn_name: &str) -> bool {
-        !self.is_disabled(fn_name) && self.inner.contain(fn_name)
-    }
-
-    fn effect_of(&self, fn_name: &str) -> EffectClass {
-        self.inner.effect_of(fn_name)
-    }
-
-    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
-        self.inner.effect_of_call(fn_name, args)
-    }
-
-    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        if self.is_disabled(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke(fn_name, args).await
-    }
-
-    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        if self.is_disabled(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner.invoke_structured(fn_name, args).await
-    }
-
-    async fn invoke_structured_unsandboxed(
-        &self,
-        fn_name: &str,
-        args: &str,
-    ) -> Result<ToolRun, ToolError> {
-        if self.is_disabled(fn_name) {
-            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
-        }
-        self.inner
-            .invoke_structured_unsandboxed(fn_name, args)
-            .await
-    }
-
-    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        if self.is_disabled(fn_name) {
-            return None;
-        }
-        self.inner.permission_spec(fn_name)
-    }
-
-    fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        if self.is_disabled(fn_name) {
-            return None;
-        }
-        self.inner.permission_resource(fn_name, args)
-    }
-
-    fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
-        if self.is_disabled(fn_name) {
-            return Vec::new();
-        }
-        self.inner.permission_resources(fn_name, args)
-    }
-
-    fn should_spill_output(&self, fn_name: &str) -> bool {
-        self.inner.should_spill_output(fn_name)
-    }
-
-    fn grant_path_root(&self, root: &Path) {
-        self.inner.grant_path_root(root);
-    }
-
-    fn grant_read_path_root(&self, root: &Path) {
-        self.inner.grant_read_path_root(root);
-    }
-
-    fn grant_write_path_root(&self, root: &Path) {
-        self.inner.grant_write_path_root(root);
-    }
-
-    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner.replace_extra_path_roots(read_roots, write_roots);
-    }
-
-    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner
-            .replace_policy_path_roots(read_roots, write_roots);
-    }
-}
+delegate_filtered_toolset!(DisabledToolsToolset, |s, fn_name| !s.is_disabled(fn_name));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StudioMcpScriptAccess {
@@ -830,9 +668,7 @@ impl StudioMcpShellGuardToolset {
 
 #[async_trait]
 impl Toolset for StudioMcpShellGuardToolset {
-    fn name(&self) -> String {
-        self.inner.name()
-    }
+    delegate_toolset_passthrough_methods!();
 
     fn definition(&self) -> Vec<ToolDefinition> {
         self.inner.definition()
@@ -840,14 +676,6 @@ impl Toolset for StudioMcpShellGuardToolset {
 
     fn contain(&self, fn_name: &str) -> bool {
         self.inner.contain(fn_name)
-    }
-
-    fn effect_of(&self, fn_name: &str) -> EffectClass {
-        self.inner.effect_of(fn_name)
-    }
-
-    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
-        self.inner.effect_of_call(fn_name, args)
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
@@ -887,31 +715,6 @@ impl Toolset for StudioMcpShellGuardToolset {
 
     fn permission_resources(&self, fn_name: &str, args: &str) -> Vec<String> {
         self.inner.permission_resources(fn_name, args)
-    }
-
-    fn should_spill_output(&self, fn_name: &str) -> bool {
-        self.inner.should_spill_output(fn_name)
-    }
-
-    fn grant_path_root(&self, root: &Path) {
-        self.inner.grant_path_root(root);
-    }
-
-    fn grant_read_path_root(&self, root: &Path) {
-        self.inner.grant_read_path_root(root);
-    }
-
-    fn grant_write_path_root(&self, root: &Path) {
-        self.inner.grant_write_path_root(root);
-    }
-
-    fn replace_extra_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner.replace_extra_path_roots(read_roots, write_roots);
-    }
-
-    fn replace_policy_path_roots(&self, read_roots: &[PathBuf], write_roots: &[PathBuf]) {
-        self.inner
-            .replace_policy_path_roots(read_roots, write_roots);
     }
 }
 

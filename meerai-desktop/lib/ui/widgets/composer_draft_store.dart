@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
+
+import '../../config/atomic_file_store.dart';
 
 enum DraftTextInsertMode { replace, appendLine }
 
@@ -35,9 +36,6 @@ class ComposerDraftStore {
   static final ComposerDraftStore instance = ComposerDraftStore();
 
   static const int _schemaVersion = 1;
-  static int _tempCounter = 0;
-  static final Map<String, Future<void>> _writeQueues =
-      <String, Future<void>>{};
 
   final String? storagePath;
   final Duration _saveDebounce;
@@ -198,13 +196,16 @@ class ComposerDraftStore {
     _saveTimer?.cancel();
     _saveTimer = null;
     if (!_dirty) {
-      await _writeQueues[_queueKey(path)];
+      await AtomicFileStore.waitForIdle(path);
       return;
     }
     _dirty = false;
     final payload = _encodeSnapshot();
     try {
-      await _enqueueWrite(path, () => _writeAtomic(path, payload));
+      await AtomicFileStore.enqueue(
+        path,
+        () => AtomicFileStore.writeAtomicPrivate(path, payload),
+      );
     } catch (_) {}
   }
 
@@ -271,54 +272,6 @@ class ComposerDraftStore {
       if (a[i] != b[i]) return false;
     }
     return true;
-  }
-
-  static String _queueKey(String path) => p.normalize(p.absolute(path));
-
-  static Future<void> _enqueueWrite(
-    String path,
-    Future<void> Function() action,
-  ) {
-    final key = _queueKey(path);
-    final previous = _writeQueues[key] ?? Future<void>.value();
-    final next = previous.catchError((Object _) {}).then((_) => action());
-    final done = next.then((_) {}, onError: (Object _) {});
-    _writeQueues[key] = done;
-    done.whenComplete(() {
-      if (identical(_writeQueues[key], done)) {
-        _writeQueues.remove(key);
-      }
-    });
-    return next;
-  }
-
-  static Future<void> _writeAtomic(String path, String contents) async {
-    final dir = Directory(p.dirname(path));
-    await dir.create(recursive: true);
-    final tempPath =
-        '$path.$pid.${DateTime.now().microsecondsSinceEpoch}.${_tempCounter++}.tmp';
-    final tempFile = File(tempPath);
-    try {
-      await tempFile.writeAsString(contents, flush: true);
-      await _ensurePrivateMode(tempFile);
-      await tempFile.rename(path);
-      await _ensurePrivateMode(File(path));
-    } catch (_) {
-      if (await tempFile.exists()) {
-        try {
-          await tempFile.delete();
-        } catch (_) {}
-      }
-      rethrow;
-    }
-  }
-
-  static Future<void> _ensurePrivateMode(File file) async {
-    if (Platform.isWindows) return;
-    final stat = await file.stat();
-    if ((stat.mode & 0x1FF) != 0x180) {
-      await Process.run('chmod', ['600', file.path]);
-    }
   }
 }
 

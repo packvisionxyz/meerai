@@ -371,12 +371,23 @@ pub async fn probe_openai_server(
         .iter()
         .any(|model| model.load_state != ModelLoadState::Unknown);
     if is_router_mode {
-        for model in &mut models {
-            if model.load_state == ModelLoadState::Loaded
-                && let Some(props) =
-                    fetch_props(&http.client, base_url, Some(&model.id), token.as_deref()).await
-            {
-                merge_props(model, &props);
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, model) in models.iter().enumerate() {
+            if model.load_state == ModelLoadState::Loaded {
+                let client = http.client.clone();
+                let base_url = base_url.to_string();
+                let model_id = model.id.clone();
+                let token = token.clone();
+                set.spawn(async move {
+                    let props =
+                        fetch_props(&client, &base_url, Some(&model_id), token.as_deref()).await;
+                    (idx, props)
+                });
+            }
+        }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((idx, Some(props))) = joined {
+                merge_props(&mut models[idx], &props);
             }
         }
     } else if models.len() == 1

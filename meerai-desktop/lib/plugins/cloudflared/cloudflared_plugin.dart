@@ -449,8 +449,12 @@ class CloudflaredPlugin extends DesktopPlugin {
     final sink = _logSink;
     _logSink = null;
     if (sink != null) {
-      await sink.flush();
-      await sink.close();
+      try {
+        await sink.flush();
+      } catch (_) {}
+      try {
+        await sink.close();
+      } catch (_) {}
     }
   }
 

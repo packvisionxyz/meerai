@@ -180,6 +180,17 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_inspect_template",
+                "Inspect the current starter template files and line diffs against this project for template migration.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "include_diff": {"type": "boolean"}
+                    }
+                }),
+            ),
+            tool_def(
                 "studio_migrate_project",
                 "Inspect or apply Studio project migrations with a safety checkpoint, LLM merge guidance, and optional scoped git commit for merged_paths.",
                 json!({
@@ -2300,11 +2311,15 @@ impl Toolset for StudioToolset {
                     .list_project_binaries(&self.project_id)
                     .map(|binaries| json!({ "binaries": binaries }))
                     .map_err(|e| e.to_string()),
-                "studio_inspect_environment" => self
-                    .engine
-                    .inspect_environment(&self.project_id)
-                    .map_err(|e| e.to_string())
-                    .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
+                "studio_inspect_environment" => {
+                    let engine = self.engine.clone();
+                    let project_id = self.project_id.clone();
+                    tokio::task::spawn_blocking(move || engine.inspect_environment(&project_id))
+                        .await
+                        .map_err(|e| format!("inspect environment task failed: {e}"))?
+                        .map_err(|e| e.to_string())
+                        .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string()))
+                }
                 "studio_list_services" => self
                     .engine
                     .list_service_runs(&self.project_id)
@@ -2495,6 +2510,31 @@ impl Toolset for StudioToolset {
                         }
                         Ok(val)
                     }
+                }
+                "studio_inspect_template" => {
+                    let rel_path = parsed
+                        .get("rel_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let include_diff = parsed
+                        .get("include_diff")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let engine = self.engine.clone();
+                    let project_id = self.project_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        engine.inspect_project_template(
+                            &project_id,
+                            rel_path.as_deref(),
+                            include_diff,
+                        )
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|insp| serde_json::to_value(insp).unwrap_or(json!({})))
+                    .map_err(|e| e.to_string())
                 }
                 "studio_migrate_project" => {
                     let apply = parsed
@@ -4895,7 +4935,12 @@ impl Toolset for StudioToolset {
                             out.texture_packer_json.as_bytes(),
                         )
                         .map_err(|e| e.to_string())?;
-                        let _ = self.engine.reindex_project(&self.project_id);
+                        let engine = self.engine.clone();
+                        let project_id = self.project_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            engine.reindex_project(&project_id)
+                        })
+                        .await;
                         Ok(json!({
                             "ok": true,
                             "atlasPath": atlas_rel,

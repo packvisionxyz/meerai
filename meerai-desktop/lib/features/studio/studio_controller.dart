@@ -8,6 +8,7 @@ import '../../api/sse_client.dart';
 import '../../api/studio_api_client.dart';
 import '../../core/async_controller_mixin.dart';
 import '../../ui/shared/workspace_file_operations.dart';
+import '../../utils/coalesced_refresh.dart';
 import 'viewports/asset_preview_tabs.dart';
 
 enum StudioWorkspaceEditMode { readOnly, editing }
@@ -407,8 +408,10 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   StudioManifestDoc? activeManifest;
   List<StudioAssetInfo> assets = const [];
   List<StudioJobInfo> runningJobs = const [];
-  bool _refreshingRunningJobs = false;
-  bool _pendingRunningJobsRefresh = false;
+  int _projectSeq = 0;
+  int _dirSeq = 0;
+  int _previewSeq = 0;
+  final CoalescedRefresh _runningJobsRefresh = CoalescedRefresh();
   String assetFilter = '';
   final List<StudioAssetTab> openTabs = [];
   String? activeAssetId;
@@ -729,24 +732,27 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     error = null;
     safeNotify();
     try {
-      final fetchedTemplates = await client.fetchTemplates();
+      final results = await Future.wait<Object>([
+        client.fetchTemplates(),
+        client.listProjects(),
+      ]);
       if (isDisposed) return;
-      final fetchedProjects = await client.listProjects();
-      if (isDisposed) return;
-      templates = fetchedTemplates;
-      projects = fetchedProjects;
+      templates = results[0] as List<StudioTemplateInfo>;
+      projects = results[1] as List<StudioProjectInfo>;
       if (activeProjectId == null ||
           !projects.any((p) => p.id == activeProjectId)) {
         activeProjectId = projects.isEmpty ? null : projects.first.id;
       }
-      await _loadActiveManifest();
-      if (isDisposed) return;
-      await _loadAssets();
-      if (isDisposed) return;
+      final seq = _projectSeq;
+      final targetId = activeProjectId;
+      await Future.wait([
+        _loadActiveManifest(expectedSeq: seq, expectedProjectId: targetId),
+        _loadAssets(expectedSeq: seq, expectedProjectId: targetId),
+        if (targetId != null) navigateDir(currentDir, notifyStart: false),
+      ]);
+      if (isDisposed || seq != _projectSeq) return;
       unawaited(refreshRunningJobs());
-      if (activeProjectId != null) {
-        await navigateDir(currentDir, notifyStart: false);
-      } else {
+      if (targetId == null) {
         _resetFileBrowser();
       }
     } catch (err) {
@@ -774,6 +780,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   }
 
   Future<void> selectProject(String projectId, {String? tab}) async {
+    final seq = ++_projectSeq;
     activeProjectId = projectId;
     runningJobs = const [];
     openTabs.clear();
@@ -789,14 +796,16 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       activeTab = 'chat';
     }
     safeNotify();
-    await _loadActiveManifest();
-    if (isDisposed) return;
-    await refreshProjectRepos();
-    if (isDisposed) return;
-    await _loadAssets();
-    if (isDisposed) return;
+    await Future.wait([
+      _loadActiveManifest(expectedSeq: seq, expectedProjectId: projectId),
+      refreshProjectRepos(),
+      _loadAssets(expectedSeq: seq, expectedProjectId: projectId),
+      navigateDir('', notifyStart: false),
+    ]);
+    if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+      return;
+    }
     unawaited(refreshRunningJobs());
-    await navigateDir('', notifyStart: false);
     safeNotify();
   }
 
@@ -804,25 +813,40 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) return;
+    final seq = ++_dirSeq;
+    final projSeq = _projectSeq;
+    final projectId = project.id;
     dirLoading = true;
     dirError = null;
     if (notifyStart) safeNotify();
     try {
       final listing = await client.listProjectFiles(
-        project.id,
+        projectId,
         path: relPath,
         showHidden: showHiddenFiles,
       );
-      if (isDisposed) return;
+      if (isDisposed ||
+          seq != _dirSeq ||
+          projSeq != _projectSeq ||
+          activeProjectId != projectId) {
+        return;
+      }
       currentDir = listing.relPath;
       parentDir = listing.parentRelPath;
       dirEntries = listing.entries;
     } catch (err) {
-      if (isDisposed) return;
+      if (isDisposed ||
+          seq != _dirSeq ||
+          projSeq != _projectSeq ||
+          activeProjectId != projectId) {
+        return;
+      }
       dirError = err.toString();
     } finally {
-      dirLoading = false;
-      safeNotify();
+      if (seq == _dirSeq) {
+        dirLoading = false;
+        safeNotify();
+      }
     }
   }
 
@@ -876,15 +900,32 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) return;
+    final seq = ++_previewSeq;
+    final projSeq = _projectSeq;
+    final projectId = project.id;
     try {
-      final file = await client.readProjectFile(project.id, normalized);
-      if (isDisposed || selectedFilePath != normalized) return;
+      final file = await client.readProjectFile(projectId, normalized);
+      if (isDisposed ||
+          seq != _previewSeq ||
+          projSeq != _projectSeq ||
+          activeProjectId != projectId ||
+          selectedFilePath != normalized) {
+        return;
+      }
       selectedFile = file;
     } catch (err) {
-      if (isDisposed || selectedFilePath != normalized) return;
+      if (isDisposed ||
+          seq != _previewSeq ||
+          projSeq != _projectSeq ||
+          activeProjectId != projectId ||
+          selectedFilePath != normalized) {
+        return;
+      }
       fileReadError = err.toString();
     } finally {
-      safeNotify();
+      if (seq == _previewSeq) {
+        safeNotify();
+      }
     }
   }
 
@@ -1131,16 +1172,28 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     safeNotify();
   }
 
-  Future<void> _loadActiveManifest() async {
+  Future<void> _loadActiveManifest({
+    int? expectedSeq,
+    String? expectedProjectId,
+  }) async {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) {
       activeManifest = null;
       return;
     }
+    final seq = expectedSeq ?? _projectSeq;
+    final projectId = expectedProjectId ?? project.id;
     try {
-      activeManifest = await client.getManifest(project.id);
+      final manifest = await client.getManifest(projectId);
+      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+        return;
+      }
+      activeManifest = manifest;
     } catch (_) {
+      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+        return;
+      }
       activeManifest = null;
     }
   }
@@ -1155,39 +1208,47 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       }
       return;
     }
-    if (_refreshingRunningJobs) {
-      _pendingRunningJobsRefresh = true;
-      return;
-    }
-    _refreshingRunningJobs = true;
-    try {
-      final targetId = project.id;
-      final fetched = await client.listJobs(targetId, limit: 30);
-      if (isDisposed || activeProjectId != targetId) return;
-      runningJobs = fetched
-          .where((j) => j.status == 'running')
-          .toList(growable: false);
-      safeNotify();
-    } catch (_) {
-    } finally {
-      _refreshingRunningJobs = false;
-      if (_pendingRunningJobsRefresh && !isDisposed) {
-        _pendingRunningJobsRefresh = false;
-        unawaited(refreshRunningJobs());
-      }
-    }
+    return _runningJobsRefresh.trigger(
+      () async {
+        final currentClient = _client;
+        final currentProject = activeProject;
+        if (currentClient == null || currentProject == null) return;
+        try {
+          final targetId = currentProject.id;
+          final fetched = await currentClient.listJobs(targetId, limit: 30);
+          if (isDisposed || activeProjectId != targetId) return;
+          runningJobs = fetched
+              .where((j) => j.status == 'running')
+              .toList(growable: false);
+          safeNotify();
+        } catch (_) {}
+      },
+      shouldContinue: () => !isDisposed,
+    );
   }
 
-  Future<void> _loadAssets() async {
+  Future<void> _loadAssets({
+    int? expectedSeq,
+    String? expectedProjectId,
+  }) async {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) {
       assets = const [];
       return;
     }
+    final seq = expectedSeq ?? _projectSeq;
+    final projectId = expectedProjectId ?? project.id;
     try {
-      assets = await client.listAssets(project.id);
+      final loaded = await client.listAssets(projectId);
+      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+        return;
+      }
+      assets = loaded;
     } catch (_) {
+      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+        return;
+      }
       assets = const [];
     }
   }

@@ -346,7 +346,7 @@ impl AppState {
                 let data_dir = default_data_dir();
                 let auth_path = data_dir.as_deref().map(auth_file_path);
                 let text = {
-                    let runtime = self.runtime.read().unwrap();
+                    let runtime = self.runtime_read();
                     format_auth_list(
                         &runtime.catalog,
                         self.secrets.as_ref(),
@@ -606,7 +606,7 @@ impl AppState {
                 }
             }
             "/reload" => {
-                self.pending_reload = true;
+                self.pending_reload.request_loud();
                 self.status_notice = Some("Reloading configuration...".to_string());
             }
             "/update" => {
@@ -967,7 +967,7 @@ impl AppState {
         };
         let provider = self.tab().active_provider.clone();
         let spec = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.format_genai_spec(&provider, raw)
         };
         self.tab_mut().model = raw.to_string();

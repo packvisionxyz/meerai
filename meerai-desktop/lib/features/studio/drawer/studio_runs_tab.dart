@@ -1376,17 +1376,26 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
     _pollTimer = null;
   }
 
+  int _jobsPollSeq = 0;
+  bool _jobsPollInFlight = false;
+
   Future<void> _reloadJobsOnly() async {
     final client = widget.client;
-    if (client == null) return;
+    if (client == null || _jobsPollInFlight) return;
     final projectId = widget.project.id;
+    final seq = ++_jobsPollSeq;
+    _jobsPollInFlight = true;
     try {
       final jobs = await client.listJobs(projectId);
-      if (!mounted || widget.project.id != projectId) return;
+      if (!mounted || seq != _jobsPollSeq || widget.project.id != projectId) {
+        return;
+      }
       setState(() => _jobs = jobs);
       _syncPolling();
     } catch (_) {
       _stopPolling();
+    } finally {
+      _jobsPollInFlight = false;
     }
   }
 
@@ -1399,18 +1408,27 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
       _error = null;
     });
     try {
-      final jobs = await client.listJobs(projectId);
-      var workersByRole = _workersByRole;
-      try {
-        final workers = await client.listWorkers(projectId);
-        workersByRole = {for (final w in workers) w.roleId: w};
-      } catch (_) {}
-      var crsById = _crsById;
-      try {
-        final crs = await client.listChangeRequests(projectId);
-        crsById = {for (final cr in crs) cr.id: cr};
-      } catch (_) {}
+      final results = await Future.wait<Object?>([
+        client.listJobs(projectId),
+        client
+            .listWorkers(projectId)
+            .then<List<StudioWorkerInfo>?>((v) => v)
+            .catchError((Object _) => null),
+        client
+            .listChangeRequests(projectId)
+            .then<List<StudioChangeRequestInfo>?>((v) => v)
+            .catchError((Object _) => null),
+      ]);
       if (!mounted || widget.project.id != projectId) return;
+      final jobs = results[0] as List<StudioJobInfo>;
+      final workers = results[1] as List<StudioWorkerInfo>?;
+      final crs = results[2] as List<StudioChangeRequestInfo>?;
+      final workersByRole = workers != null
+          ? {for (final w in workers) w.roleId: w}
+          : _workersByRole;
+      final crsById = crs != null
+          ? {for (final cr in crs) cr.id: cr}
+          : _crsById;
       setState(() {
         _jobs = jobs;
         _workersByRole = workersByRole;

@@ -607,10 +607,11 @@ impl SessionHost {
     async fn clear_mcp_cache(&self) {
         let previous = std::mem::take(&mut *self.mcp.lock().await);
         self.mcp_runtime.clear_live_toolsets();
-        for registry in previous.into_values() {
+        futures::future::join_all(previous.into_values().map(|registry| async move {
             registry.retire();
             registry.shutdown().await;
-        }
+        }))
+        .await;
     }
 
     async fn compute_host_info_from(

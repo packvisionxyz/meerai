@@ -438,24 +438,45 @@ pub async fn inspect_video_file(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "frame".to_string());
 
-    let mut images = Vec::new();
-    let mut extracted_timestamps = Vec::new();
-    let mut last_err = None;
-    for ts in timestamps {
-        match extract_frame_jpeg(&ffmpeg_bin, canonical_path, ts, max_width).await {
-            Ok(bytes) => {
-                let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                images.push(ToolImage {
-                    mime_type: "image/jpeg".to_string(),
-                    data_base64,
-                    name: Some(format!("{stem}@{ts:.2}s.jpg")),
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, ts) in timestamps.into_iter().enumerate() {
+        let ffmpeg_bin = ffmpeg_bin.clone();
+        let path = canonical_path.to_path_buf();
+        let stem = stem.clone();
+        let sem = std::sync::Arc::clone(&semaphore);
+        set.spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (idx, ts, Err("video frame extraction cancelled".to_string()));
+            };
+            let res = extract_frame_jpeg(&ffmpeg_bin, &path, ts, max_width)
+                .await
+                .map(|bytes| {
+                    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    ToolImage {
+                        mime_type: "image/jpeg".to_string(),
+                        data_base64,
+                        name: Some(format!("{stem}@{ts:.2}s.jpg")),
+                    }
                 });
-                extracted_timestamps.push(ts);
-            }
-            Err(err) => {
-                last_err = Some(err);
-            }
+            (idx, ts, res)
+        });
+    }
+    let mut frames = Vec::new();
+    let mut last_err = None;
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok((idx, ts, Ok(img))) => frames.push((idx, ts, img)),
+            Ok((_, _, Err(err))) => last_err = Some(err),
+            Err(err) => last_err = Some(format!("video frame task failed: {err}")),
         }
+    }
+    frames.sort_by_key(|(idx, _, _)| *idx);
+    let mut images = Vec::with_capacity(frames.len());
+    let mut extracted_timestamps = Vec::with_capacity(frames.len());
+    for (_, ts, img) in frames {
+        images.push(img);
+        extracted_timestamps.push(ts);
     }
 
     if images.is_empty() {

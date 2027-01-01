@@ -1619,6 +1619,26 @@ pub(crate) struct SubagentViewCache {
     pub(crate) anchor: Option<DocPos>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PendingReload {
+    #[default]
+    None,
+    Quiet,
+    Loud,
+}
+
+impl PendingReload {
+    pub(crate) fn request_loud(&mut self) {
+        *self = Self::Loud;
+    }
+
+    pub(crate) fn request_quiet(&mut self) {
+        if *self == Self::None {
+            *self = Self::Quiet;
+        }
+    }
+}
+
 pub struct AppState {
     pub mode: InputMode,
     pub workspace_root: PathBuf,
@@ -1679,8 +1699,7 @@ pub struct AppState {
     pub update_available: Option<String>,
     pub launch_system: String,
     pub launch_definitions: String,
-    pub(super) pending_reload: bool,
-    pub(super) pending_quiet_reload: bool,
+    pub(crate) pending_reload: PendingReload,
     pub(super) session_delete_confirm: Option<SessionId>,
     pub(crate) tab_persistence: bool,
     pub update_hit: Option<Rect>,
@@ -1789,7 +1808,7 @@ impl AppState {
         let mut completion = CompletionEngine::new(workspace_root.clone());
 
         let missing_key_idx = {
-            let mut rt = runtime.write().unwrap();
+            let mut rt = runtime.write().unwrap_or_else(|e| e.into_inner());
             rt.active_provider = active_provider.clone();
             let mut completion_models = if tracks_model_history(&active_provider) {
                 settings.recent_models_for(&active_provider).to_vec()
@@ -1905,8 +1924,7 @@ impl AppState {
             update_available: None,
             launch_system: String::new(),
             launch_definitions: String::new(),
-            pending_reload: false,
-            pending_quiet_reload: false,
+            pending_reload: PendingReload::None,
             session_delete_confirm: None,
             tab_persistence: false,
             update_hit: None,
@@ -2463,13 +2481,21 @@ impl AppState {
         self.show_sidebar && self.terminal_width >= MIN_SIDEBAR_WIDTH
     }
 
+    pub(crate) fn runtime_read(&self) -> std::sync::RwLockReadGuard<'_, RuntimeProviderState> {
+        self.runtime.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn runtime_write(&self) -> std::sync::RwLockWriteGuard<'_, RuntimeProviderState> {
+        self.runtime.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn active_key_status(&self) -> KeyStatus {
         if self.tab().is_acp() {
             return KeyStatus::NotRequired;
         }
         let provider_id = &self.tab().active_provider;
         let provider = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog
                 .provider(provider_id)
                 .cloned()
@@ -2494,7 +2520,7 @@ impl AppState {
     }
 
     pub fn active_provider_default_base_url(&self, provider_id: &str) -> Option<String> {
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         rt.catalog
             .provider(provider_id)
             .and_then(|p| p.default_base_url.clone())
@@ -2510,13 +2536,13 @@ impl AppState {
             self.settings
                 .model_context_window(&provider_id, model)
                 .or_else(|| {
-                    let rt = self.runtime.read().unwrap();
+                    let rt = self.runtime_read();
                     rt.catalog
                         .model_info(&provider_id, model)
                         .and_then(|info| info.context_window)
                 })
         });
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         let provider = rt.catalog.provider(&provider_id)?;
         let kind = LocalServerKind::for_provider(provider)?;
         let base_url = rt.effective_base_url(provider);
@@ -2528,7 +2554,7 @@ impl AppState {
     }
 
     pub fn filtered_providers(&self, filter: &str) -> Vec<(ProviderInfo, KeyStatus)> {
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         let needle = filter.trim().to_ascii_lowercase();
         rt.catalog
             .providers()
@@ -2572,7 +2598,7 @@ impl AppState {
             }
         }
         let (default_model, catalog_models) = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             (
                 rt.catalog.default_model_for_provider(provider),
                 rt.catalog
@@ -2625,7 +2651,7 @@ impl AppState {
         if let Some(saved) = self.settings.provider_model(&canonical) {
             return Some(saved.to_string());
         }
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         rt.catalog.default_model_for_provider(&canonical)
     }
 
@@ -2640,7 +2666,7 @@ impl AppState {
             return None;
         }
         let model = model.rsplit("::").next().unwrap_or(model);
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         rt.catalog
             .model_info(provider, model)
             .and_then(|info| info.context_window)
@@ -2654,7 +2680,7 @@ impl AppState {
             return EffortLevel::ALL.to_vec();
         }
         let allowed = {
-            let rt = self.runtime.read().unwrap();
+            let rt = self.runtime_read();
             rt.catalog.effort_levels_for(&provider, &model)
         };
         match allowed {
@@ -2666,7 +2692,7 @@ impl AppState {
     pub(super) fn resolve_model_target(&self, raw: &str) -> (String, String) {
         let trimmed = raw.trim();
         let active_provider = &self.tab().active_provider;
-        let rt = self.runtime.read().unwrap();
+        let rt = self.runtime_read();
         if let Some((prefix, rest)) = trimmed.split_once('/')
             && active_provider != "openrouter"
             && rt.catalog.provider(prefix).is_some()
