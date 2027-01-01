@@ -4,15 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/agent_api_client.dart';
-import '../../api/hub_api_client.dart';
 import '../../api/protocol_models.dart';
-import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/code_box.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/search_field.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
@@ -262,7 +261,6 @@ class HfDownloadBackgroundBanner extends StatelessWidget {
 
 class HfModelsAdapter {
   const HfModelsAdapter({
-    required this.profileLabel,
     required this.loadStatus,
     required this.startDownload,
     required this.cancelDownload,
@@ -271,15 +269,12 @@ class HfModelsAdapter {
     required this.deleteModel,
     this.loadLlamaConfig,
     this.addToLlamaCpp,
-    this.loadHubLlamaConfig,
-    this.addToHubLlamaCpp,
     this.startMlxServer,
     this.onOpenDirectory,
   });
 
-  factory HfModelsAdapter.shared(AgentApiClient agent, {HubApiClient? hub}) {
+  factory HfModelsAdapter.shared(AgentApiClient agent) {
     return HfModelsAdapter(
-      profileLabel: '',
       loadStatus: agent.fetchHfDownloadStatus,
       startDownload: agent.startHfDownload,
       cancelDownload: agent.cancelHfDownload,
@@ -288,58 +283,10 @@ class HfModelsAdapter {
       deleteModel: agent.deleteHfModel,
       loadLlamaConfig: agent.fetchLlamaServerConfig,
       addToLlamaCpp: agent.upsertLlamaServerModel,
-      loadHubLlamaConfig: hub?.fetchLlamaServerConfig,
-      addToHubLlamaCpp: hub?.upsertLlamaServerModel,
       startMlxServer: (model) => agent.startMlxServer(model: model),
     );
   }
 
-  factory HfModelsAdapter.agent(AgentApiClient client) {
-    return HfModelsAdapter(
-      profileLabel: 'Agent',
-      loadStatus: client.fetchHfDownloadStatus,
-      startDownload: client.startHfDownload,
-      cancelDownload: client.cancelHfDownload,
-      loadLibrary: client.fetchHfModels,
-      setDownloadDir: client.setHfDownloadDir,
-      deleteModel: client.deleteHfModel,
-      loadLlamaConfig: client.fetchLlamaServerConfig,
-      addToLlamaCpp: client.upsertLlamaServerModel,
-      startMlxServer: (model) => client.startMlxServer(model: model),
-    );
-  }
-
-  factory HfModelsAdapter.hub(HubApiClient client) {
-    return HfModelsAdapter(
-      profileLabel: 'Hub',
-      loadStatus: client.fetchHfDownloadStatus,
-      startDownload: client.startHfDownload,
-      cancelDownload: client.cancelHfDownload,
-      loadLibrary: client.fetchHfModels,
-      setDownloadDir: client.setHfDownloadDir,
-      deleteModel: client.deleteHfModel,
-      loadLlamaConfig: client.fetchLlamaServerConfig,
-      addToLlamaCpp: client.upsertLlamaServerModel,
-      startMlxServer: (model) => client.startMlxServer(model: model),
-    );
-  }
-
-  factory HfModelsAdapter.studio(StudioApiClient client) {
-    return HfModelsAdapter(
-      profileLabel: 'Studio',
-      loadStatus: client.fetchHfDownloadStatus,
-      startDownload: client.startHfDownload,
-      cancelDownload: client.cancelHfDownload,
-      loadLibrary: client.fetchHfModels,
-      setDownloadDir: client.setHfDownloadDir,
-      deleteModel: client.deleteHfModel,
-      loadLlamaConfig: client.fetchLlamaServerConfig,
-      addToLlamaCpp: client.upsertLlamaServerModel,
-      startMlxServer: (model) => client.startMlxServer(model: model),
-    );
-  }
-
-  final String profileLabel;
   final Future<HfDownloadStatus> Function() loadStatus;
   final Future<HfDownloadStatus> Function(Map<String, dynamic> body)
   startDownload;
@@ -350,9 +297,6 @@ class HfModelsAdapter {
   final Future<LlamaServerConfig> Function()? loadLlamaConfig;
   final Future<LlamaServerConfig> Function(Map<String, dynamic> body)?
   addToLlamaCpp;
-  final Future<LlamaServerConfig> Function()? loadHubLlamaConfig;
-  final Future<LlamaServerConfig> Function(Map<String, dynamic> body)?
-  addToHubLlamaCpp;
   final Future<MlxServerActionResult> Function(String? model)? startMlxServer;
   final Future<void> Function(String path)? onOpenDirectory;
 }
@@ -363,25 +307,36 @@ class HfModelsDialog extends StatelessWidget {
     required this.adapter,
     this.daemonRunning = true,
     this.pickDirectory,
+    this.onOpenLocalServers,
   });
 
   final HfModelsAdapter adapter;
   final bool daemonRunning;
   final PickDirectoryCallback? pickDirectory;
+  final VoidCallback? onOpenLocalServers;
 
   @override
   Widget build(BuildContext context) {
-    final title = adapter.profileLabel.isEmpty
-        ? 'Hugging Face Models'
-        : '${adapter.profileLabel} Hugging Face Models';
     return DialogShell(
-      title: title,
+      title: 'Hugging Face',
+      subtitle: 'Shared local model library for Agent, Hub, and Studio.',
       icon: Icons.downloading_outlined,
       maxWidth: 980,
-      maxHeight: 700,
+      maxHeight: 720,
       footer: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
+          if (onOpenLocalServers != null) ...[
+            OutlinedButton.icon(
+              onPressed: () {
+                Navigator.of(context).pop();
+                onOpenLocalServers!();
+              },
+              icon: const Icon(Icons.dns_outlined, size: 14),
+              label: const Text('Local Servers'),
+            ),
+            const SizedBox(width: 8),
+          ],
           OutlinedButton(
             key: const Key('hf-models-dialog-close-button'),
             onPressed: () => Navigator.of(context).pop(),
@@ -394,10 +349,13 @@ class HfModelsDialog extends StatelessWidget {
         daemonRunning: daemonRunning,
         showHeader: false,
         pickDirectory: pickDirectory,
+        onOpenLocalServers: onOpenLocalServers,
       ),
     );
   }
 }
+
+enum _HfLibraryFilter { all, gguf, mlx, configured }
 
 class HfModelsPanel extends StatefulWidget {
   const HfModelsPanel({
@@ -406,12 +364,14 @@ class HfModelsPanel extends StatefulWidget {
     this.daemonRunning = true,
     this.showHeader = true,
     this.pickDirectory,
+    this.onOpenLocalServers,
   });
 
   final HfModelsAdapter adapter;
   final bool daemonRunning;
   final bool showHeader;
   final PickDirectoryCallback? pickDirectory;
+  final VoidCallback? onOpenLocalServers;
 
   @override
   State<HfModelsPanel> createState() => _HfModelsPanelState();
@@ -423,13 +383,16 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   final TextEditingController _includeCtrl = TextEditingController();
   final TextEditingController _revisionCtrl = TextEditingController();
   final TextEditingController _targetDirCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
 
   HfDownloadStatus? _status;
   HfLibrarySnapshot _library = const HfLibrarySnapshot();
   Set<String> _llamaPresetIds = const <String>{};
-  Set<String> _hubLlamaPresetIds = const <String>{};
+  _HfLibraryFilter _filter = _HfLibraryFilter.all;
   bool _loading = false;
   bool _busy = false;
+  bool _showDirEditor = false;
+  bool _showDownloadOptions = false;
   bool _showLogs = false;
   bool _refreshing = false;
   Timer? _pollTimer;
@@ -439,19 +402,26 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(_onSearchChanged);
     if (widget.daemonRunning) {
       unawaited(_loadAll());
     }
   }
 
+  void _onSearchChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _searchCtrl.removeListener(_onSearchChanged);
     _dirCtrl.dispose();
     _repoCtrl.dispose();
     _includeCtrl.dispose();
     _revisionCtrl.dispose();
     _targetDirCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -469,9 +439,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   void _applyStatus(HfDownloadStatus status) {
     _status = status;
     hfDownloadActivityNotifier.value = HfDownloadActivity(
-      profile: widget.adapter.profileLabel.isEmpty
-          ? 'shared'
-          : widget.adapter.profileLabel.toLowerCase(),
+      profile: 'shared',
       status: status,
     );
     if (_repoCtrl.text.isEmpty && (status.repoId?.isNotEmpty ?? false)) {
@@ -503,20 +471,11 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
           llamaIds = cfg.models.map((m) => m.id).toSet();
         } catch (_) {}
       }
-      Set<String> hubLlamaIds = _hubLlamaPresetIds;
-      final hubCfgLoader = widget.adapter.loadHubLlamaConfig;
-      if (hubCfgLoader != null) {
-        try {
-          final cfg = await hubCfgLoader();
-          hubLlamaIds = cfg.models.map((m) => m.id).toSet();
-        } catch (_) {}
-      }
       if (!mounted) return;
       setState(() {
         _applyStatus(status);
         _library = library;
         _llamaPresetIds = llamaIds;
-        _hubLlamaPresetIds = hubLlamaIds;
         if (_dirCtrl.text.isEmpty &&
             (library.downloadDirOverride?.isNotEmpty ?? false)) {
           _dirCtrl.text = library.downloadDirOverride!;
@@ -578,9 +537,10 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
         _applyStatus(status);
         _library = library;
         _dirCtrl.text = library.downloadDirOverride ?? '';
+        _showDirEditor = false;
         _notice = raw.isEmpty
-            ? 'Cleared Hugging Face directory override.'
-            : 'Saved Hugging Face directory override.';
+            ? 'Cleared shared Hugging Face directory override.'
+            : 'Saved shared Hugging Face directory override.';
       });
     } catch (err) {
       if (!mounted) return;
@@ -642,7 +602,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       setState(() {
         _applyStatus(next);
         _notice =
-            'Started ${next.repoId ?? repo}. You can close this dialog while it runs.';
+            'Started ${next.repoId ?? repo}. You can close this panel while it runs.';
       });
     } catch (err) {
       if (!mounted) return;
@@ -673,10 +633,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     }
   }
 
-  Future<void> _addToLlamaCpp(HfLocalModel model, {required bool isHub}) async {
-    final cb = isHub
-        ? widget.adapter.addToHubLlamaCpp
-        : widget.adapter.addToLlamaCpp;
+  Future<void> _addToLlamaCpp(HfLocalModel model) async {
+    final cb = widget.adapter.addToLlamaCpp;
     if (cb == null || _busy) return;
     setState(() {
       _busy = true;
@@ -693,17 +651,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       });
       if (!mounted) return;
       setState(() {
-        final ids = cfg.models.map((m) => m.id).toSet();
-        if (isHub) {
-          _hubLlamaPresetIds = ids;
-          _notice = 'Added [${model.id}] to Hub llama-cpp models.ini.';
-        } else {
-          _llamaPresetIds = ids;
-          final targetLabel = widget.adapter.addToHubLlamaCpp != null
-              ? 'Agent llama-cpp'
-              : 'llama-cpp';
-          _notice = 'Added [${model.id}] to $targetLabel models.ini.';
-        }
+        _llamaPresetIds = cfg.models.map((m) => m.id).toSet();
+        _notice = 'Added [${model.id}] to shared llama.cpp models.ini.';
       });
     } catch (err) {
       if (!mounted) return;
@@ -750,6 +699,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       message:
           'Delete downloaded files for ${model.repoId} (selected: ${model.id}) from:\n${model.localDir}',
       confirmLabel: 'Delete',
+      destructive: true,
     );
     if (!confirmed || !mounted) return;
     setState(() {
@@ -772,6 +722,25 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     }
   }
 
+  List<HfLocalModel> get _filteredModels {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _library.models
+        .where((m) {
+          final matchesFilter = switch (_filter) {
+            _HfLibraryFilter.all => true,
+            _HfLibraryFilter.gguf => !m.isMlx,
+            _HfLibraryFilter.mlx => m.isMlx,
+            _HfLibraryFilter.configured => _llamaPresetIds.contains(m.id),
+          };
+          if (!matchesFilter) return false;
+          if (q.isEmpty) return true;
+          return m.id.toLowerCase().contains(q) ||
+              m.repoId.toLowerCase().contains(q) ||
+              m.modelPath.toLowerCase().contains(q);
+        })
+        .toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
@@ -785,16 +754,13 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     final rootSource =
         _library.downloadRootSource ?? _status?.downloadRootSource;
     final running = _status?.isRunning == true;
-    final isShared = widget.adapter.profileLabel.isEmpty;
-    final hasBothTargets =
-        widget.adapter.addToLlamaCpp != null &&
-        widget.adapter.addToHubLlamaCpp != null;
-    final headerTitle = isShared
-        ? 'Hugging Face Models'
-        : '${widget.adapter.profileLabel} Hugging Face Models';
-    final headerSubtitle = isShared
-        ? 'Shared local model library for Agent and Hub. Download GGUF models once and use them with llama.cpp, Ollama, or custom providers.'
-        : 'Download GGUF models once and discover them from llama.cpp, Ollama, and custom providers.';
+    final totalBytes = _library.models.fold<int>(
+      0,
+      (sum, m) => sum + m.sizeBytes,
+    );
+    final ggufCount = _library.models.where((m) => !m.isMlx).length;
+    final mlxCount = _library.models.where((m) => m.isMlx).length;
+    final visibleModels = _filteredModels;
 
     return _loading
         ? const Center(child: CircularProgressIndicator())
@@ -813,13 +779,28 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                     children: [
                       if (widget.showHeader) ...[
                         SettingsPageHeader(
-                          title: headerTitle,
-                          subtitle: headerSubtitle,
-                          trailing: OutlinedButton.icon(
-                            key: const Key('hf-models-refresh-button'),
-                            onPressed: _busy ? null : _loadAll,
-                            icon: const Icon(Icons.refresh, size: 14),
-                            label: const Text('Refresh'),
+                          title: 'Hugging Face',
+                          subtitle: 'Shared local model library for Agent, Hub, and Studio. Download once and add to llama-server or run with MLX.',
+                          trailing: Wrap(
+                            spacing: 8,
+                            children: [
+                              if (widget.onOpenLocalServers != null)
+                                OutlinedButton.icon(
+                                  key: const Key('hf-open-local-servers'),
+                                  onPressed: widget.onOpenLocalServers,
+                                  icon: const Icon(
+                                    Icons.dns_outlined,
+                                    size: 14,
+                                  ),
+                                  label: const Text('Local Servers'),
+                                ),
+                              OutlinedButton.icon(
+                                key: const Key('hf-models-refresh-button'),
+                                onPressed: _busy ? null : _loadAll,
+                                icon: const Icon(Icons.refresh, size: 14),
+                                label: const Text('Refresh'),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: AppSpacing.xl),
@@ -836,81 +817,130 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                         ),
                         const SizedBox(height: 10),
                       ],
-                      SettingsGroup(
-                        title: 'Storage Directory',
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: colors.card,
+                          borderRadius: AppRadii.radiusMd,
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                if (root != null && root.isNotEmpty) ...[
-                                  Text(
-                                    '$root (${formatHfRootSourceLabel(rootSource)})',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppTypography.monoStyle(
-                                      12.5,
-                                      color: colors.mutedForeground,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                ],
-                                Row(
+                                Wrap(
+                                  spacing: 16,
+                                  runSpacing: 6,
                                   children: [
-                                    Expanded(
-                                      child: TextField(
-                                        key: const Key('hf-dir-override-input'),
-                                        controller: _dirCtrl,
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: colors.foreground,
-                                        ),
-                                        decoration: const InputDecoration(
-                                          hintText: 'Override HF download root (blank = HF_HOME / default)',
-                                        ),
-                                      ),
+                                    _HfStatPill(
+                                      label: 'Models',
+                                      value: '${_library.models.length}',
                                     ),
-                                    const SizedBox(width: 6),
-                                    OutlinedButton(
-                                      style: AppButtonStyles.fieldOutlined(
-                                        context,
-                                      ),
-                                      onPressed: _busy
-                                          ? null
-                                          : () => _browseDir(_dirCtrl),
-                                      child: const Text('Browse'),
+                                    _HfStatPill(
+                                      label: 'GGUF',
+                                      value: '$ggufCount',
                                     ),
-                                    const SizedBox(width: 6),
-                                    FilledButton(
-                                      key: const Key('hf-dir-save-button'),
-                                      style: AppButtonStyles.fieldFilled(
-                                        context,
-                                      ),
-                                      onPressed: _busy
-                                          ? null
-                                          : _saveDownloadDir,
-                                      child: const Text('Save'),
+                                    _HfStatPill(
+                                      label: 'MLX',
+                                      value: '$mlxCount',
                                     ),
-                                    if (root != null && root.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      OutlinedButton(
-                                        style: AppButtonStyles.fieldOutlined(
+                                    _HfStatPill(
+                                      label: 'Disk',
+                                      value: formatHfBytes(totalBytes),
+                                    ),
+                                  ],
+                                ),
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    if (root != null && root.isNotEmpty)
+                                      OutlinedButton.icon(
+                                        style: AppButtonStyles.compactOutlined(
                                           context,
                                         ),
                                         onPressed: _busy
                                             ? null
                                             : () =>
                                                   unawaited(_openRootDir(root)),
-                                        child: const Text('Open'),
+                                        icon: const Icon(
+                                          Icons.folder_open_outlined,
+                                          size: 14,
+                                        ),
+                                        label: const Text('Open folder'),
                                       ),
-                                    ],
+                                    OutlinedButton(
+                                      style: AppButtonStyles.compactOutlined(
+                                        context,
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _showDirEditor = !_showDirEditor,
+                                      ),
+                                      child: Text(
+                                        _showDirEditor
+                                            ? 'Hide path'
+                                            : 'Change folder',
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ],
                             ),
-                          ),
-                        ],
+                            if (root != null && root.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                '$root (${formatHfRootSourceLabel(rootSource)})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.monoStyle(
+                                  12.0,
+                                  color: colors.mutedForeground,
+                                ),
+                              ),
+                            ],
+                            if (_showDirEditor) ...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      key: const Key('hf-dir-override-input'),
+                                      controller: _dirCtrl,
+                                      style: AppTypography.monoStyle(
+                                        12.5,
+                                        color: colors.foreground,
+                                      ),
+                                      decoration: const InputDecoration(
+                                        hintText: 'Shared download folder (blank = HF_HOME / default)',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  OutlinedButton(
+                                    style: AppButtonStyles.fieldOutlined(
+                                      context,
+                                    ),
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _browseDir(_dirCtrl),
+                                    child: const Text('Browse'),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  FilledButton(
+                                    key: const Key('hf-dir-save-button'),
+                                    style: AppButtonStyles.fieldFilled(context),
+                                    onPressed: _busy ? null : _saveDownloadDir,
+                                    child: const Text('Save'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                       const SizedBox(height: AppSpacing.xl),
                       SettingsGroup(
@@ -1004,67 +1034,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    Expanded(
-                                      child: TextField(
-                                        key: const Key(
-                                          'hf-download-revision-input',
-                                        ),
-                                        controller: _revisionCtrl,
-                                        enabled: !running,
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: colors.foreground,
-                                        ),
-                                        decoration: const InputDecoration(
-                                          hintText: 'revision (opt)',
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                TextField(
-                                  key: const Key('hf-download-include-input'),
-                                  controller: _includeCtrl,
-                                  enabled: !running,
-                                  style: AppTypography.monoStyle(
-                                    13.0,
-                                    color: colors.foreground,
-                                  ),
-                                  decoration: const InputDecoration(
-                                    hintText: 'Include globs (e.g. *Q4_K_M*.gguf, mmproj-*)',
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextField(
-                                        key: const Key(
-                                          'hf-download-target-dir-input',
-                                        ),
-                                        controller: _targetDirCtrl,
-                                        enabled: !running,
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: colors.foreground,
-                                        ),
-                                        decoration: const InputDecoration(
-                                          hintText: 'One-off target dir override (blank = storage dir)',
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    OutlinedButton(
-                                      style: AppButtonStyles.fieldOutlined(
-                                        context,
-                                      ),
-                                      onPressed: _busy || running
-                                          ? null
-                                          : () => _browseDir(_targetDirCtrl),
-                                      child: const Text('Browse'),
-                                    ),
-                                    const SizedBox(width: 6),
                                     if (running)
                                       OutlinedButton(
                                         key: const Key(
@@ -1093,6 +1062,95 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                       ),
                                   ],
                                 ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        key: const Key(
+                                          'hf-download-include-input',
+                                        ),
+                                        controller: _includeCtrl,
+                                        enabled: !running,
+                                        style: AppTypography.monoStyle(
+                                          12.5,
+                                          color: colors.foreground,
+                                        ),
+                                        decoration: const InputDecoration(
+                                          hintText: 'File filter globs (e.g. *Q4_K_M*.gguf, mmproj-*)',
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    TextButton.icon(
+                                      style: AppButtonStyles.compactText(
+                                        context,
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _showDownloadOptions =
+                                            !_showDownloadOptions,
+                                      ),
+                                      icon: ChevronIcon(
+                                        direction: _showDownloadOptions
+                                            ? ChevronDirection.up
+                                            : ChevronDirection.down,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Options'),
+                                    ),
+                                  ],
+                                ),
+                                if (_showDownloadOptions) ...[
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: TextField(
+                                          key: const Key(
+                                            'hf-download-revision-input',
+                                          ),
+                                          controller: _revisionCtrl,
+                                          enabled: !running,
+                                          style: AppTypography.monoStyle(
+                                            12.5,
+                                            color: colors.foreground,
+                                          ),
+                                          decoration: const InputDecoration(
+                                            hintText: 'Revision (optional)',
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        flex: 2,
+                                        child: TextField(
+                                          key: const Key(
+                                            'hf-download-target-dir-input',
+                                          ),
+                                          controller: _targetDirCtrl,
+                                          enabled: !running,
+                                          style: AppTypography.monoStyle(
+                                            12.5,
+                                            color: colors.foreground,
+                                          ),
+                                          decoration: const InputDecoration(
+                                            hintText: 'One-off target dir (blank = shared folder)',
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      OutlinedButton(
+                                        style: AppButtonStyles.fieldOutlined(
+                                          context,
+                                        ),
+                                        onPressed: _busy || running
+                                            ? null
+                                            : () => _browseDir(_targetDirCtrl),
+                                        child: const Text('Browse'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                                 if (_status != null &&
                                     (running ||
                                         (_status!.isCompleted &&
@@ -1146,7 +1204,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                       ),
                       const SizedBox(height: AppSpacing.xl),
                       SettingsGroup(
-                        title: 'Local Models (${_library.models.length})',
+                        title:
+                            'Library (${visibleModels.length}${visibleModels.length != _library.models.length ? ' / ${_library.models.length}' : ''})',
                         trailing: !widget.showHeader
                             ? IconButton(
                                 key: const Key('hf-models-refresh-button'),
@@ -1160,249 +1219,213 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                 icon: const Icon(Icons.refresh, size: 15),
                               )
                             : null,
-                        children: _library.models.isEmpty
-                            ? [
-                                Padding(
-                                  padding: const EdgeInsets.all(AppSpacing.md),
-                                  child: Text(
-                                    'No local GGUF models discovered yet. Download a repository above or place GGUF files under local-models/.',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      color: colors.mutedForeground,
+                        children: [
+                          if (_library.models.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  SizedBox(
+                                    width: 260,
+                                    child: SearchField(
+                                      controller: _searchCtrl,
+                                      hintText: 'Filter downloaded models…',
                                     ),
                                   ),
+                                  for (final item in const [
+                                    (_HfLibraryFilter.all, 'All'),
+                                    (_HfLibraryFilter.gguf, 'GGUF'),
+                                    (_HfLibraryFilter.mlx, 'MLX'),
+                                    (
+                                      _HfLibraryFilter.configured,
+                                      'In llama.cpp',
+                                    ),
+                                  ])
+                                    ChoiceChip(
+                                      label: Text(
+                                        item.$2,
+                                        style: const TextStyle(fontSize: 12.0),
+                                      ),
+                                      selected: _filter == item.$1,
+                                      onSelected: (_) =>
+                                          setState(() => _filter = item.$1),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          if (visibleModels.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.all(AppSpacing.md),
+                              child: Text(
+                                _library.models.isEmpty
+                                    ? 'No local models yet. Download a repository above or place GGUF files under local-models/.'
+                                    : 'No models match the current filter.',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: colors.mutedForeground,
                                 ),
-                              ]
-                            : [
-                                for (final model in _library.models)
-                                  Padding(
-                                    padding: const EdgeInsets.all(14),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
+                              ),
+                            )
+                          else
+                            for (final model in visibleModels)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 12,
+                                ),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              Text(
                                                 model.id,
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: AppTypography.monoStyle(
-                                                  13.5,
+                                                  13.0,
                                                   color: colors.foreground,
                                                 ),
                                               ),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            StatusBadge(
-                                              label: model.isLocalDir
-                                                  ? 'local'
-                                                  : 'hub cache',
-                                              tone: AppTone.neutral,
-                                            ),
-                                            if (model.isMlx) ...[
-                                              const SizedBox(width: 4),
-                                              const StatusBadge(
-                                                label: 'mlx',
-                                                tone: AppTone.neutral,
-                                              ),
-                                            ],
-                                            if (model.mmprojPath != null) ...[
-                                              const SizedBox(width: 4),
-                                              const StatusBadge(
-                                                label: 'vision',
-                                                tone: AppTone.neutral,
-                                              ),
-                                            ],
-                                            if (model.draftPath != null) ...[
-                                              const SizedBox(width: 4),
-                                              const StatusBadge(
-                                                label: 'draft',
-                                                tone: AppTone.neutral,
-                                              ),
-                                            ],
-                                            if (model.shards.isNotEmpty) ...[
-                                              const SizedBox(width: 4),
                                               StatusBadge(
-                                                label:
-                                                    '${model.shards.length} shard',
+                                                label: model.isMlx
+                                                    ? 'MLX'
+                                                    : 'GGUF',
                                                 tone: AppTone.neutral,
                                               ),
+                                              StatusBadge(
+                                                label: model.isLocalDir
+                                                    ? 'local'
+                                                    : 'cache',
+                                                tone: AppTone.neutral,
+                                              ),
+                                              if (model.mmprojPath != null)
+                                                const StatusBadge(
+                                                  label: 'vision',
+                                                  tone: AppTone.neutral,
+                                                ),
+                                              if (model.draftPath != null)
+                                                const StatusBadge(
+                                                  label: 'draft',
+                                                  tone: AppTone.neutral,
+                                                ),
+                                              if (model.shards.isNotEmpty)
+                                                StatusBadge(
+                                                  label:
+                                                      '${model.shards.length} shard',
+                                                  tone: AppTone.neutral,
+                                                ),
                                             ],
-                                            const SizedBox(width: 6),
-                                            Text(
-                                              formatHfBytes(model.sizeBytes),
-                                              style: AppTypography.monoStyle(
-                                                12.0,
-                                                color: colors.mutedForeground,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          model.modelPath,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: AppTypography.monoStyle(
-                                            12.0,
-                                            color: colors.mutedForeground,
                                           ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            '${formatHfBytes(model.sizeBytes)} · ${model.repoId}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTypography.monoStyle(
+                                              11.5,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    if (model.isMlx &&
+                                        widget.adapter.startMlxServer != null)
+                                      FilledButton(
+                                        key: Key('hf-run-mlx-${model.id}'),
+                                        style: AppButtonStyles.compactFilled(
+                                          context,
                                         ),
-                                        const SizedBox(height: 8),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: [
-                                            if (model.isMlx &&
-                                                widget.adapter.startMlxServer !=
-                                                    null)
-                                              FilledButton(
-                                                key: Key(
-                                                  'hf-run-mlx-${model.id}',
-                                                ),
-                                                style:
-                                                    AppButtonStyles.compactFilled(
-                                                      context,
-                                                    ),
-                                                onPressed: _busy
-                                                    ? null
-                                                    : () => unawaited(
-                                                        _runInMlx(model),
-                                                      ),
-                                                child: const Text('Run in MLX'),
-                                              ),
-                                            if (!model.isMlx &&
-                                                widget.adapter.addToLlamaCpp !=
-                                                    null)
-                                              _llamaPresetIds.contains(model.id)
-                                                  ? StatusBadge(
-                                                      label: hasBothTargets
-                                                          ? 'In Agent llama.cpp'
-                                                          : 'In llama.cpp',
-                                                      tone: AppTone.success,
-                                                    )
-                                                  : FilledButton(
-                                                      key: Key(
-                                                        'hf-add-llama-${model.id}',
-                                                      ),
-                                                      style:
-                                                          AppButtonStyles.compactFilled(
-                                                            context,
-                                                          ),
-                                                      onPressed: _busy
-                                                          ? null
-                                                          : () => unawaited(
-                                                              _addToLlamaCpp(
-                                                                model,
-                                                                isHub: false,
-                                                              ),
-                                                            ),
-                                                      child: Text(
-                                                        hasBothTargets
-                                                            ? 'Add to Agent llama.cpp'
-                                                            : 'Add to llama.cpp',
-                                                      ),
-                                                    ),
-                                            if (!model.isMlx &&
-                                                widget
-                                                        .adapter
-                                                        .addToHubLlamaCpp !=
-                                                    null)
-                                              _hubLlamaPresetIds.contains(
-                                                    model.id,
-                                                  )
-                                                  ? const StatusBadge(
-                                                      label: 'In Hub llama.cpp',
-                                                      tone: AppTone.success,
-                                                    )
-                                                  : OutlinedButton(
-                                                      key: Key(
-                                                        'hf-add-hub-llama-${model.id}',
-                                                      ),
-                                                      style:
-                                                          AppButtonStyles.compactOutlined(
-                                                            context,
-                                                          ),
-                                                      onPressed: _busy
-                                                          ? null
-                                                          : () => unawaited(
-                                                              _addToLlamaCpp(
-                                                                model,
-                                                                isHub: true,
-                                                              ),
-                                                            ),
-                                                      child: const Text(
-                                                        'Add to Hub llama.cpp',
-                                                      ),
-                                                    ),
-                                            if (!model.isMlx)
-                                              OutlinedButton(
-                                                key: Key(
-                                                  'hf-copy-ollama-${model.id}',
-                                                ),
-                                                style:
-                                                    AppButtonStyles.compactOutlined(
-                                                      context,
-                                                    ),
-                                                onPressed: () => unawaited(
-                                                  _copyText(
-                                                    model.ollamaRef,
-                                                    'Copied ${model.ollamaRef} (run: ollama run ${model.ollamaRef})',
-                                                  ),
-                                                ),
-                                                child: const Text(
-                                                  'Copy Ollama ref',
-                                                ),
-                                              ),
-                                            OutlinedButton(
+                                        onPressed: _busy
+                                            ? null
+                                            : () => unawaited(_runInMlx(model)),
+                                        child: const Text('Run in MLX'),
+                                      )
+                                    else if (!model.isMlx &&
+                                        widget.adapter.addToLlamaCpp != null)
+                                      _llamaPresetIds.contains(model.id)
+                                          ? const StatusBadge(
+                                              label: 'In llama.cpp',
+                                              tone: AppTone.success,
+                                            )
+                                          : FilledButton(
                                               key: Key(
-                                                'hf-copy-path-${model.id}',
+                                                'hf-add-llama-${model.id}',
                                               ),
                                               style:
-                                                  AppButtonStyles.compactOutlined(
+                                                  AppButtonStyles.compactFilled(
                                                     context,
                                                   ),
-                                              onPressed: () => unawaited(
-                                                _copyText(
-                                                  model.modelPath,
-                                                  'Copied path ${model.modelPath}',
-                                                ),
-                                              ),
-                                              child: const Text('Copy path'),
-                                            ),
-                                            if (model.isLocalDir)
-                                              IconButton(
-                                                key: Key(
-                                                  'hf-delete-${model.id}',
-                                                ),
-                                                tooltip: 'Delete local repo',
-                                                constraints:
-                                                    const BoxConstraints.tightFor(
-                                                      width: 26,
-                                                      height: 26,
+                                              onPressed: _busy
+                                                  ? null
+                                                  : () => unawaited(
+                                                      _addToLlamaCpp(model),
                                                     ),
-                                                padding: EdgeInsets.zero,
-                                                onPressed: _busy
-                                                    ? null
-                                                    : () => unawaited(
-                                                        _deleteModel(model),
-                                                      ),
-                                                icon: Icon(
-                                                  Icons.delete_outline,
-                                                  size: 15,
-                                                  color: colors.destructiveText,
-                                                ),
+                                              child: const Text(
+                                                'Add to llama.cpp',
                                               ),
-                                          ],
+                                            ),
+                                    const SizedBox(width: 4),
+                                    PopupMenuButton<String>(
+                                      tooltip: 'More actions',
+                                      icon: const Icon(
+                                        Icons.more_horiz,
+                                        size: 16,
+                                      ),
+                                      onSelected: (action) {
+                                        if (action == 'ollama') {
+                                          unawaited(
+                                            _copyText(
+                                              model.ollamaRef,
+                                              'Copied ${model.ollamaRef}',
+                                            ),
+                                          );
+                                        } else if (action == 'path') {
+                                          unawaited(
+                                            _copyText(
+                                              model.modelPath,
+                                              'Copied path ${model.modelPath}',
+                                            ),
+                                          );
+                                        } else if (action == 'delete') {
+                                          unawaited(_deleteModel(model));
+                                        }
+                                      },
+                                      itemBuilder: (context) => [
+                                        if (!model.isMlx)
+                                          const PopupMenuItem(
+                                            value: 'ollama',
+                                            child: Text('Copy Ollama ref'),
+                                          ),
+                                        const PopupMenuItem(
+                                          value: 'path',
+                                          child: Text('Copy path'),
                                         ),
+                                        if (model.isLocalDir)
+                                          const PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text('Delete'),
+                                          ),
                                       ],
                                     ),
-                                  ),
-                              ],
+                                  ],
+                                ),
+                              ),
+                        ],
                       ),
                     ],
                   ),
@@ -1410,5 +1433,36 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
               ),
             ],
           );
+  }
+}
+
+class _HfStatPill extends StatelessWidget {
+  const _HfStatPill({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label.toUpperCase(),
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.6,
+            color: colors.mutedForeground,
+          ),
+        ),
+        Text(
+          value,
+          style: AppTypography.monoStyle(13.5, color: colors.foreground),
+        ),
+      ],
+    );
   }
 }

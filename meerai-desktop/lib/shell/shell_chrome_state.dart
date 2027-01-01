@@ -628,6 +628,148 @@ class ShellChromeState extends ChangeNotifier {
       hubUnreadNotificationCount +
       studioNeedsReviewCount;
 
+  String? attentionDetailFor(DesktopAppMode mode, {int? expectedCount}) {
+    return switch (mode) {
+      DesktopAppMode.agent => _agentAttentionDetail(
+        expectedCount: expectedCount,
+      ),
+      DesktopAppMode.hub => _hubAttentionDetail(expectedCount: expectedCount),
+      DesktopAppMode.studio => _studioAttentionDetail(
+        expectedCount: expectedCount,
+      ),
+    };
+  }
+
+  static String _plural(int count, String singular, [String? plural]) =>
+      count == 1 ? '1 $singular' : '$count ${plural ?? '${singular}s'}';
+
+  String? _agentAttentionDetail({int? expectedCount}) {
+    final approvals = agentPendingApprovals;
+    final questions = agentPendingQuestions;
+    final waiting = agentWaitingSessions;
+    final knownCount = approvals.length + questions.length;
+    if (expectedCount != null &&
+        knownCount < expectedCount &&
+        waiting.length < expectedCount) {
+      return null;
+    }
+    if (knownCount == 1 && waiting.length <= 1) {
+      if (approvals.isNotEmpty) {
+        final title = approvals.first.title.trim();
+        if (title.isNotEmpty) return 'Approve: $title';
+      }
+      if (questions.isNotEmpty) {
+        final header = questions.first.questions.isNotEmpty
+            ? questions.first.questions.first.header.trim()
+            : '';
+        if (header.isNotEmpty) return 'Question: $header';
+      }
+    }
+    final parts = <String>[
+      if (approvals.isNotEmpty) _plural(approvals.length, 'approval'),
+      if (questions.isNotEmpty) _plural(questions.length, 'question'),
+    ];
+    if (parts.isNotEmpty) {
+      if (waiting.length > 1) {
+        parts.add(_plural(waiting.length, 'session'));
+      }
+      return parts.join(' · ');
+    }
+    if (waiting.isNotEmpty) {
+      final firstTitle = waiting.first.title?.trim() ?? '';
+      if (firstTitle.isNotEmpty) return firstTitle;
+      return _plural(waiting.length, 'session');
+    }
+    return null;
+  }
+
+  String? _studioAttentionDetail({int? expectedCount}) {
+    final nr = studioNeedsReview;
+    if (nr == null) return null;
+    if (expectedCount != null && nr.totalCount < expectedCount) return null;
+    final crCount = nr.changeRequests.isNotEmpty
+        ? nr.changeRequests.length
+        : nr.changeRequestsInReview.length;
+    if (nr.totalCount == 1) {
+      if (nr.changeRequests.isNotEmpty) {
+        final cr = nr.changeRequests.first;
+        return cr.issueKey.isNotEmpty
+            ? '${cr.issueKey} · ${cr.title}'
+            : cr.title;
+      }
+      if (nr.approvals.isNotEmpty) {
+        final a = nr.approvals.first;
+        return '${a.roleId} · ${a.toolName}';
+      }
+      if (nr.permissionRequests.isNotEmpty) {
+        final p = nr.permissionRequests.first;
+        return '${p.kind}: ${p.target}';
+      }
+      if (nr.questions.isNotEmpty) {
+        final q = nr.questions.first;
+        final header = q.questions.isNotEmpty
+            ? q.questions.first.header.trim()
+            : '';
+        return header.isNotEmpty
+            ? '${q.roleId} · $header'
+            : '${q.roleId} question';
+      }
+    }
+    final parts = <String>[
+      if (crCount > 0) _plural(crCount, 'change request'),
+      if (nr.approvals.isNotEmpty) _plural(nr.approvals.length, 'approval'),
+      if (nr.permissionRequests.isNotEmpty)
+        _plural(nr.permissionRequests.length, 'access request'),
+      if (nr.questions.isNotEmpty) _plural(nr.questions.length, 'question'),
+    ];
+    return parts.isNotEmpty ? parts.join(' · ') : null;
+  }
+
+  String? _hubAttentionDetail({int? expectedCount}) {
+    final inbox = hubInboxItems;
+    final perms = hubPermissionRequests;
+    final envs = hubEnvRequests;
+    final total = inbox.length + perms.length + envs.length;
+    if (total == 0 || (expectedCount != null && total < expectedCount)) {
+      return null;
+    }
+    if (total == 1) {
+      if (inbox.isNotEmpty) {
+        final item = inbox.first;
+        final title = item.title.trim().isNotEmpty
+            ? item.title.trim()
+            : (item.isQuestion ? 'Question waiting' : 'Approval waiting');
+        return item.agentName.isNotEmpty ? '${item.agentName} · $title' : title;
+      }
+      if (perms.isNotEmpty) {
+        final p = perms.first;
+        return '${p.kind}: ${p.target}';
+      }
+      if (envs.isNotEmpty) {
+        final e = envs.first;
+        return e.kind == 'request_access'
+            ? 'Secret access: ${e.key}'
+            : 'Secret needed: ${e.key}';
+      }
+    }
+    var approvals = 0;
+    var questions = 0;
+    for (final item in inbox) {
+      if (item.isQuestion) {
+        questions++;
+      } else {
+        approvals++;
+      }
+    }
+    final parts = <String>[
+      if (approvals > 0) _plural(approvals, 'approval'),
+      if (questions > 0) _plural(questions, 'question'),
+      if (perms.isNotEmpty) _plural(perms.length, 'access request'),
+      if (envs.isNotEmpty) _plural(envs.length, 'secret request'),
+    ];
+    return parts.isNotEmpty ? parts.join(' · ') : null;
+  }
+
   VoidCallback? get onAgentNewSession => agentActions.onNewSession;
   set onAgentNewSession(VoidCallback? v) => agentActions.onNewSession = v;
   ValueChanged<String>? get onAgentSelectSession =>

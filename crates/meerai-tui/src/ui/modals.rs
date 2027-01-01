@@ -41,6 +41,7 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::ApiKeyInput { .. }
         | ActiveModal::CustomProvider(_)
         | ActiveModal::CustomProviderDeleteConfirm { .. }
+        | ActiveModal::LocalServers { .. }
         | ActiveModal::LlamaServerStopConfirm
         | ActiveModal::LlamaServerLogs { .. }
         | ActiveModal::MlxServerStopConfirm

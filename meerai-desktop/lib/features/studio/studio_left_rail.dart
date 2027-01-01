@@ -367,7 +367,8 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                               ? act.phaseStartedAtMs
                               : primary.createdAtMs,
                           isRetrying: act?.phase == 'llm_retrying',
-                          tooltip: 'Open Board to inspect running workers',
+                          tooltip:
+                              '$title\n$detail\nClick to open Board and inspect running workers',
                           onTap: widget.onSelectNav == null
                               ? null
                               : () => widget.onSelectNav!('board'),

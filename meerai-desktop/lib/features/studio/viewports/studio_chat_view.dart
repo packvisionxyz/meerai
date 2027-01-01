@@ -2092,6 +2092,20 @@ class _StudioChatViewState extends State<StudioChatView> {
               title: req.toolName,
               detail: req.summary,
               effect: req.effect,
+              extraDenyPresets: [
+                if (extractOutsideWorkspacePath(req.summary)
+                    case final outsidePath?)
+                  DenyReasonPreset(
+                    label: 'Escalate instead',
+                    reason:
+                        'Do not access $outsidePath. Stay inside the workspace and call studio_escalate for operator-only settings.',
+                  )
+                else
+                  const DenyReasonPreset(
+                    label: 'Escalate instead',
+                    reason: 'Do not run this action. Call studio_escalate for operator-only settings.',
+                  ),
+              ],
               onAllowOnce: () => _approve(req.requestId, 'accept'),
               onAllowTurn: () =>
                   _approve(req.requestId, 'accept', scope: 'turn'),

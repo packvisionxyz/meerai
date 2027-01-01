@@ -435,6 +435,9 @@ impl AppState {
                     HfModalReturn::None,
                 );
             }
+            "/servers" => {
+                self.open_local_servers(LocalServersReturn::None);
+            }
             "/effort" => {
                 if arg.is_empty() {
                     self.open_sampling(0);

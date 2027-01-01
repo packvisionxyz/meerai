@@ -283,8 +283,14 @@ void main() {
 
     expect(find.text('Specialist Workers'), findsOneWidget);
     expect(find.text('Dev'), findsWidgets);
-    expect(find.text('Game'), findsOneWidget);
     expect(find.byKey(const Key('studio-worker-dev')), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Game'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Game'), findsOneWidget);
     expect(find.byKey(const Key('studio-worker-artist-2d')), findsOneWidget);
     expect(find.text('Spend: \$0.45 / \$3.00'), findsOneWidget);
     await tester.scrollUntilVisible(

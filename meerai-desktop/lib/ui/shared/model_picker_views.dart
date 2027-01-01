@@ -8,7 +8,6 @@ import '../widgets/app_banner.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/app_spinner.dart';
-import '../widgets/confirm_dialog.dart';
 import '../widgets/resizable_pane.dart';
 import '../widgets/search_field.dart';
 import '../widgets/segmented_control.dart';
@@ -16,8 +15,6 @@ import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
 import 'context_window_field.dart';
 import 'hf_models_panel.dart' show formatHfBytes;
-import 'llama_server_controls.dart';
-import 'mlx_server_controls.dart';
 import 'provider_model_controls.dart';
 
 class ModelPickerServerCallbacks {
@@ -36,6 +33,7 @@ class ModelPickerServerCallbacks {
     required this.onToggleLocalServerDetails,
     required this.llamaStatus,
     required this.mlxStatus,
+    this.onManageServers,
   });
 
   final bool serverBusy;
@@ -52,6 +50,7 @@ class ModelPickerServerCallbacks {
   final VoidCallback onToggleLocalServerDetails;
   final LlamaServerStatus? llamaStatus;
   final MlxServerStatus? mlxStatus;
+  final VoidCallback? onManageServers;
 }
 
 class ModelPickerSamplingProps {
@@ -285,104 +284,73 @@ Widget buildModelPickerContent(
                 server: server,
               ),
             ),
-          if (hasServerCard && server.showLocalServerDetails)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: showLlamaControls
-                    ? LlamaServerControlsCard(
-                        status: server.llamaStatus,
-                        busy: server.serverBusy,
-                        expanded: true,
-                        initialShowLogs: true,
-                        onRefresh: server.onRefreshLlama,
-                        onStart: server.onStartLlama,
-                        onStop: server.onStopLlama,
-                        onOpenConfig: server.onOpenLlamaConfig,
-                        onOpenHfModels: onOpenHfModels,
-                      )
-                    : MlxServerControlsCard(
-                        status: server.mlxStatus,
-                        busy: server.serverBusy,
-                        expanded: true,
-                        initialShowLogs: true,
-                        onRefresh: server.onRefreshMlx,
-                        onStart: server.onStartMlx,
-                        onStop: server.onStopMlx,
-                        onOpenHfModels: onOpenHfModels,
-                      ),
+          if (customChoice != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: _CustomModelRow(
+                provider: customChoice.$1,
+                model: customChoice.$2,
+                busy: busy,
+                onTap: () => onSelectModel(customChoice.$1, customChoice.$2),
               ),
-            )
-          else ...[
-            if (customChoice != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                child: _CustomModelRow(
-                  provider: customChoice.$1,
-                  model: customChoice.$2,
-                  busy: busy,
-                  onTap: () => onSelectModel(customChoice.$1, customChoice.$2),
-                ),
-              ),
-            if (recentPairs.isNotEmpty && query.isEmpty)
-              _RecentStrip(
-                recentPairs: recentPairs,
-                providerLabels: providerLabels,
-                onSelect: (p, m) => onSelectModel(p, m),
-                onForget: onForgetModel,
-              ),
-            Expanded(
-              child: loading
-                  ? const AppSpinner.centered()
-                  : filtered.isEmpty
-                  ? _EmptyModelsState(
-                      isLlama:
-                          selectedProvider == 'llama-cpp' ||
-                          (selectedProvider.isEmpty &&
-                              activeProvider == 'llama-cpp'),
-                      query: query,
-                      onOpenLlamaConfig: server.onOpenLlamaConfig,
-                      onOpenHfLibrary:
-                          hfModels.isNotEmpty || onOpenHfModels != null
-                          ? () => onHfLibraryViewChanged(true)
-                          : null,
-                      onAddProvider: onAddProvider,
-                    )
-                  : ListView.builder(
-                      controller: listScrollController,
-                      padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
-                      itemCount: filtered.length,
-                      itemBuilder: (context, modelIndex) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: _ModelRow(
-                            model: filtered[modelIndex],
-                            providerLabel:
-                                providerLabels[filtered[modelIndex].provider] ??
-                                filtered[modelIndex].provider,
-                            showProvider: selectedProvider.isEmpty,
-                            highlighted:
-                                highlightedIndex != null &&
-                                modelIndex == highlightedIndex,
-                            active:
-                                activeProvider ==
-                                    filtered[modelIndex].provider &&
-                                activeModel == filtered[modelIndex].id,
-                            onHoverChanged: (hovering) {
-                              if (hovering && highlightedIndex != null) {
-                                onHighlightChanged(null);
-                              }
-                            },
-                            onTap: () => onSelectModel(
-                              filtered[modelIndex].provider,
-                              filtered[modelIndex].id,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
             ),
-          ],
+          if (recentPairs.isNotEmpty && query.isEmpty)
+            _RecentStrip(
+              recentPairs: recentPairs,
+              providerLabels: providerLabels,
+              onSelect: (p, m) => onSelectModel(p, m),
+              onForget: onForgetModel,
+            ),
+          Expanded(
+            child: loading
+                ? const AppSpinner.centered()
+                : filtered.isEmpty
+                ? _EmptyModelsState(
+                    isLlama:
+                        selectedProvider == 'llama-cpp' ||
+                        (selectedProvider.isEmpty &&
+                            activeProvider == 'llama-cpp'),
+                    query: query,
+                    onOpenLlamaConfig: server.onOpenLlamaConfig,
+                    onOpenHfLibrary:
+                        hfModels.isNotEmpty || onOpenHfModels != null
+                        ? () => onHfLibraryViewChanged(true)
+                        : null,
+                    onAddProvider: onAddProvider,
+                  )
+                : ListView.builder(
+                    controller: listScrollController,
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, modelIndex) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: _ModelRow(
+                          model: filtered[modelIndex],
+                          providerLabel:
+                              providerLabels[filtered[modelIndex].provider] ??
+                              filtered[modelIndex].provider,
+                          showProvider: selectedProvider.isEmpty,
+                          highlighted:
+                              highlightedIndex != null &&
+                              modelIndex == highlightedIndex,
+                          active:
+                              activeProvider == filtered[modelIndex].provider &&
+                              activeModel == filtered[modelIndex].id,
+                          onHoverChanged: (hovering) {
+                            if (hovering && highlightedIndex != null) {
+                              onHighlightChanged(null);
+                            }
+                          },
+                          onTap: () => onSelectModel(
+                            filtered[modelIndex].provider,
+                            filtered[modelIndex].id,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
         ],
         _SamplingBar(props: sampling),
       ],
@@ -943,150 +911,92 @@ class _LocalServerBar extends StatelessWidget {
     final colors = AppColors.of(context);
     final llamaStatus = server.llamaStatus;
     final mlxStatus = server.mlxStatus;
-    final state = showLlama
-        ? llamaStatus?.state ?? 'unknown'
-        : mlxStatus?.state ?? 'unknown';
     final running = showLlama
         ? llamaStatus?.isRunning == true
         : mlxStatus?.isRunning == true;
-    final isManaged = showLlama
-        ? llamaStatus?.isManaged == true
-        : mlxStatus?.isManaged == true;
-    final isExternal = showLlama
-        ? llamaStatus?.state == 'running_external'
-        : mlxStatus?.isExternal == true;
-    final binaryFound = showLlama
-        ? llamaStatus?.binaryFound ?? true
-        : mlxStatus?.binaryFound ?? true;
-    final title = showLlama ? 'llama-server' : 'MLX server';
-    final runningModel = showLlama ? null : mlxStatus?.model;
-    final startAction = showLlama
-        ? (binaryFound ? server.onStartLlama : null)
-        : (binaryFound && server.onStartMlx != null
-              ? () => unawaited(server.onStartMlx!(null))
-              : null);
-    final pid = showLlama ? llamaStatus?.pid : mlxStatus?.pid;
-
-    Future<void> confirmStop() async {
-      final pidPart = pid != null ? ' (pid $pid)' : '';
-      final serverLabel = showLlama ? 'llama-server' : 'mlx_lm.server';
-      final confirmed = await showConfirmDialog(
-        context,
-        title: 'Stop managed $serverLabel?',
-        message:
-            'Stop the managed $serverLabel process$pidPart? Active requests will fail.',
-        confirmLabel: 'Stop',
-      );
-      if (!confirmed) return;
-      if (showLlama) {
-        server.onStopLlama();
-      } else {
-        server.onStopMlx?.call();
-      }
-    }
+    final state = showLlama
+        ? llamaStatus?.state ?? 'stopped'
+        : mlxStatus?.state ?? 'stopped';
+    final title = showLlama ? 'llama-server' : 'mlx_lm.server';
+    final detail = showLlama
+        ? llamaStatus?.baseUrl
+        : (mlxStatus?.model?.isNotEmpty == true
+              ? mlxStatus!.model
+              : mlxStatus?.baseUrl);
+    final statusLabel = switch (state) {
+      'running_managed' => 'Running',
+      'running_external' => 'Running (external)',
+      'starting' => 'Starting…',
+      'failed' => 'Failed',
+      _ => 'Not running',
+    };
 
     return Container(
       decoration: BoxDecoration(
         color: colors.card,
-        borderRadius: AppRadii.radiusLg,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.border),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Icon(
                 Icons.dns_outlined,
-                size: 16,
+                size: 15,
                 color: running ? colors.success : colors.mutedForeground,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: colors.foreground,
-                      ),
-                    ),
-                    if (runningModel != null && runningModel.isNotEmpty)
-                      Text(
-                        runningModel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.caption(colors.mutedForeground),
-                      )
-                    else if (!binaryFound)
-                      Text(
-                        'Binary not found',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.caption(colors.mutedForeground),
-                      ),
-                  ],
-                ),
-              ),
+              Text(title, style: AppTypography.controlLabel(colors.foreground)),
               StatusBadge(
-                label: running ? 'Running' : state.replaceAll('_', ' '),
-                tone: running ? AppTone.success : AppTone.neutral,
+                label: statusLabel,
+                tone: running
+                    ? AppTone.success
+                    : (state == 'failed'
+                          ? AppTone.destructive
+                          : AppTone.neutral),
               ),
+              if (detail != null && detail.isNotEmpty)
+                Text(
+                  detail,
+                  style: AppTypography.monoStyle(
+                    12.0,
+                    color: colors.mutedForeground,
+                  ),
+                ),
             ],
           ),
-          const SizedBox(height: 8),
           Wrap(
             spacing: 6,
-            runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (!running && !isExternal)
-                FilledButton.icon(
-                  style: AppButtonStyles.compactFilled(context),
-                  onPressed: server.serverBusy ? null : startAction,
-                  icon: const Icon(Icons.play_arrow_outlined, size: 14),
-                  label: const Text('Start server'),
-                )
-              else if (running && isManaged) ...[
-                OutlinedButton.icon(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: server.serverBusy
-                      ? null
-                      : (showLlama
-                            ? server.onRestartLlama
-                            : server.onRestartMlx),
-                  icon: const Icon(Icons.restart_alt_outlined, size: 14),
-                  label: const Text('Restart'),
+              IconButton(
+                tooltip: 'Refresh status',
+                constraints: const BoxConstraints.tightFor(
+                  width: AppControlSize.compact,
+                  height: AppControlSize.compact,
                 ),
-                OutlinedButton.icon(
-                  style: AppButtonStyles.compactDestructive(context),
-                  onPressed: server.serverBusy
-                      ? null
-                      : () => unawaited(confirmStop()),
-                  icon: const Icon(Icons.stop_outlined, size: 14),
-                  label: const Text('Stop'),
-                ),
-              ],
-              if (showLlama && server.onOpenLlamaConfig != null)
-                OutlinedButton(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: server.onOpenLlamaConfig,
-                  child: const Text('models.ini'),
-                ),
-              TextButton(
-                style: AppButtonStyles.compactText(context),
-                onPressed: server.onToggleLocalServerDetails,
-                child: Text(
-                  server.showLocalServerDetails
-                      ? 'Hide details'
-                      : 'Details & logs',
-                ),
+                padding: EdgeInsets.zero,
+                onPressed: server.serverBusy
+                    ? null
+                    : (showLlama ? server.onRefreshLlama : server.onRefreshMlx),
+                icon: const Icon(Icons.refresh, size: 15),
               ),
+              if (server.onManageServers != null)
+                OutlinedButton.icon(
+                  key: const Key('model-picker-manage-servers'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: server.onManageServers,
+                  icon: const Icon(Icons.tune_outlined, size: 14),
+                  label: const Text('Local Servers'),
+                ),
             ],
           ),
         ],

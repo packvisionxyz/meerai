@@ -151,11 +151,7 @@ impl CodeTools {
                     && sandboxed
                     && !unsandboxed
                     && !self.require_sandbox()
-                    && looks_like_sandbox_denial(
-                        &run.observation.stdout,
-                        &run.observation.stderr,
-                        succeeded,
-                    )
+                    && looks_like_sandbox_denial(&run.observation.stderr, succeeded)
                 {
                     mark_sandbox_denial(run)
                 } else {
@@ -167,20 +163,40 @@ impl CodeTools {
     }
 }
 
-fn looks_like_sandbox_denial(stdout: &str, stderr: &str, succeeded: bool) -> bool {
-    if succeeded {
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(needle) {
+        let idx = start + offset;
+        let end = idx + needle_bytes.len();
+        let before_ok =
+            idx == 0 || (!bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_');
+        let after_ok =
+            end == bytes.len() || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn looks_like_sandbox_denial(stderr: &str, succeeded: bool) -> bool {
+    if succeeded || stderr.trim().is_empty() {
         return false;
     }
-    const STRONG: [&str; 4] = [
+    const PHRASES: [&str; 3] = [
         "operation not permitted",
         "read-only file system",
-        "failed to open a file",
-        "read/write permissions",
+        "permission denied",
     ];
-    const WEAK: [&str; 4] = ["permission denied", "eperm", "eacces", "erofs"];
-    let lowered = format!("{stdout}\n{stderr}").to_ascii_lowercase();
-    STRONG.iter().any(|marker| lowered.contains(marker))
-        || WEAK.iter().any(|marker| lowered.contains(marker))
+    const ERRNO_TOKENS: [&str; 3] = ["eperm", "eacces", "erofs"];
+    let lowered = stderr.to_ascii_lowercase();
+    PHRASES.iter().any(|marker| lowered.contains(marker))
+        || ERRNO_TOKENS
+            .iter()
+            .any(|token| contains_ascii_word(&lowered, token))
 }
 
 fn mark_sandbox_denial(mut run: ToolRun) -> ToolRun {
@@ -342,5 +358,36 @@ mod tests {
         ] {
             assert!(is_sensitive_env(name), "{name}");
         }
+    }
+
+    #[test]
+    fn sandbox_denial_detection_ignores_stdout_and_substrings() {
+        assert!(!looks_like_sandbox_denial("", false));
+        assert!(!looks_like_sandbox_denial("Permission denied", true));
+        assert!(!looks_like_sandbox_denial(
+            "error: failed to open a file",
+            false
+        ));
+        assert!(!looks_like_sandbox_denial(
+            "unknown symbol superm_id",
+            false
+        ));
+        assert!(!looks_like_sandbox_denial(
+            "symbol deperm_flag missing",
+            false
+        ));
+        assert!(looks_like_sandbox_denial(
+            "sh: foo: Operation not permitted",
+            false
+        ));
+        assert!(looks_like_sandbox_denial("open failed: EACCES", false));
+        assert!(looks_like_sandbox_denial(
+            "write failed: Permission denied",
+            false
+        ));
+        assert!(looks_like_sandbox_denial(
+            "touch: Read-only file system",
+            false
+        ));
     }
 }

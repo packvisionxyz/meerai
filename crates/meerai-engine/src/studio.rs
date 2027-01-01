@@ -5,13 +5,14 @@ use meerai_common::profile::{RuntimePaths, RuntimeProfile};
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_studio::{StudioEngine, StudioEngineConfig};
 
-use crate::runtime::{ProfileBootConfig, ProfileRuntime, boot_profile_runtime};
+use crate::runtime::{ProfileBootConfig, ProfileRuntime, SharedLocalModels, boot_profile_runtime};
 
 #[derive(Default)]
 pub struct StudioBootConfig {
     pub paths: Option<RuntimePaths>,
     pub cli_provider: Option<String>,
     pub cli_model: Option<String>,
+    pub local_models: Option<Arc<SharedLocalModels>>,
 }
 
 pub struct StudioRuntime {
@@ -41,6 +42,7 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
         launch_definitions: String::new(),
         agent_model: None,
         shared_routing: None,
+        local_models: cfg.local_models,
         hub_toolset_factory: None,
         studio_toolset_slot: Some(Arc::clone(&studio_toolset_slot)),
         studio_env_resolver_slot: Some(Arc::clone(&studio_env_resolver_slot)),

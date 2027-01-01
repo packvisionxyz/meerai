@@ -378,54 +378,6 @@ class StudioRequirementBlockerInfo {
   }
 }
 
-class StudioBlockerReviewInfo {
-  const StudioBlockerReviewInfo({
-    required this.changeRequest,
-    this.feasible = true,
-    this.linkedBlockers = const [],
-    this.suggestedPaths = const [],
-    this.addedRequirementBlockers = const [],
-    this.reviewedBy = 'scheduler',
-    this.reason = '',
-  });
-
-  final StudioChangeRequestInfo changeRequest;
-  final bool feasible;
-  final List<String> linkedBlockers;
-  final List<String> suggestedPaths;
-  final List<StudioRequirementBlockerInfo> addedRequirementBlockers;
-  final String reviewedBy;
-  final String reason;
-
-  factory StudioBlockerReviewInfo.fromJson(Map<String, dynamic> json) {
-    final rawCr = json['changeRequest'];
-    final rawBlockers = json['linkedBlockers'] as List<dynamic>? ?? const [];
-    final rawPaths = json['suggestedPaths'] as List<dynamic>? ?? const [];
-    final rawReqBlockers =
-        json['addedRequirementBlockers'] as List<dynamic>? ?? const [];
-    return StudioBlockerReviewInfo(
-      changeRequest: StudioChangeRequestInfo.fromJson(
-        rawCr is Map ? Map<String, dynamic>.from(rawCr) : const {},
-      ),
-      feasible: json['feasible'] as bool? ?? true,
-      linkedBlockers: rawBlockers
-          .map((e) => e.toString())
-          .toList(growable: false),
-      suggestedPaths: rawPaths.map((e) => e.toString()).toList(growable: false),
-      addedRequirementBlockers: rawReqBlockers
-          .whereType<Map>()
-          .map(
-            (e) => StudioRequirementBlockerInfo.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
-          )
-          .toList(growable: false),
-      reviewedBy: json['reviewedBy']?.toString() ?? 'scheduler',
-      reason: json['reason']?.toString() ?? '',
-    );
-  }
-}
-
 class StudioDirListing {
   const StudioDirListing({
     required this.projectId,
@@ -1087,6 +1039,7 @@ class StudioApiClient
     );
   }
 
+  @override
   Future<void> setProviderBaseUrl(String providerId, String? baseUrl) async {
     await _request(
       'PUT',
@@ -2732,21 +2685,6 @@ class StudioApiClient
     return StudioChangeRequestInfo.fromJson(
       crJson is Map ? Map<String, dynamic>.from(crJson) : json,
     );
-  }
-
-  Future<StudioBlockerReviewInfo> reviewChangeRequestBlockers(
-    String projectId,
-    String crId,
-  ) async {
-    final json = _expectMap(
-      await _request(
-        'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/review-blockers',
-        body: const <String, dynamic>{},
-      ),
-      'reviewChangeRequestBlockers',
-    );
-    return StudioBlockerReviewInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> addRequirementBlocker(

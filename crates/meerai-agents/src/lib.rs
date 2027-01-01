@@ -51,7 +51,7 @@ pub use subagent::{
     BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory,
     SubagentToolset, builtin_agents, find_builtin_agent,
 };
-pub use tool_args::tool_target_preview;
+pub use tool_args::{tool_target_detail, tool_target_preview};
 pub use workspace::{
     WORKSPACE_CD_TOOL, WorkspaceAction, WorkspaceCd, WorkspaceToolset, action_from_answer,
     decision_question, format_decision, parse_workspace_cd,

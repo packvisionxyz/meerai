@@ -107,8 +107,8 @@ Future<void> main(List<String> args) async {
   late final TrayBridge trayBridge;
   final attentionNotifier = AttentionNotifier(
     service: OsNotificationService(),
-    onOpenAttention: () {
-      unawaited(trayBridge.showHubInbox());
+    onOpenMode: (mode) {
+      unawaited(trayBridge.showAttention(mode));
     },
   );
   trayBridge = TrayBridge(
@@ -118,7 +118,9 @@ Future<void> main(List<String> args) async {
     openSettingsSignal: openSettingsSignal,
     pluginManager: pluginManager,
     attentionNotifier: attentionNotifier,
+    onRequestOpenAgentAttention: MeeraiShell.requestAgentAttention,
     onRequestOpenHubInbox: MeeraiShell.requestHubInbox,
+    onRequestOpenStudioReview: MeeraiShell.requestStudioReview,
     onRequestStopServer: MeeraiShell.requestStopServer,
     onRequestStopExternal: MeeraiShell.requestStopExternal,
     onRequestQuit: MeeraiShell.requestQuitConfirm,

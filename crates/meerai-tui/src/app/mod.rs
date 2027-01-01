@@ -130,6 +130,12 @@ pub enum HfModalTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalServersReturn {
+    None,
+    ModelInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HfModalReturn {
     None,
     ProviderSelect,
@@ -183,6 +189,10 @@ pub enum ActiveModal {
     CustomProviderDeleteConfirm {
         provider_id: String,
         provider_name: String,
+    },
+    LocalServers {
+        selected: usize,
+        return_to: LocalServersReturn,
     },
     LlamaServerStopConfirm,
     LlamaServerLogs {

@@ -11,6 +11,8 @@ abstract interface class ModelCatalogApi {
 
   Future<ProviderProbeResult> probeProviderModels(String providerId);
 
+  Future<void> setProviderBaseUrl(String providerId, String? baseUrl);
+
   Future<LlamaServerStatus> fetchLlamaServerStatus();
 
   Future<LlamaServerActionResult> startLlamaServer();

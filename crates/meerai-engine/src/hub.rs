@@ -11,7 +11,7 @@ use meerai_hub::{
 };
 use meerai_store::HubAgentRole;
 
-use crate::runtime::{ProfileBootConfig, ProfileRuntime, boot_profile_runtime};
+use crate::runtime::{ProfileBootConfig, ProfileRuntime, SharedLocalModels, boot_profile_runtime};
 
 #[derive(Default)]
 pub struct HubBootConfig {
@@ -19,6 +19,7 @@ pub struct HubBootConfig {
     pub cli_provider: Option<String>,
     pub cli_model: Option<String>,
     pub runtime: HubRuntimeConfig,
+    pub local_models: Option<Arc<SharedLocalModels>>,
 }
 
 pub struct HubRuntime {
@@ -102,6 +103,7 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
         launch_definitions: String::new(),
         agent_model: None,
         shared_routing: Some(shared_routing),
+        local_models: cfg.local_models,
         hub_toolset_factory: Some(hub_toolset_factory),
         studio_toolset_slot: None,
         studio_env_resolver_slot: None,

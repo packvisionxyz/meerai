@@ -27,6 +27,7 @@ import 'hub_mode_test.dart';
 
 class _FakeNotificationService implements DesktopNotificationService {
   final List<(String title, String body)> shown = [];
+  final List<void Function()?> taps = [];
 
   @override
   Future<void> show({
@@ -35,6 +36,7 @@ class _FakeNotificationService implements DesktopNotificationService {
     void Function()? onTap,
   }) async {
     shown.add((title, body));
+    taps.add(onTap);
   }
 }
 
@@ -964,6 +966,51 @@ void main() {
       expect(find.text('All caught up'), findsOneWidget);
       expect(find.text('PRJ-7 · Fix lighting pass'), findsNothing);
       expect(find.text('Helper · Run tests'), findsNothing);
+    },
+  );
+
+  test(
+    'AttentionNotifier notifies Agent, Hub, and Studio independently when unfocused',
+    () {
+      final service = _FakeNotificationService();
+      final opened = <DesktopAppMode>[];
+      final notifier = AttentionNotifier(
+        service: service,
+        onOpenMode: opened.add,
+        initiallyFocused: false,
+      );
+
+      notifier.updateModePending(
+        DesktopAppMode.agent,
+        1,
+        detail: 'Approve: shell-run',
+      );
+      notifier.updateModePending(
+        DesktopAppMode.studio,
+        1,
+        detail: 'PRJ-7 · Fix lighting pass',
+      );
+      notifier.updatePendingCount(2);
+      notifier.updateModePending(DesktopAppMode.studio, 1);
+
+      expect(service.shown, [
+        ('Meerai Agent', 'Approve: shell-run'),
+        ('Meerai Studio', 'PRJ-7 · Fix lighting pass'),
+        ('Meerai Hub', '2 Hub items need your attention.'),
+      ]);
+
+      for (final tap in service.taps) {
+        tap?.call();
+      }
+      expect(opened, [
+        DesktopAppMode.agent,
+        DesktopAppMode.studio,
+        DesktopAppMode.hub,
+      ]);
+
+      notifier.setWindowFocused(true);
+      notifier.updateModePending(DesktopAppMode.studio, 2);
+      expect(service.shown, hasLength(3));
     },
   );
 }

@@ -58,6 +58,8 @@ const SHADOW_EXCLUDE_CONTENT: &str = "\
 .git/**
 .meerai/artifacts
 .meerai/artifacts/**
+.meerai/cache
+.meerai/cache/**
 .meerai/checkpoints
 .meerai/checkpoints/**
 .meerai/worktrees
@@ -1222,7 +1224,9 @@ pub(crate) fn ensure_safe_rel_path(rel: &str) -> VcsResult<()> {
         || lower_first.starts_with(".git/");
     let is_protected_meerai = lower_first == ".meerai"
         && normalized.get(1).is_some_and(|second| {
-            second.eq_ignore_ascii_case("checkpoints") || second.eq_ignore_ascii_case("worktrees")
+            second.eq_ignore_ascii_case("cache")
+                || second.eq_ignore_ascii_case("checkpoints")
+                || second.eq_ignore_ascii_case("worktrees")
         });
     if is_protected_git || is_protected_meerai {
         return Err(WorkspaceVcsError::BadRequest(format!(

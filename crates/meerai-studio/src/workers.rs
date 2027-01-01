@@ -33,6 +33,22 @@ use crate::engine::{StudioEngine, StudioEvent, module_to_id};
 use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
 
+const LOG_DETAIL_MAX_CHARS: usize = 8192;
+const SUBTASK_NOTE_MAX_CHARS: usize = 16384;
+
+fn truncate_log_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let end = trimmed
+        .char_indices()
+        .nth(keep)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    format!("{}...", &trimmed[..end])
+}
+
 pub type EffectiveWorkerLlm = (Option<String>, Option<String>, Option<String>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1255,10 +1271,14 @@ impl StudioEngine {
             "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium)."
         };
         lines.push(browser_line.to_string());
-        lines.push(
-            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `rust_wasm32`, `wasm_bindgen`, `cc`, `emcc`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`, `just`, `make`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. For missing template prerequisites during setup, request curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")` and give the operator the exact install command/URL from the toolchain `install_hint` for system tools (`cc`, `emcc`, `rustc`/`cargo`, `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli`, `go`, `python3`). Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
-                .to_string(),
-        );
+        let prereq_guidance = if is_readonly {
+            "For missing template prerequisites, report them via `studio_escalate` with the exact install command/URL from the toolchain `install_hint`."
+        } else {
+            "For missing template prerequisites during setup, request curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")` and give the operator the exact install command/URL from the toolchain `install_hint` for system tools (`cc`, `emcc`, `rustc`/`cargo`, `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli`, `go`, `python3`)."
+        };
+        lines.push(format!(
+            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `rust_wasm32`, `wasm_bindgen`, `cc`, `emcc`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`, `just`, `make`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. {prereq_guidance} Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
+        ));
         if self.role_can_update_review_status(project_id, role_id, is_readonly) {
             lines.push(
                 "- Review pins: `studio_list_reviews`, `studio_create_review`, `studio_comment_review`, `studio_update_review`."
@@ -1281,6 +1301,10 @@ impl StudioEngine {
                     .to_string(),
             );
         }
+        lines.push(
+            "- Outside-workspace reads (for example `~/.cargo/registry/src/**` or `~/.rustup/toolchains/**`): session grants cover only one file path. Do not ask the operator to add `allow` rules or `external_dirs` to project `.meerai/settings.yml` (it is tighten-only and drops them). Tell the operator to add explicit `external_directory` allow rules paired with matching `edit` deny rules in `~/.config/meerai/studio/settings.yml`, then start a new run (or restart the daemon)."
+                .to_string(),
+        );
         Ok(lines.join("\n"))
     }
 
@@ -3021,13 +3045,13 @@ impl StudioEngine {
             return Ok(());
         }
 
-        let truncated: String = assistant_text.trim().chars().take(4000).collect();
+        let truncated = truncate_log_chars(assistant_text.trim(), SUBTASK_NOTE_MAX_CHARS);
         let note_source = if !last_assistant_message.trim().is_empty() {
             last_assistant_message.trim()
         } else {
             assistant_text.trim()
         };
-        let subtask_note = extract_handoff_summary(note_source, 3000);
+        let subtask_note = truncate_log_chars(note_source, SUBTASK_NOTE_MAX_CHARS);
         if !truncated.is_empty() {
             let summary: String = truncated.chars().take(500).collect();
             push_log(&mut job_logs, "output", summary);
@@ -3204,8 +3228,14 @@ impl StudioEngine {
                     } else {
                         current_step_text.clear();
                     }
-                    let msg = match meerai_agents::tool_target_preview(&args) {
-                        Some(target) => format!("Running tool: {name} ({target})"),
+                    let msg = match meerai_agents::tool_target_detail(&args) {
+                        Some(target) => {
+                            let redacted = meerai_agents::redact_text(&target);
+                            format!(
+                                "Running tool: {name} ({})",
+                                truncate_log_chars(&redacted, LOG_DETAIL_MAX_CHARS)
+                            )
+                        }
                         None => format!("Running tool: {name}"),
                     };
                     push_log(job_logs, "tool", msg);
@@ -3226,16 +3256,8 @@ impl StudioEngine {
                             ..
                         },
                 } => {
-                    let collapsed = output.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let trimmed = if collapsed.chars().count() > 240 {
-                        let end = collapsed
-                            .char_indices()
-                            .nth(237)
-                            .map_or(collapsed.len(), |(idx, _)| idx);
-                        format!("{}...", &collapsed[..end])
-                    } else {
-                        collapsed
-                    };
+                    let redacted = meerai_agents::redact_text(&output);
+                    let trimmed = truncate_log_chars(&redacted, LOG_DETAIL_MAX_CHARS);
                     if !trimmed.is_empty() {
                         push_log(
                             job_logs,
@@ -5060,8 +5082,23 @@ pub(crate) fn extract_handoff_summary(raw: &str, max_chars: usize) -> String {
     }
     let total = trimmed.chars().count();
     let skip = total.saturating_sub(max_chars);
-    let tail: String = trimmed.chars().skip(skip).collect();
-    format!("...{tail}")
+    let tail_start = trimmed
+        .char_indices()
+        .nth(skip)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let tail = &trimmed[tail_start..];
+    let aligned = if let Some(nl) = tail.find('\n')
+        && nl < tail.len() / 2
+    {
+        tail[nl + 1..].trim_start()
+    } else if let Some(ws) = tail.find(char::is_whitespace)
+        && ws < 120
+    {
+        tail[ws + 1..].trim_start()
+    } else {
+        tail
+    };
+    format!("...{aligned}")
 }
 
 impl StudioEngine {
@@ -7215,5 +7252,15 @@ mod tests {
             Some("deepseek/deepseek-v4.1-flash-1214")
         );
         assert_eq!(resolved_override.source, StudioLlmSource::WorkerConfig);
+    }
+
+    #[test]
+    fn extract_handoff_summary_aligns_tail_to_line_boundary() {
+        let raw = format!(
+            "Intro line with `code span` inside {} assets `is clean.`\n\nWhat changed\n- Updated file",
+            "x".repeat(60)
+        );
+        let summary = extract_handoff_summary(&raw, 45);
+        assert_eq!(summary, "...What changed\n- Updated file");
     }
 }

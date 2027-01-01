@@ -145,6 +145,7 @@ impl StudioEngine {
                 || rel_str.starts_with(".meerai/checkpoints/")
                 || rel_str.starts_with(".meerai/worktrees/")
                 || rel_str.starts_with(".meerai/bin/")
+                || rel_str.starts_with(".meerai/cache/")
                 || rel_str.starts_with(".meerai/tmp/")
                 || crate::history::is_history_rel_path(&rel_str)
                 || is_sensitive_rel_path(&rel_str)

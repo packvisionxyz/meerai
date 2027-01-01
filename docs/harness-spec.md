@@ -1,1142 +1,536 @@
 # meerai Harness Specification
 
-Unified product specification for the `meerai` agent harness: design
-principles, implemented behavior, and the planned backlog.
+Product specification for the `meerai` agent harness: design principles, implemented behavior, token efficiency, prompt registry, and planned backlog.
 
 | | |
 | --- | --- |
-| **Status** | Verified against the tree on 2026-11-17 |
+| **Status** | Verified against the tree (base 2026-11-17; token efficiency & self-healing 2026-12-07; prompt registry merged) |
 | **Audience** | Contributors, harness/tool authors, reviewers |
-| **Scope** | Session log, item protocol, turn loop, context engine, permissions, safety nets, agents/skills/subagents, retrieval, ACP, milestones |
-| **Related** | [architecture.md](architecture.md) (crate layout) · [harness-internals.md](harness-internals.md) (implementation invariants) · [tui-design.md](tui-design.md) · [acp.md](acp.md) · [threat-model.md](threat-model.md) · [token-efficiency.md](token-efficiency.md) |
+| **Scope** | Session log, item protocol, turn loop, context engine, caching/Flex, prompt registry, permissions, safety nets, agents/skills/subagents, retrieval, ACP, milestones |
+| **Related** | [architecture.md](architecture.md) · [harness-internals.md](harness-internals.md) · [tui-design.md](tui-design.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) · [acp.md](acp.md) · [threat-model.md](threat-model.md) · [hub.md](hub.md) |
 
 ## 1. Overview
 
-The design is grounded in primary-source research of four production
-harnesses:
+Grounded in four production harnesses (plus *Growing Harness*, arXiv:2609.26760, and Cognition SWE-grep for §2.5, §2.8, §2.10):
 
-| Harness | Standout pattern | What meerai adopts |
-| --- | --- | --- |
-| **Codex** (`codex app-server`, Rust) | Typed Thread → Turn → Item protocol; OS-kernel sandboxing | Typed item lifecycle (`Started`/`Delta`/`Completed`); sandbox-mode × approval-policy split |
-| **OpenCode** (TypeScript) | Markdown agents with ordered permission rules; session forking | `.agents`/`.claude` definitions as prompt instructions; `allow/ask/deny` rule engine; fork and rewind |
-| **DeepSeek Harness** (TypeScript) | Append-only `SessionEvent` log with pure projections | **Model-visible means logged**: one append-only log, `derive_messages` as the single pure projection, context techniques as projection rules |
-| **Claude Code** (TypeScript) | Deterministic lifecycle hooks; per-prompt checkpoints with `/rewind` | `PreToolUse`/`PostToolUse` command hooks (JSON stdin, exit-2 block); per-turn snapshots and restore |
+| Harness | Adopted pattern |
+| --- | --- |
+| **Codex** (`codex app-server`) | Typed Thread → Turn → Item lifecycle (`Started`/`Delta`/`Completed`); sandbox × approval split |
+| **OpenCode** | Markdown agents with ordered `allow/ask/deny` rules; session fork and rewind |
+| **DeepSeek Harness** | Append-only `SessionEvent` log; pure `derive_messages` projection |
+| **Claude Code** | Lifecycle command hooks (JSON stdin, exit-2 block); per-turn checkpoints with `/rewind` |
 
-Empirical support for "grow the harness, not the context": *Growing
-Harness* (arXiv:2609.26760) reports 76–92% fewer LLM calls and 74–99% lower
-inference cost when recurring control decisions compile into harness code.
-Cognition's SWE-grep line shows search subagents returning only
-`file:start-end` spans materially cut retrieval cost. Both patterns are
-adopted (§2.5, §2.8, §2.10).
+Milestone status: [§4.1](#41-milestones) (M1–M13 implemented; M14 and [§3](#3-planned) backlog planned). Token-efficiency and self-healing phases 1–7 are implemented (v1 where noted); Phase 8 and remaining Phase 7 hardening are planned ([§3](#3-planned)).
 
-Milestone status is tracked in §4.1. M1–M13 are implemented; M14 and the
-backlog in §3 are planned.
+Two cross-cutting tracks lower per-turn prompt cost and improve automatic recovery without modifying session-log fidelity, built on existing seams (`ProjectionPolicy`, `HarnessConfig`, `Interceptor`, `HookEngine`, `AgentCommand`):
+
+- **Token track:** prompt caching, cache reporting, Flex inference, projection-time tool-result clearing, and compaction without dead zones.
+- **Healing track:** live dangling tool-call repair, bounded recovery turns, and verifier-gated completion.
 
 ### Design principles
 
-**P1 — The event log is the single source of truth.** Every session is an
-append-only log of durable events. The model transcript, the TUI
-transcript, telemetry, checkpoint metadata, and exports are projections of
-that log. Nothing the model sees may exist outside the log, so any request
-is exactly reconstructable and replayable offline.
-
-**P2 — Typed items decouple harness from UI.** The harness emits a typed
-`Session → Turn → Item` protocol. Every item has an explicit lifecycle:
-`Started` (full initial payload) → zero or more typed `Delta`s →
-`Completed` (authoritative final payload). The TUI, the headless printer,
-and any future server consume the same protocol; UI state is a fold over
-item events.
-
-**P3 — Deterministic control lives in the harness.** Anything decidable
-without the model is decided in code: permission rules, hooks, budgets,
-circuit breakers, schema validation, spill/compaction triggers,
-checkpointing, retries. Recurring model-driven routines migrate into
-harness primitives over time.
-
-**P4 — Context is a scarce, budgeted resource.** Working context is
-compiled per request from the log under explicit token budgets (spill
-stubs, ephemera stripping, reasoning pruning, tiered compaction,
-cache-friendly ordering). Storage history keeps everything; working
-context keeps only what the next step needs.
+- **P1 — Event log is single source of truth.** Append-only durable log; transcript, telemetry, checkpoints, and exports are projections. Model-visible means logged.
+- **P2 — Typed items decouple harness from UI.** `Session → Turn → Item` lifecycle (`Started` → `Delta`s → authoritative `Completed`) shared by TUI, headless, and browser.
+- **P3 — Deterministic control lives in the harness.** Rules, hooks, budgets, breakers, schema validation, spill/compaction, checkpoints, and retries run in code.
+- **P4 — Context is a scarce, budgeted resource.** History keeps everything; per-request working context compiles under explicit token budgets.
 
 ## 2. Implemented
 
 ### 2.1 Layered architecture
 
-All boxes below exist in the tree. The browser client is specified in
-[browser-ui.md](browser-ui.md).
-
 ```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│ Clients: meerai-tui (modal TUI) │ headless printer (--prompt, --json)    │
-└───────────────▲──────────────────────────────────────────────────────────┘
-                │  AgentEvent stream (typed items: Started/Delta/Completed)
-┌───────────────┴──────────────────────────────────────────────────────────┐
-│ meerai-agents — Turn/Step loop                                           │
-│   interceptor seam · hook engine · compaction triggers · breakers        │
-│   cancellation · retries · recovery turn · subagents · acp-run           │
-├──────────────────────────────────────────────────────────────────────────┤
-│ meerai-session — append-only SessionEvent log                            │
-│   SQLite persistence · derive_messages projection · fork · replay        │
-│   snapshots · blobs · spill · compaction primitives                      │
-├──────────────────────────────────────────────────────────────────────────┤
-│ meerai-policy — permissions · approval modes · grants                    │
-│ meerai-tools — code/repo_map/lsp/sac/web toolsets · ExecutionWorld      │
-├──────────────────────────────────────────────────────────────────────────┤
-│ meerai-core — Toolset · ToolOutput · ToolObservation · FileDiff (genai)  │
-│ meerai-common — settings · definitions · hooks · ProviderCatalog · SecretStore │
-│ meerai-providers — genai client · VaultSecretStore · OAuth                   │
-├──────────────────────────────────────────────────────────────────────────┤
-│ meerai-host — SessionOpener · SessionRegistry · WorkspaceQuery           │
-│ meerai-engine — runtime composition for Agent and Hub profiles           │
-│ meerai-web — HTTP/SSE server · meerai-web-protocol · meerai-web-core     │
-│ meerai-hub — Hub engine (browser-only mode)                              │
-└──────────────────────────────────────────────────────────────────────────┘
+Clients: meerai-tui │ headless (--prompt, --json)
+         ▲ AgentEvent (Started/Delta/Completed)
+meerai-agents    (turn/step loop, interceptors, hooks, compaction, breakers, subagents, acp-run)
+meerai-session   (append-only SessionEvent log, SQLite, derive_messages, fork, replay, snapshots, blobs, spill)
+meerai-policy    (permissions, approval modes, grants) · meerai-tools (code/repo_map/lsp/sac/web, ExecutionWorld)
+meerai-core      (Toolset, ToolOutput, ToolObservation, FileDiff, prompt registry, lenient coercion)
+meerai-common    (settings, definitions, hooks, ProviderCatalog, SecretStore) · meerai-providers (genai, VaultSecretStore, OAuth)
+meerai-host · meerai-engine · meerai-web / meerai-web-protocol / meerai-web-core · meerai-hub (browser-only)
 ```
 
-Crate roles and dependency direction: [architecture.md](architecture.md).
+Crate roles and dependency direction: [architecture.md](architecture.md). Daemon API and archived browser client: [desktop-and-remote-access.md](desktop-and-remote-access.md).
 
 ### 2.2 Session event log (`meerai-session`)
 
 #### Event vocabulary
 
-`SessionEvent` (`meerai-session/src/event.rs`, adjacent serde tagging) has
-27 variants in four groups:
+`SessionEvent` (`meerai-session/src/event.rs`, adjacent serde tagging) — 27 variants:
 
 ```rust
-// structure (log-only, never projected into messages[])
-TurnStarted  { turn_id, trigger }
-TurnEnded    { turn_id, reason }
-StepStarted  { step_id, turn_id }
-StepEnded    { step_id, finish }
-
-// model-visible surface events (projected by derive_messages)
-SystemMessage    { sections, generation }
-UserMessage      { source, content }
-AssistantMessage { provider, model, content, tool_calls, usage,
-                   stream_digest, call_signatures }
-AssistantAttempt { /* failed/retried/cancelled attempt; log-only, keeps usage */ }
-ToolCall         { call_id, name, args }
-ToolResult       { call_id, output }
-
-// context-engine events (log-only; mutate the surface via replacements)
-SpillApplied      { call_id, bytes_omitted, blob_path }
+// structure (log-only)
+TurnStarted { turn_id, trigger }        TurnEnded { turn_id, reason }
+StepStarted { step_id, turn_id }        StepEnded { step_id, finish }
+// model-visible surface (projected by derive_messages)
+SystemMessage { sections, generation }  UserMessage { source, content }
+AssistantMessage { provider, model, content, tool_calls, usage, stream_digest, call_signatures }
+AssistantAttempt { /* failed/retried/cancelled; log-only, keeps usage */ }
+ToolCall { call_id, name, args }        ToolResult { call_id, output }
+// context-engine (log-only; surface replacements)
+SpillApplied { call_id, bytes_omitted, blob_path }
 CompactionStarted { compaction_id, trigger }
 CompactionSummary { compaction_id, replaced, summary }
-CompactionEnded   { compaction_id, result }
-
-// harness bookkeeping (log-only)
-UsageUpdated      { usage, cumulative }
-ApprovalRequested { request_id, kind, preview }
-ApprovalDecided   { request_id, decision, scope }
-QuestionAsked     { request_id, questions }
-QuestionAnswered  { request_id, answers }
-RewindApplied     { turn_id, scope, restored, replaced }
-ConversationReset { }
-HookFired         { event, decision, detail }
-ContextTurnPinned { turn_id, pinned }
-LoopUpdated       { state }
+CompactionEnded { compaction_id, result }
+// bookkeeping (log-only)
+UsageUpdated { usage, cumulative }      ApprovalRequested { request_id, kind, preview }
+ApprovalDecided { request_id, decision, scope }
+QuestionAsked { request_id, questions } QuestionAnswered { request_id, answers }
+RewindApplied { turn_id, scope, restored, replaced }
+ConversationReset { }                   HookFired { event, decision, detail }
+ContextTurnPinned { turn_id, pinned }   LoopUpdated { state }
 CheckpointCreated { checkpoint_id, turn_id, paths }
-CircuitBreaker    { kind, action }
-Error             { code, message, retryable }
+CircuitBreaker { kind, action }         Error { code, message, retryable }
 ```
 
-Rules:
-
-- **Durable vs. live.** Only facts that must survive a restart are log
-  events. Per-token deltas are live `AgentEvent`s (§2.3) and are never
-  logged individually; the settled `AssistantMessage` embeds a compact
-  `StreamDigest` so replay reproduces the transcript.
-- **Structured turn-end reasons:** `Completed | Aborted { cause } |
-  Failed { error } | MaxTokens | Interrupted` (crash orphans closed on
-  recovery). Fork always stops at a closed turn, so no fork closer is
-  needed.
-- **Tool results are structured observations:**
-  `ToolObservation { status, exit_code, stdout, stderr, hint }`, rendered
-  deterministically into the tool-role message.
-- **Every model-visible input is logged.** Injected runtime context
-  (scoped `AGENTS.md`, diagnostics, reminders) is logged as `UserMessage`
-  with a typed non-`user` `InputSource`, so projection rules can strip or
-  refresh it.
-- **Reasoning signatures:** `AssistantMessage.call_signatures` is
-  index-aligned with `tool_calls`, defaulted for old logs, and skipped
-  when every entry is `None`. The projection restores them; a stored
-  signature is never sent as `None` (Gemini 2.5/3 require them).
+- **Durable vs. live:** per-token deltas are live `AgentEvent`s only; settled `AssistantMessage` embeds `StreamDigest`.
+- **Turn-end reasons:** `Completed | Aborted { cause } | Failed { error } | MaxTokens | Interrupted`. Fork stops only at closed turns.
+- **Tool observations:** `ToolObservation { status, exit_code, stdout, stderr, hint }`.
+- **Logged injections:** runtime context (`AGENTS.md`, diagnostics, reminders) logs as `UserMessage` with non-`user` `InputSource`.
+- **Reasoning signatures:** `call_signatures` index-aligns with `tool_calls` (defaulted for old logs, skipped when all `None`); stored signatures are never sent as `None` (required by Gemini 2.5/3).
 
 #### Persistence
 
-```text
-~/.local/share/meerai/meerai.db                  # $XDG_DATA_HOME/meerai or MEERAI_DB_PATH
-├── sessions                   # id, project root, cwd, git, title, model, mode, lineage, timestamps
-├── session_events             # append-only event rows, ordered by (session_id, seq)
-├── session_events_fts         # FTS5 projection of event text
-├── session_blobs              # zstd spilled tool outputs and prompt images
-├── session_snapshots          # checkpoint rows: turn_id, rel_path, existed, zstd content
-└── meta                       # schema version and vault key envelope
-~/.local/share/meerai/sessions/<session-id>/session.lock   # one worker lock per session
-```
-
-- The store is SQLite with WAL, `synchronous = NORMAL`, `foreign_keys = ON`, and
-  a 5 s busy timeout. Event rows are append-only and ordered by `seq`; the FTS5
-  triggers index event text for `Session::search_events`.
-- The root is `<data>/meerai.db`, or `MEERAI_DB_PATH`. The sessions directory is
-  `$XDG_DATA_HOME/meerai/sessions` (`MEERAI_SESSION_DIR`) and holds only the
-  worker lock.
-- On Unix, the database and lock files are `0600` and directories `0700`,
-  re-tightened on open; Windows has no equivalent enforcement.
-- **Crash recovery and healing.** On open, the session heals dangling tool
-  calls (one error `ToolResult` per unpaired call in the last visible
-  assistant message), closes every open turn with
-  `TurnEnded { Interrupted }`, and closes an open compaction bracket with
-  `CompactionEnded { Failed }`. Healing is idempotent, skips rewound and
-  compacted ranges, and also runs after `TurnEnded` in the live loop, so a
-  cancelled turn never sends an unpaired call. Read-only replay
-  (`Session::load_events`) never heals.
+- SQLite (`$XDG_DATA_HOME/meerai/meerai.db` or `MEERAI_DB_PATH`): WAL, `synchronous = NORMAL`, `foreign_keys = ON`, 5 s busy timeout. Tables: `sessions`, `session_events` (append-only, `(session_id, seq)`), `session_events_fts` (FTS5 for `Session::search_events`), `session_blobs` (zstd spill/images), `session_snapshots` (zstd checkpoints), `meta` (schema + vault envelope). Full schema: [threat-model.md](threat-model.md#220-sqlite-vault-and-control-plane).
+- Worker lock only: `$XDG_DATA_HOME/meerai/sessions/<session-id>/session.lock` (`MEERAI_SESSION_DIR`). Unix perms: `0700` dirs / `0600` files (re-tightened on open; no Windows equivalent).
+- **Live crash recovery and tool-call repair:** `Session::open_inner` and `run_turn` (after `TurnEnded`, on both success and failure) call idempotent `Session::heal_dangling_tool_calls` (`session.rs`, `multi_turn_agent/turn.rs`), appending one error `ToolResult` (`"tool execution interrupted before completion"`) per unpaired call in the last visible assistant message, closing open turns (`Interrupted`), and closing open compactions (`Failed`). Skips rewound and compacted ranges. Read-only replay (`Session::load_events`) never heals.
 
 #### Projection: `derive_messages`
 
-```rust
-pub fn derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec<ChatMessage>;
-```
-
-- Pure and deterministic, snapshot-tested (insta). External
-  reconstructors must produce byte-identical transcripts.
-- `ProjectionPolicy` carries the context knobs: `strip_ephemera`,
-  `prune_reasoning`, `verbatim_window_turns` (default 4),
-  `clear_old_tool_results` (default true), `include_system_messages`.
-- The agent caches the full projection keyed by `(event_count, policy)`
-  and recomputes on new events or a policy change
-  (`meerai-agents/src/multi_turn_agent/mod.rs`). Incremental tail
-  projection and frozen/shared messages are planned (§3).
-- Empty-content assistant messages are skipped; failed attempts project
-  as nothing but keep their usage in accounting. Assistant text stays
-  beside its tool calls in one message.
-- **Age-based clearing:** results outside the verbatim window become
-  short stubs that keep the call paired and name the spill blob; the
-  newest window stays verbatim. The log keeps every result.
+- Pure, deterministic, insta-tested: `derive_messages(events: &[LoggedEvent], policy: &ProjectionPolicy) -> Vec<ChatMessage>`.
+- `ProjectionPolicy`: `strip_ephemera`, `prune_reasoning`, `verbatim_window_turns` (default 4), `clear_old_tool_results` (default true), `include_system_messages`.
+- `ProjectionCache` (`meerai-agents/src/multi_turn_agent/mod.rs`) reuses derived messages while `event_count` and policy match. `Session::derive_messages` and `latest_closed_turn` borrow events without cloning; `shadowed_ranges` merges intervals for binary search (`is_shadowed`); pinned turns use `HashSet`; `Session::read_blob` runs on `storage::blocking`.
+- Skips empty assistant messages; failed attempts keep usage only; assistant text stays beside its tool calls. Results outside verbatim window stub to spill blob pointer (log intact).
 
 #### Forking and rewind
 
-- `fork(source, boundary)` copies events through an inclusive closed
-  `turn-end` boundary into a new session id and records `forked_from` +
-  `inherited_event_count` in the `sessions` row. An open or unknown boundary turn
-  is rejected, not silently clipped. Surfaces: `--fork <ID>`,
-  `sessions fork <ID> [--turn <ID>]`, TUI `/fork`, and the user-message
-  menu's Fork action.
-- `memory_fork(source)` seeds an in-memory session from the stored event
-  prefix for `/btw`. It creates no `sessions` row, forces `plan` mode, and
-  runs read-only tools with no hooks, memory capture, subagents, or goal loop,
-  so the side conversation never enters the parent log, the usage table, or
-  the session list. Surfaces: TUI `/btw` and browser `/btw`.
-- `rewind(turn_id, scope)` closes open turns and appends one
-  `RewindApplied { scope, restored, replaced }`; later turns are shadowed
-  by a replacement range, never deleted. `RewindScope::{Both, Code,
-  Conversation}`; `Both` runs code restore then conversation shadowing.
-  Conversation rewind returns the rewound user message to the composer.
+- `fork(source, boundary)`: copies through inclusive closed `turn-end` (rejects open/unknown), records `forked_from` + `inherited_event_count`. Surfaces: `--fork <ID>`, `sessions fork <ID> [--turn <ID>]`, TUI `/fork`, user-message menu.
+- `memory_fork(source)`: in-memory prefix for `/btw` (TUI & browser); no `sessions` row, forced `plan`, read-only tools, no hooks/memory/subagents/goal loop.
+- `rewind(turn_id, scope)`: closes open turns, appends `RewindApplied { scope, restored, replaced }` (shadows, never deletes). `RewindScope::{Both, Code, Conversation}` (`Both` restores code then shadows conversation, returning rewound prompt to composer).
 
 ### 2.3 Typed item protocol (`AgentEvent`)
 
-`meerai-agents/src/events.rs`. `ItemCompleted` is authoritative.
+`meerai-agents/src/events.rs`.
 
 ```rust
 pub enum AgentEvent {
-    TurnStarted   { turn_id, model },
-    ItemStarted   { item },                  // full initial payload
-    ItemDelta     { item_id, delta },        // typed incremental updates
-    ItemCompleted { item },                  // authoritative final state
-    ItemDiscarded { item_id },               // drop an uncommitted partial item
-    ApprovalRequested { request },
-    ApprovalResolved  { request_id },
-    QuestionAsked     { request },
-    QuestionResolved  { request_id },
-    RewindCompleted   { turn_id, scope, restored, error },
-    RecoveryStarted   { attempt },
-    UsageUpdated  { usage, cumulative, est_cost_usd },
-    TurnCompleted { turn_id, reason },
-    Error         { code, message },
-    HookCompleted { event, decision, reason },
-    AutoApproved  { tool, effect },
-    ContextUpdated { breakdown },
-    SamplingUpdated { effort, temperature },
-    LoopUpdated   { state },
-    LoopContinued { turn, max_turns },
+    TurnStarted { turn_id, model },          ItemStarted { item },
+    ItemDelta { item_id, delta },            ItemCompleted { item },
+    ItemDiscarded { item_id },
+    ApprovalRequested { request },           ApprovalResolved { request_id },
+    QuestionAsked { request },               QuestionResolved { request_id },
+    RewindCompleted { turn_id, scope, restored, error },
+    RecoveryStarted { attempt },             UsageUpdated { usage, cumulative, est_cost_usd },
+    TurnCompleted { turn_id, reason },       Error { code, message },
+    HookCompleted { event, decision, reason }, AutoApproved { tool, effect },
+    ContextUpdated { breakdown },            SamplingUpdated { effort, temperature },
+    LoopUpdated { state },                   LoopContinued { turn, max_turns },
 }
-
 pub enum SessionItem {
-    UserMessage { id, content },
-    AgentMessage { id, text },
+    UserMessage { id, content },             AgentMessage { id, text },
     Reasoning { id, summary },
     ToolCall { id, call_id, name, args, effect, status, output },
     CommandRun { id, command, cwd, aggregated_output, exit_code, duration_ms, status },
-    FileChange { id, changes, status },          // Vec<FileDiff> {path, kind, unified diff}
+    FileChange { id, changes, status },      // Vec<FileDiff>
     SubagentRun { id, agent, status, report, child_session_id },
-    Compaction { id, trigger, freed_tokens },
-    Plan { id, steps },                          // Vec<PlanStep> {text, status}
+    Compaction { id, trigger, freed_tokens }, Plan { id, steps },
 }
-
 pub enum ItemDelta {
     AgentText(String), ReasoningSummary(String), CommandOutput(String),
-    PlanUpdated(Vec<PlanStep>), StatusChanged(ItemStatus),
-    SubagentProgress { .. },
+    PlanUpdated(Vec<PlanStep>), StatusChanged(ItemStatus), SubagentProgress { .. },
 }
 ```
 
-Contract rules:
-
-1. Every `ItemStarted.id` is unique per turn; every delta references it;
-   the final `ItemCompleted` payload — not the concatenated deltas — is
-   authoritative (avoids drift on re-streams).
-2. `ApprovalRequested` suspends the item until the client answers via
-   `AgentCommand::Approve { request_id, decision, scope }`. Decisions:
-   `Accept | AcceptForSession | Decline | DeclineWithReason(String) |
-   Cancel`. `AcceptForSession` always records a Session grant; the TUI `t`
-   key sends `Accept` with `Some(Turn)` (cleared at turn end); `y`/Enter
-   sends `None`. Grant resources match literally; rule resources use
-   globs. A `ToolCall` item moves `Proposed → Pending → InProgress →` a
-   terminal status.
-3. Headless mode serializes the same enum as NDJSON (`--json`); the TUI
-   folds it into `AppState`; the browser receives it through
-   `meerai-web-protocol`. One protocol, three clients.
-4. `AgentCommand` is the client→loop channel: `SubmitPrompt`,
-   `SubmitPromptWithImages`, `Steer` (append input to the in-flight turn),
-   `Approve`, `AnswerQuestion`, `Rewind`, `SetModel`, `SetPlanUsage`,
-   `SetSampling`, `SetPermissionMode`, `UpdatePolicy`, `SetBudget`,
-   `Compact`, `SetProjectionOverrides`, `InspectContext`, `SetTurnPinned`,
-   `SpawnSubagent`, `CancelSubagent`, `ApplyAgent`, `ApplySkill`, `Reload`,
-   `SetHooks`, `Cancel`, `Reset`, `Quit`. There is no `Fork` or `Revert`
-   command; fork UX lives in the CLI and the TUI session opener.
-   `spawn_worker` handles `SetPermissionMode` and `Compact` even while idle.
-5. `QuestionAsked` is an interaction request, not a permission (§2.3.1).
-6. `Plan` items are produced by the ACP worker; the native loop has no
-   plan producer yet (§3).
-7. `ItemDiscarded` removes an item that never completed, after a mid-stream
-   provider retry. The client drops the item and its deltas; the partial
-   text never reaches the session log, so replay cannot restore it. A
-   discarded item has no `ItemCompleted`.
+- **Contract:** unique `ItemStarted.id` per turn; `ItemCompleted` is authoritative (not concatenated deltas). `ItemDiscarded` drops uncommitted partial items after mid-stream retry (no `ItemCompleted`, nothing logged).
+- **Approvals:** `AgentCommand::Approve { request_id, decision, scope }` with `Accept | AcceptForSession | Decline | DeclineWithReason(String) | Cancel`. `AcceptForSession` records Session grant; TUI `t` sends `Accept` + `Some(Turn)`; `y`/Enter sends `None`. Grants match literally; rules use globs. `ToolCall` status: `Proposed → Pending → InProgress →` terminal.
+- **Clients:** one enum for headless NDJSON (`--json`), TUI `AppState`, and browser (`meerai-web-protocol`). `Plan` items come from ACP only today ([§3](#3-planned)).
+- **`AgentCommand`:** `SubmitPrompt`, `SubmitPromptWithImages`, `Steer`, `Approve`, `AnswerQuestion`, `Rewind`, `SetModel`, `SetPlanUsage`, `SetSampling`, `SetPermissionMode`, `UpdatePolicy`, `SetBudget`, `Compact`, `SetProjectionOverrides`, `InspectContext`, `SetTurnPinned`, `SpawnSubagent`, `CancelSubagent`, `ApplyAgent`, `ApplySkill`, `Reload`, `SetHooks`, `Cancel`, `Reset`, `Quit`. (No `Fork`/`Revert`; `spawn_worker` accepts `SetPermissionMode` and `Compact` while idle.)
 
 #### 2.3.1 Questions and choices
 
-Approvals are yes/no; a plain assistant question ends the turn and forces
-the user to retype context. `question-ask` adds a real choice channel:
-
-- **Tool.** `meerai-agents::question::QuestionToolset` registers
-  `question-ask` (`EffectClass::Read`); the harness handles the call
-  before dispatch. Up to four questions per call, two to eight options
-  per question, `header` at most 24 characters; `multiple` allows several
-  labels. The tool description asks for short text: a question of one or
-  two sentences (about 200 characters), labels under about 60 characters,
-  and detail in `description` (about 140 characters).
-- **Protocol.** The harness emits `QuestionAsked`, logs
-  `SessionEvent::QuestionAsked`, and awaits `AnswerQuestion`
-  (`answers: None` = cancelled). The answer is logged as
-  `QuestionAnswered` and returned to the model as a JSON `ToolResult`:
-  `{"answers":[{"header":"Database","selected":["Postgres"]}]}`. A
-  cancelled or channel-less request returns a structured refusal.
-- **Ordering.** Question calls run before other calls in the same batch
-  and never concurrently. A question does not stop the turn.
-- **TUI.** A choice overlay with keyboard navigation, single/multiple
-  markers, and an `Other` typed-answer row; pending questions queue per
-  tab ([tui-design.md](tui-design.md) §2.8).
-- **Headless.** Auto-cancels with a stderr hint; the turn continues.
-  NDJSON emits the same events.
-- **Subagents.** Children do not receive the tool; they return a report
-  instead of blocking on the parent's user.
-- **Logging.** `QuestionAsked`/`QuestionAnswered` are log-only; the
-  model-visible record stays the `ToolCall`/`ToolResult` pair. Replay
-  renders the question and its selected answers. Questions never consult
-  policy and never record grants.
+- `question-ask` (`QuestionToolset`, `EffectClass::Read`): 1–4 questions, 2–8 options, `header` ≤ 24 chars, optional `multiple`; short text requested (question ~200 chars, labels ~60 chars, `description` ~140 chars).
+- Emits/logs `QuestionAsked`, awaits `AnswerQuestion` (`answers: None` = cancel), logs `QuestionAnswered`, returns JSON `ToolResult` (`{"answers":[{"header":"Database","selected":["Postgres"]}]}`). Runs first in batch, never concurrently; does not stop turn; never consults policy or records grants.
+- TUI choice overlay queues per tab ([tui-design.md](tui-design.md) §2.8); headless auto-cancels with stderr hint; subagents omit the tool.
 
 #### 2.3.2 Web fetch and search
 
-`meerai-tools::web::WebTools` registers `web-fetch` and `web-search` as
-`EffectClass::External` with the `webfetch` permission action
-(`resource_arg` = `url` / `query`). `plan` hides both because it advertises
-only `Read` tools; `ask` requests an approval; `auto` allows them.
-
-- **`web-fetch`.** Accepts `http` and `https` only, rejects URL userinfo,
-  and follows at most five redirects with the address guard applied to
-  every hop. The guard resolves the host and refuses loopback, private,
-  link-local, CGNAT, broadcast, multicast, and IPv4-mapped private
-  addresses, and rejects `localhost` and `.local` names. DNS rebinding is
-  not prevented. Bodies stop at 2 MiB and output at 60,000 characters.
-  HTML becomes plain text with the page title kept; JSON, XML, and other
-  textual content is returned as-is; binary content is refused.
-- **`web-search`.** Sends the query to `html.duckduckgo.com`, then
-  `lite.duckduckgo.com` if the first page yields no parsed result. It needs
-  no account, returns up to ten numbered results with title, URL, and
-  snippet, unwraps `uddg` redirect links, drops duplicate targets, and
-  reports a blocked provider instead of retrying.
-- Both tools are outside effects: they never write the workspace, never
-  spawn a process, and use the shared tool-output spill rule. Fetched text
-  reaches the model as untrusted data.
+- `WebTools`: `web-fetch` and `web-search` (`EffectClass::External`, action `webfetch`, `resource_arg` = `url`/`query`). Hidden in `plan`, asks in `ask`, allowed in `auto`. Untrusted data; spilled like other outputs.
+- `web-fetch`: `http`/`https` only, no userinfo, max 5 redirects with address guard per hop (refuses loopback, private, link-local, CGNAT, broadcast, multicast, IPv4-mapped private, `localhost`, `.local`; DNS rebinding note in [threat-model.md](threat-model.md) §2.15). 2 MiB body, 60,000-char output; HTML→text (keeps title); text/JSON/XML as-is; binary refused.
+- `web-search`: `html.duckduckgo.com` → `lite.duckduckgo.com` fallback, no account, ≤ 10 results (title/URL/snippet), unwraps `uddg`, dedupes, reports block without retry.
 
 ### 2.4 Agent loop: turns and steps
 
-A **step** is one model request plus the tool calls it returns; a **turn**
-is zero or more steps opened by user input and closed when nothing is
-owed.
-
 ```text
-turn/start (log)
-  claim inbox: pending steering + next user prompt
-  loop {
-    before_step interceptors → compaction pressure check, repeat-guard reset,
-                               scoped-AGENTS.md injection
-    build request            → derive_messages (cached) + system prompt assembly
-                               + admitted tool schemas (plan mode omits non-read)
-    budget gate              → token/step/wall-clock limits
-    stream                   → live ItemDeltas; settle AssistantMessage (log)
-    on request error         → status-classified retry with jitter, or
-                               context-overflow → compaction → retry once
-    tool calls (all of them):
-      questions first; classify by EffectClass + policy decision
-      read-only calls: concurrent; mutating calls: ordered, gated
-      before_tool interceptors → checkpoint capture
-      hooks (PreToolUse/PermissionRequest) · path guards · approvals
-      execute                → sandboxed where applicable
-      redact → screen → spill → settle ToolResult (log)
-      after_tool interceptors · PostToolUse hooks · batch notes
-    step/end (log)
-  } while tools owe another request, or steering arrived
-  turn_stopping interceptors + Stop hook → may continue the turn
-  heal dangling calls · turn/end (log, structured reason)
+turn/start (log) → claim inbox (steering + next prompt)
+loop {
+  before_step interceptors (pressure compaction, repeat-guard reset, scoped AGENTS.md)
+  build request (cached derive_messages + system prompt + admitted schemas; plan omits non-read)
+  budget gate → stream (live ItemDeltas; settle AssistantMessage)
+  on error → status-classified jittered retry, or context-overflow → compact → retry once
+  tool calls: questions first; Read concurrent, mutating ordered/gated
+    before_tool interceptors (checkpoint) → hooks (PreToolUse/PermissionRequest) → path guards → approvals
+    execute (sandboxed) → redact → screen → spill → settle ToolResult
+    after_tool interceptors · PostToolUse hooks · batch notes (one RuntimeContext message)
+  step/end (log)
+} while tools owe a request or steering arrived
+turn_stopping interceptors + Stop hook (may continue) → heal dangling calls → turn/end (log)
 ```
 
-The extension seam is `meerai_agents::intercept`: an ordered
-`Vec<Arc<dyn Interceptor>>` with `before_step` (may stop the turn), async
-`before_tool` (authorized plan + context, returns session events to log),
-`after_tool` (post-redaction/post-spill outcome, may add one model-visible
-note), and `turn_stopping` (may continue the turn, consulted only when no
-tool calls were made; a later stop can continue again, bounded by the turn
-clock, the token cap, and the step cap when one is set). Checkpoint capture is the built-in
-`CheckpointInterceptor`. The built-in `LoopInterceptor` keeps a loop turn
-alive while an item is open, at the phase the `loop-*` tools name, up to 24
-rounds.
-Hooks use the separate `HookEngine` because they
-await host processes outside the loop. Hot-swappable plugins are out of
-scope (§3, non-goals).
-
-Loop invariants: a per-turn `CancellationToken` shared into every await;
-all retries via `tokio::time::sleep`; tool failures fed back to the model
-as tool-role messages, never as aborts; the loop ends on a text-only
-response or `ToolOutput::Stop`; every planned call logs a `ToolResult`,
-and batch notes log as one `RuntimeContext` message after the last result
-so calls stay adjacent to results.
+- Extension seam: `meerai_agents::intercept` (`before_step`, async `before_tool`, `after_tool`, `turn_stopping`). Built-ins: `CheckpointInterceptor`, `LoopInterceptor` (continues while item open, up to 24 rounds). Hooks use separate `HookEngine`. Hot-swappable plugins are a non-goal ([§3](#3-planned)).
+- Invariants: shared per-turn `CancellationToken`; retries via `tokio::time::sleep`; tool errors return as tool-role messages; ends on text-only or `ToolOutput::Stop`; every planned call logs a `ToolResult`.
 
 ### 2.5 Context engine
 
-Storage history (log + blobs + snapshots) is immutable and complete;
-working context is the budgeted projection compiled per step. Every
-technique below is a projection rule or post-execute policy — never a
-destructive edit of history.
-
 #### Budget model
 
-Per-model context comes from `ProviderCatalog`. Knobs (`context` in
-`settings.yml`; defaults in `HarnessConfig`):
+Defaults in `HarnessConfig` (`context` in `settings.yml`):
 
 | Knob | Default | Meaning |
 | --- | --- | --- |
-| `context_window_tokens` | 128 000 (catalog wins when unset) | model context budget |
-| `high_watermark_pct` | 75 | trigger tiered compaction |
-| `spill_max_inline_tokens` | 12 500 | per-tool-result retention budget |
-| `verbatim_window_turns` | 4 | recent turns never compacted or cleared |
-| `reasoning_pruning` | true | strip settled-step reasoning from projections |
-| `prompt_caching` | true | request-level `CacheControl::Ephemeral`; cache counts reported |
-| `service_tier` | `standard` | `"standard"` or `"flex"`; enables Flex inference on OpenAI, Gemini, and OpenRouter with automatic Standard fallback |
-| `max_steps_per_turn` | 0 (unlimited) | optional cap; a set cap strips tools and asks for a summary on its final step |
-| `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
-| `no_progress_fail_steps` | 12 | fail the turn after this many counted steps without progress; successful external actions reset the counter, read-only steps do not count, and the diagnostic fires at two thirds |
-| `read_only_drift_fail_steps` | 40 | fail the turn after this many consecutive read-only steps during exploration; diagnostic fires at three fifths (exempt in `plan` mode and readonly Studio roles) |
-| `redundant_read_fail_steps` | 10 | fail the turn after this many consecutive read-only steps that only repeat previously inspected targets; diagnostic fires at three fifths |
-| `tool_timeout_ms` | 120 000 | per-tool wall clock |
-| `max_turn_secs` | 1800 | per-turn idle deadline; `0` disables |
-| `max_session_tokens` | unset | session token cap with a Spend approval pause |
-| `summarizer_model` | session model | compaction summary model |
-| `recovery_model` | unset | model for the one recovery turn |
-| `rollback_on_verify_failure` | false | auto-mode snapshot restore on a verify block |
-| `post_edit_diagnostics` | false | LSP diagnostics after successful edits |
-| `temperature` | `0.20` (medium tier) | sampling temperature, 0.0..=2.0 |
-| `effort` | `medium` | reasoning tier: `low` 0.00, `medium` 0.20, `high` 0.50, `extrahigh` 0.70, `max` 0.90; `extra-high`, `extra_high`, and `xhigh` parse to `extrahigh` |
+| `context_window_tokens` | 128 000 (catalog wins when unset) | Model context budget |
+| `high_watermark_pct` | 75 | Tiered compaction trigger |
+| `spill_max_inline_tokens` | 12 500 | Per-tool-result retention budget |
+| `verbatim_window_turns` | 4 | Recent turns kept verbatim |
+| `reasoning_pruning` | true | Strip settled-step reasoning in projection |
+| `prompt_caching` | true | Request-level `CacheControl::Ephemeral` + reporting |
+| `service_tier` | `standard` | `"standard"` or `"flex"` (OpenAI/Gemini/OpenRouter, auto Standard fallback) |
+| `max_steps_per_turn` | 0 (unlimited) | Optional cap; final step strips tools + requests summary |
+| `step_limit_continuations` | 2 | Auto-continuations at step cap (subagents: `0`) |
+| `no_progress_fail_steps` | 12 | Counted steps without progress (diagnostic at 2/3; read-only exempt) |
+| `read_only_drift_fail_steps` | 40 | Consecutive read-only steps (diagnostic at 3/5; exempt `plan`/readonly Studio) |
+| `redundant_read_fail_steps` | 10 | Consecutive redundant read-only steps (diagnostic at 3/5) |
+| `tool_timeout_ms` | 120 000 | Per-tool wall clock |
+| `max_turn_secs` | 1800 | Per-turn idle deadline (`0` disables) |
+| `max_session_tokens` | unset | Session token cap with Spend approval |
+| `summarizer_model` | session model | Compaction model |
+| `recovery_model` | unset | Single recovery turn model |
+| `rollback_on_verify_failure` | false | Auto-mode snapshot restore on verify block |
+| `post_edit_diagnostics` | false | LSP diagnostics after edits |
+| `temperature` | `0.20` (medium) | Sampling temperature `0.0..=2.0` |
+| `effort` | `medium` | `low` 0.00, `medium` 0.20, `high` 0.50, `extrahigh` 0.70, `max` 0.90 (`extra-high`/`extra_high`/`xhigh` → `extrahigh`) |
 
-`effort` sets the temperature for its tier when `temperature` is unset, and
-is also sent as the provider reasoning-effort hint (`extrahigh` maps to
-`xhigh`; `max` maps to `max`). The active model's catalog entry carries
-`effort_levels`; a tier the model does not accept clamps down to the nearest
-accepted tier, and an empty set sends no reasoning hint but keeps the tier
-temperature. An unknown model keeps all five tiers. An adapter that ignores the hint still receives the tier
-temperature. A route's explicit `effort` is sent as-is; the model set gates only
-the session tier.
+- `effort` sets temperature when unset and sends reasoning-effort hint (`extrahigh` → `xhigh`); clamps down to catalog `effort_levels` (empty set sends no hint; unknown model keeps all 5; route `effort` sent as-is).
+- Provider extensions attach via generic `extension` (`type` + `data`). OpenRouter (`type: openrouter`): `order`, `only`, `ignore`, `allow_fallbacks` (defaults `true` when `order` set), `sort` (`"price"`/`"throughput"`/`"latency"`).
+- `ProviderCatalog::model_info(provider, model)` fills context window when unset (re-derived on `/model`, picker, `ApplyAgent`; `SetModel` persists provider + model). Pricing (`input_cost_per_mtok`/`output_cost_per_mtok`) enables `est_cost_usd` (bundled catalog omits prices). Estimate: ~4 chars/token; watermark includes tool schemas.
 
-Provider-specific settings live in standalone provider modules and attach to
-user provider entries through the generic `extension` field (`type` + `data`).
-OpenRouter uses `type: openrouter` with `order`, `only`, `ignore`,
-`allow_fallbacks`, and `sort` (`"price"`, `"throughput"`, or `"latency"`). When
-configured, MeerAI injects the `provider` object into OpenRouter request
-payloads (defaulting `allow_fallbacks` to `true` when `order` is set without an
-explicit override) while preserving existing request options such as
-`service_tier`.
+#### Prompt caching and cache reporting
 
-The CLI asks `ProviderCatalog::model_info(provider, model)` for the active
-model: a catalog `context_window` replaces the configured default only
-when `context.context_window_tokens` is unset; explicit settings and
-project overrides always win. A mid-session model switch (TUI `/model`,
-the provider/model picker, or an applied agent model) re-derives the
-window the same way: the host resolves the catalog window and sends it
-with `SetModel`/`ApplyAgent`, unless an explicit settings window pins it.
-`SetModel` also carries the provider id, and the worker persists both in the
-session row, so reopening the session restores its own provider and model.
-`input_cost_per_mtok`/`output_cost_per_mtok`
-fill `HarnessConfig::token_pricing` and make `UsageUpdated.est_cost_usd`
-non-`None`. The bundled catalog ships context windows only, so no
-unverified price is reported. Token estimates use a ~4-chars/token
-heuristic; the watermark includes the turn's tool-schema estimate.
+- `context.prompt_caching` (default `true`): sets request-level `CacheControl::Ephemeral` and rolling breakpoints (`apply_rolling_cache_breakpoints`) on the last two `User`/`Tool` messages of each step and same-model compaction request (`harness.rs`, `multi_turn_agent/{turn,compaction}.rs`).
+- **Prefix stability:** static instructions and memory precede per-turn context. Within a turn (`step_index > 0`), newly discovered MCP tools append without reordering earlier schemas. `CodeTools`, `LspToolset`, `WebTools`, and `SearchAsCodeToolset` cache static `ToolDefinition`s in `OnceLock`; `MultiTurnAgent::tool_schema_cache` skips redundant `genai` conversions and schema-token sums.
+- **Adapter behavior:** native Anthropic places a breakpoint on tools+system; native OpenAI applies intent for GPT-5.6+; OpenAI-compatible gateways (e.g., OpenRouter) rely on implicit caching.
+- **Resume continuity:** `MultiTurnAgent::set_harness` derives a deterministic `ses_`-prefixed ID from `SessionId`, sends `x-session-id` on turn and compaction requests (plus `x-opencode-session` only for `opencode` / `opencode-go`), and seeds `logged_system_prompt` and `system_prompt_generation` from the newest live `SessionEvent::SystemMessage`. `SessionHost::build_agent_with_options` restores that frozen prompt (unless explicit `--system`/`--agent`/`--skill` overrides are passed), reconnects previously used MCP servers/admitted schemas, and restores persisted `effort` and `temperature` across CLI, TUI, and Web (`projection.rs`, `prompt.rs`, `multi_turn_agent/`, `meerai-engine/src/host.rs`, `meerai-cli/src/main.rs`).
+- **Accounting:** `Usage` carries `cached_tokens` and `cache_creation_tokens` (`meerai-session/src/event.rs`), summed from `prompt_tokens_details`. Headless stderr prints `cached=<n>`; TUI shows `↻<n>` (`headless.rs`, `statusline.rs`).
+- **Costing:** `est_cost_usd` bills cache reads/writes at `cache_read_cost_per_mtok` / `cache_write_cost_per_mtok` when present, else falls back to input price. Explicit zero keeps `Some(0)` to distinguish reported zero from unreported.
 
-#### Tool-output spill (pointer swapping)
+#### Flex inference (`service_tier: flex`)
 
-- Runs post-execute, before the result settles, for `Success`/`Stopped`
-  observations over the budget. Keeps ordered head/tail halves of the
-  budget, stores the full result at `blobs/<16-hex-hash>-<byte-len>.txt`,
-  and appends a recovery notice:
+Enabled via `context.service_tier: flex`, `--service-tier flex`, `MEERAI_SERVICE_TIER=flex`, `/tier flex` (TUI/Web), or the Web Settings toggle.
 
-```text
-(Omitted 41233 bytes. Full result stored at:
- ~/.local/share/meerai/sessions/<id>/blobs/9f2c…-41233.txt —
- use read_file with offset/limit, or grep this path, to inspect it.)
-```
+| Provider | Payload field |
+| --- | --- |
+| OpenAI Chat, OpenRouter | Top-level `"service_tier": "flex"` |
+| OpenAI Responses (`openai_resp::`) | `extra_body` `"service_tier": "flex"` |
+| Google Gemini | `extra_body` `"serviceTier": "flex"` |
+| Anthropic, OpenCode Zen, others | Omitted |
 
-- `read_file`/`grep` work on blob paths: the binary adds the session
-  directory to `CodeTools` readable roots. `code-read_file`, LSP, `sac`,
-  and `question-ask` results are exempt.
-- The log copy keeps only the retained content; the full value exists
-  only in the blob. Storage failure fails open with a warning.
-- Age-based clearing (§2.2) then stubs old results in the projection; the
-  same-model summarizer keeps the parent clearing policy, a distinct
-  summarizer disables it.
+- **OAuth guard:** ChatGPT plan (`plan_usage`) sessions always omit `service_tier` and `extra_body`.
+- **Timeouts and fallback:** raises stream timeouts to 600 s header / 300 s read (bounded by `max_turn_secs`). HTTP `400`/`422` immediately falls back to Standard for the rest of the turn; two transient `429`/`503`/timeout failures switch retries to Standard. Compaction (`compaction.rs`) applies the same one-step Standard fallback.
 
-#### Ephemera stripping and reasoning pruning
+#### Tool-output spill, clearing, ephemera, and reasoning pruning
 
-- Ephemeral injections (`InputSource::RuntimeContext`) project only into
-  the turn they were created for; later projections drop them. Persistent
-  injections carry `InputSource::System` and stay.
-- Reasoning projects only for the current step; settled steps keep
-  reasoning in the log for audits and the TUI transcript. Where a
-  provider requires thought-signature replay (Gemini), correctness wins:
-  signatures are always restored.
+- **Spill:** `Success`/`Stopped` outputs over budget keep head/tail halves, write full result to `blobs/<16-hex-hash>-<byte-len>.txt` with recovery notice. Large and error outputs spill before context; unused MCP servers stay behind explicit discovery. Session dir added to `CodeTools` readable roots; `code-read_file`, LSP, `sac`, `question-ask` exempt. Storage errors fail open.
+- **Tool-result clearing:** `ProjectionPolicy::clear_old_tool_results` (default `true`) stubs tool results outside `context.verbatim_window_turns` (default `4`), quantized to `clear_epoch_turns` so older turns age out in cache-preserving batches (`projection.rs`). Calls remain paired; spilled stubs name their blob; the log is untouched. Same-model summarizer inherits the parent clearing policy; a distinct `context.summarizer_model` disables clearing.
+- **Ephemera & reasoning:** `InputSource::RuntimeContext` drops after its turn (`InputSource::System` persists). Reasoning projects for current step only (Gemini thought signatures always restored).
 
-#### Tiered compaction
+#### Compaction without dead zones
 
-- **Triggers:** `Pressure` (pre-step watermark), `ContextOverflow`
-  (provider error → compact → retry once, only when compaction applied),
-  and manual `/compact` (`AgentCommand::Compact`).
-- **Edge safety:** boundaries snap to tool-pairing-balanced positions —
-  never between a call and its result. With too few turns, the planner
-  falls back to the last balanced `StepEnded` outside the newest window.
-  Pressure applies at most twice per turn and once per step;
-  `run_compaction` returns `Result<bool, TurnError>` (`Ok(false)` =
-  skipped).
-- **Procedure** (logged, crash-safe via bracket): `CompactionStarted`
-  (lock) → summarize the shadowed range into a structured state block
-  (goal / progress / modified files / decisions / blockers) →
-  `CompactionSummary` with a surface replacement → `CompactionEnded`
-  (release). Shadowed events stay in the log; replay reproduces the
-  condensed conversation.
-- **Cache-safe summary:** with no `summarizer_model`, the summary request
-  reuses the parent system prompt, tools, and history and appends
-  `SUMMARY_INSTRUCTION` as the last user message, keeping the cached
-  prefix warm. A distinct summarizer uses a standalone transcript request
-  with clearing disabled. Summary usage counts toward the session token
-  cap.
-- Summary messages carry a stable marker so TUI/export/evals recognize
-  condensed history. A clean reset for long refactors is a fork seeded
-  with the state block, not a destructive rewrite.
+- **Triggers:** `Pressure` (at most twice per turn and once per step; `MAX_PRESSURE_COMPACTIONS_PER_TURN = 2`, `multi_turn_agent/{mod,turn}.rs`), `ContextOverflow`, and `/compact`. `run_compaction` returns `Result<bool, TurnError>` (`Ok(false)` = skipped for open bracket, hook block, or no balanced boundary). `ContextOverflow` retries once only when `run_compaction` returns `Ok(true)` (`Ok(false)` fails cleanly).
+- **Boundaries & watermark:** snaps to balanced boundaries; without enough turns, the planner falls back to the last tool-pairing-balanced `StepEnded` outside the newest window (`meerai-session/src/compaction.rs`). Watermark uses provider-reported `last_prompt_tokens` when available, else projected history + system prompt + `tool_schema_tokens`. Repeated `shadowed_ranges` accumulate cleanly.
+- **Summarization:** bracketed `CompactionStarted` → summary (goal/progress/modified files/decisions/blockers) → `CompactionSummary` → `CompactionEnded`. Without `context.summarizer_model`, summarization reuses parent system prompt, tools, and history with `SUMMARY_INSTRUCTION` appended as the last user message (cache-warm). With a distinct model, it sends a standalone transcript with `SUMMARY_INSTRUCTION` in the system slot and clearing disabled. Summary usage counts toward session cap.
+- **Definition caps:** definition text caps at 16 KiB/definition and 32 KiB total (with truncation warning); `subagent-run` schema lists agent IDs only (`meerai-cli/src/main.rs`, `subagent.rs`).
 
-#### Prefix layout for KV-cache hits
+#### Prefix layout and output contracts
 
-Implemented: `compose_system_prompt` builds one system string from
-`meerai_core::prompt::base_system_prompt()` + a `Workspace root:` line +
-optional `--system` + root `AGENTS.md` + `.meerai/instructions.md`
-(32 KiB/file, 64 KiB block), sent with `ChatRequest::with_system` and
-logged as a `SystemMessage` with a generation counter. Every prompt string
-lives in `crates/meerai-core/src/prompt.rs`; that module's `lint` tests cap
-the base prompt at 900 bytes, cap tool descriptions, and fail when prompt
-prose appears anywhere else. Hub orchestrator and worker instructions load
-from `.meerai/prompts/orchestrator.md` and
-`.meerai/prompts/workers/<template>.md`, falling back to the registry
-default. Tool schemas attach separately with stable ordering
-and strip on the final step of a capped turn. Scoped `AGENTS.md` files are injected once
-per turn as `RuntimeContext` user messages (16 KiB, max 8), not into the
-system prefix. The loop never reorders the composed string between steps;
-compaction summaries project at their replacement point. The full
-static-first multi-section prefix (state block as a fixed section) is
-planned (§3).
-
-#### Output contracts
-
-Enforced in the coding system prompt and tool schemas: no full-file
-rewrites for files over ~30 lines; `edit_file` uses exact
-`old_string`/`new_string` (with anchor repair,
-[harness-internals.md](harness-internals.md) §2.5); `write_file`/`edit_file`
-emit harness-computed unified diffs into `FileChange` items, never diffs
-trusted from model text; terse JSON tool arguments.
+- **Prefix layout:** `compose_system_prompt` builds `base_system_prompt()` + `Workspace root:` + `--system` + root `AGENTS.md`/`.meerai/instructions.md` (32 KiB/file, 64 KiB block), logged as `SystemMessage` with generation counter. All prompts live in [`crates/meerai-core/src/prompt.rs`](../crates/meerai-core/src/prompt.rs) (linted; base ≤ 900 bytes; see [§2.13 Prompt registry](#213-prompt-registry)). Hub overrides: `.meerai/prompts/orchestrator.md`, `.meerai/prompts/workers/<template>.md`. Scoped `AGENTS.md` (16 KiB, max 8) inject as `RuntimeContext`. Static-first multi-section prefix is planned ([§3](#3-planned)).
+- **Output contracts:** no full-file rewrites over ~30 lines; `edit_file` exact `old_string`/`new_string` with anchor repair (normalizes whitespace and `read_file` line prefixes on miss: unique match applies once with `"Anchor repaired"`, ambiguous reports line numbers, none suggests up to 3 closest lines; `meerai-tools/src/code/edit_file.rs`, [harness-internals.md](harness-internals.md) §2.5); harness-computed unified diffs in `FileChange`; terse JSON args.
 
 ### 2.6 Permissions, sandboxing, approvals
 
-#### Effect classes and tiers
-
-Every tool declares `EffectClass`: `Read | Write | Execute | External`.
-
-| Tier | Examples | Default handling |
-| --- | --- | --- |
-| 1 — autonomous read | `read_file`, `grep`, `glob`, `list_dir` | run, concurrent |
-| 2 — sandboxed mutation | `edit_file`, `write_file`, sandboxed `shell` | run inside the workspace-write sandbox |
-| 3 — human gate | destructive shell, secrets/config edits, `web-fetch`/`web-search`, outside writable roots | approval request (TUI overlay; headless fails fast) |
-
-#### Rule engine
-
-```yaml
-# ~/.config/meerai/settings.yml — ordered, last match wins
-permissions:
-  - { action: read,  resource: "*",          effect: allow }
-  - { action: read,  resource: "*.env*",     effect: deny }
-  - { action: edit,  resource: "src/**",     effect: allow }
-  - { action: shell, resource: "cargo *",    effect: allow }
-  - { action: shell, resource: "git push *", effect: ask }
-  - { action: shell, resource: "rm *",       effect: deny }
-```
-
-- Decision order: `plan` gate (including every `mcp` call) → effective
-  `deny` rule → literal grants → remaining rules (default sensitive → user
-  → agent, last match wins) → tier defaults. Actions: `read`, `edit`,
-  `shell`, `subagent`, `webfetch`, `external_directory`, `mcp`; wildcards
-  on action and resource. Patterns without `/` match the basename at any
-  depth; patterns with `/` match the workspace-relative path. `~` expands.
-- `approval_mode` presets: `plan` (hard read-only; non-Read denied before
-  rules and grants, and non-read schemas are not advertised), `ask` (tier
-  defaults), `auto` (allow-all tier defaults, explicit `ask`/`deny` still
-  win).
-- `Ask` produces `ApprovalRequested`; `AcceptForSession` stores a logged
-  Session grant so repeats don't re-prompt. Denied calls return a
-  structured refusal to the model and are logged. Outside-workspace
-  access forces an approval that adds a literal path root. A
-  `SandboxEscape` approval reruns a sandbox-denied shell command without the
-  sandbox (§ Sandbox enforcement).
-- **Project overlay.** `<project-root>/.meerai/settings.yml` (root found
-  by walking up to `.git` or `.meerai/settings.yml`) merges tighten-only:
-  project `ask` rules → user rules → project `deny` rules; `allow` dropped
-  with a warning; invalid shapes drop the block; `context` overrides field
-  by field with budget clamps; `active_provider`, `active_model`,
-  `providers`, `approval_mode`, `sessions`, and `hooks` are ignored with
-  warnings. A malformed file warns and is ignored. Tools and sessions keep
-  the CWD as the workspace.
-
-#### Sandbox enforcement
-
-- **In-process guards:** `resolve_for_read`/`resolve_for_write`
-  canonicalize every path and confine reads/writes to the workspace plus
-  configured roots (the session dir is readable for spill blobs). `shell`
-  pins cwd to the workspace, runs `sh -c` / `cmd /C`, defaults to a 120 s
-  timeout, and scrubs provider secrets from the child environment. There
-  is no command deny list; use `action: shell` rules. Safe read-only
-  commands auto-approve in `ask` mode when no rule matched
-  ([harness-internals.md](harness-internals.md) §2.5).
-- **OS sandbox (`ExecutionWorld`):** `SeatbeltWorld` (macOS
-  `sandbox-exec`) and `BubblewrapWorld` (Linux `bwrap`) confine
-  `code-shell` (workspace-write) and `sac-run_script` (read-only), deny
-  network by default, and mask sensitive host and workspace paths.
-  `HostWorld` fallback carries a startup warning;
-  `sandbox.require_for_shell`/`require_for_scripts` fail closed;
-  `sandbox.strict_env` allowlists the child environment. A sandboxed shell
-  command whose output matches a write-denial marker offers one
-  `ApprovalKind::SandboxEscape`; an accepted rerun uses
-  `SandboxPolicy::Unrestricted` with the same environment scrub. `plan` mode
-  and `sandbox.require_for_shell` never offer it, and the `unsandboxed` flag
-  is hidden from the model schema. The trait is a seam: a remote/container
-  world can replace host execution without changing toolsets. Per-platform
-  detail, limits, and residual risks: [threat-model.md](threat-model.md)
-  §2.3 and §5.
+- **Effect classes:** `Read` (tier 1, autonomous/concurrent), `Write`/`Execute` (tier 2, workspace-write sandbox), `External` (tier 3, human gate: destructive shell, secrets/config, `web-fetch`/`web-search`, outside roots).
+- **Rule engine (`~/.config/meerai/settings.yml`, ordered, last match wins):**
+  ```yaml
+  permissions:
+    - { action: read,  resource: "*",          effect: allow }
+    - { action: read,  resource: "*.env*",     effect: deny }
+    - { action: edit,  resource: "src/**",     effect: allow }
+    - { action: shell, resource: "cargo *",    effect: allow }
+    - { action: shell, resource: "git push *", effect: ask }
+    - { action: shell, resource: "rm *",       effect: deny }
+  ```
+- **Decision order:** `plan` gate (incl. all `mcp`) → effective `deny` → literal grants → remaining rules (default sensitive → user → agent) → tier defaults. Actions: `read`, `edit`, `shell`, `subagent`, `webfetch`, `external_directory`, `mcp`. No `/` matches basename at any depth; `/` matches workspace-relative path; `~` expands. Modes: `plan` (hard read-only, hides non-read), `ask` (tier defaults), `auto` (allows defaults; explicit `ask`/`deny` win).
+- **Project overlay (`<project-root>/.meerai/settings.yml`):** tighten-only (`project ask → user → project deny`; `allow` dropped; `context` clamped; `active_provider`/`active_model`/`providers`/`approval_mode`/`sessions`/`hooks` ignored with warning; malformed ignored). CWD remains workspace.
+- **Guards & `ExecutionWorld`:** canonicalized `resolve_for_read`/`resolve_for_write`; `shell` (`sh -c`/`cmd /C`, 120 s default, env scrub of 56 named vars + 22 suffixes, 1 MiB/stream caps, `RLIMIT_FSIZE` 1 GiB / `RLIMIT_CORE` 0, safe read-only auto-approve in `ask`). `SeatbeltWorld` (macOS) / `BubblewrapWorld` (Linux) confine `code-shell` (workspace-write) and `sac-run_script` (read-only, `python3 -I -B` / Node `--permission` or `--experimental-permission` with `--allow-fs-read=<cwd>`, `path` checked via `resolve_for_read`, inline approval shows `<language>: <first-line>`), deny network, and mask sensitive host + bounded workspace paths. `HostWorld` fallback warns; `sandbox.require_for_shell`/`require_for_scripts` fail closed (tighten-only); `sandbox.strict_env` allowlists env. Write-denial marker offers one `ApprovalKind::SandboxEscape` (`Unrestricted`, same scrub; hidden `unsandboxed` flag; never in `plan`/`require_for_shell`). Full path lists, allowlists, and residual risks: [threat-model.md](threat-model.md) §2.3–§2.4, §5.
 
 ### 2.7 Safety nets
 
-#### Checkpoints and rewind (v1)
-
-- The snapshot store lives at `sessions/<id>/snapshots/<turn-id>/`
-  (`manifest.json` maps workspace-relative paths to `{ blob, existed }`).
-- Capture runs before write-class tools (`write_file`, `edit_file`) via
-  the `CheckpointInterceptor`: original bytes once per file per turn,
-  symlinks and files over 2 MiB skipped, `existed: false` for new files,
-  `CheckpointCreated` logged. Capture is best-effort and never fails the
-  turn. Retention keeps the newest 100 turn directories.
-- Restore stages each file beside its target and renames it into place;
-  a failed step rolls back applied steps and reports rollback failures.
-  This is per-file atomicity, not crash durability.
-- `AgentCommand::Rewind { turn_id, scope }` restores code and/or shadows
-  conversation (§2.2). The TUI `/rewind` menu targets the latest user
-  turn; the message menu targets the clicked turn.
-- Limits: shell-only changes, external edits, gitignored files, symlinks,
-  and files over 2 MiB are not tracked. Checkpoints are session recovery,
-  not version control. `Summarize from here` is planned.
-
-#### Hooks (v1)
-
-Deterministic, user-supplied extensions that run in code, not in the
-model. Full contract and trust model:
-[threat-model.md](threat-model.md) §2.7; mechanics:
-[harness-internals.md](harness-internals.md) §2.3.
-
-- **13 events:** `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
-  `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`,
-  `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`,
-  `SessionEnd`, `TurnFailed`.
-- **Definition and execution:** user `~/.config/meerai/hooks.json` and
-  project `.meerai/hooks.json`; entries
-  `{ event, matcher, if, command, baseline_file, timeout_ms, fail_closed }`.
-  `sh -c` with JSON on stdin; exit 0 passes, exit 2 blocks (stderr becomes
-  the model-visible reason), other codes pass with a recorded reason. Hooks
-  for one event run concurrently with a 10 s default timeout (60 s max);
-  failures fail open unless `fail_closed`. Every firing logs `HookFired` and
-  emits `HookCompleted`.
-- **Trust and limits:** project hooks run only after explicit trust; a
-  project file cannot trust itself. Hooks may tighten or ask, never loosen
-  `plan`, an explicit `deny`/`ask` rule, or the outside-workspace approval.
-  `SessionStart`/`SessionEnd` are log-only; `TurnFailed` is observational.
-  Hooks run outside `ExecutionWorld`. `/reload` re-reads both files. The
-  full contract, decision JSON, and residual risk are owned by
-  [threat-model.md](threat-model.md) §2.7.
-
-#### Stop hook and verification
-
-`Stop` fires when the loop is about to end a turn naturally; a hook can
-run tests/clippy and block once with a reason — a deterministic "verify
-before done" gate. `meerai hooks verify [--command CMD] [--reset-baseline]`
-installs a user Stop hook with a per-project failure baseline: the first
-failing run records known failures, later runs block only new names, and
-a pass clears the baseline. With `context.rollback_on_verify_failure` in
-`auto` mode, a verify block restores the turn snapshot and logs
-`RewindApplied { scope: Code }`.
-
-#### Budgets and circuit breakers
-
-- `max_steps_per_turn` (default `0`, unlimited; a positive value caps the
-  turn and its final step strips tools and asks for a text summary),
-  `no_progress_fail_steps` (default 12; the turn fails
-  after that many counted steps without progress, with a diagnostic at two
-  thirds; read-only steps do not count), per-tool timeouts, per-turn idle
-  deadline (`max_turn_secs`, reset by each stream event and each completed
-  step, also bounding summarization and tool batches), and a session token cap
-  with a Spend approval pause
-  (`Accept` raises the cap by one context window; `AcceptForSession`
-  removes it; `Decline` fails the turn). USD spend caps are planned.
-- Breakers: the 3rd identical failing call injects a diagnostic and the
-  4th fails the turn (`LoopDetected`, `RepeatedToolFailure`); the same tool
-  failing with the same error text but different arguments logs
-  `RepeatedSameToolError` (diagnose 4, fail 5); five consecutive all-failing
-  steps log `RepeatedFailingSteps` (diagnose 5, fail 6); the 3rd identical
-  batch injects a diagnostic and the 5th fails (edit/write-only batches also
-  log `CircuitBreaker { RepeatedIdenticalEdit }`); `NoProgress` diagnoses at 8
-  counted steps without progress and fails at 12. It is disabled in `plan`
-  and without a write tool. A file diff from an edit, successful mutating
-  delegation, or successful non-file write or external action resets it.
-  `RepeatedRead` diagnoses
-  the 4th successful repeat of the same read call (with canonicalized JSON
-  arguments) and fails the 6th;
-  `ReadOnlyDrift` separates novel exploration from redundant re-reading: it
-  diagnoses at 24 and fails at 40 consecutive read-only steps by default
-  (`read_only_drift_fail_steps`), and diagnoses at 6 and fails at 10
-  redundant read-only steps (`redundant_read_fail_steps`). `BatchCycleTracker`
-  also checks non-read batches for period-2/period-3 oscillation cycles
-  (diagnose at 3 cycles, fail at 4). `StreamRepetition` monitors both text
-  and reasoning streams with exact suffix matching, digit-normalized line
-  loops, fuzzy clause similarity, and n-gram diversity collapse (with
-  code-fence and markdown-table guards), plus a cross-step guard for 3
-  consecutive similar tool-less replies. On a stream hit it drops the
-  stream, emits `AgentEvent::ItemDiscarded`, retries once with
-  `STREAM_REPETITION_NOTICE`, and fails on the second hit. All breaker
-  counters reset at the start of each turn, so a recovery turn starts
-  clean. Thresholds and implementation:
-  [harness-internals.md](harness-internals.md) §2.4.
-
-#### Inline guardrails
-
-- **Secret redaction (best effort):** `redact_run` rewrites every tool run
-  before spill, log, UI, and model text. The original is discarded; paths
-  are not redacted; no guarantee. Patterns and limits:
-  [threat-model.md](threat-model.md) §2.4 and §5.1.
-- **Injection screening (heuristic):** `screen_run`/`screen_untrusted_text`
-  flag override phrases and spoofed role markers and wrap flagged text in an
-  `<untrusted_content>` warning block. Best effort
-  ([threat-model.md](threat-model.md) §2.5).
-- **Schema validation:** arguments are normalized, coerced to the
-  schemars schema, and deserialized before dispatch; invalid arguments
-  return a structured `WrongArguments` observation without executing and
-  are not retried. A rejected call logs a schema-based repair hint.
-
-#### Security operations and supply chain
-
-Path guards, sensitive-file blocks, `plan` hard read-only, approval gates,
-headless fail-fast, env scrub, redaction, screening, session permissions,
-retention, budgets, `ExecutionWorld`, keychain storage, `cargo-deny` CI
-audit, and conditional release signing are implemented. Controls and
-residual risks are owned by [threat-model.md](threat-model.md).
+- **Checkpoints & rewind (v1):** `sessions/<id>/snapshots/<turn-id>/manifest.json`; pre-write capture via `CheckpointInterceptor` (once per file/turn, skips symlinks and > 2 MiB, logs `CheckpointCreated`, retains newest 100 turns, best-effort). Staged rename restore with rollback (per-file atomic, not crash-durable). `AgentCommand::Rewind` via `/rewind` or message menu. Excludes shell/external/gitignored edits, symlinks, > 2 MiB. `Summarize from here` planned.
+- **Hooks (v1):** 13 events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `SessionEnd`, `TurnFailed`). User `~/.config/meerai/hooks.json` and trusted project `.meerai/hooks.json`; `{ event, matcher, if, command, baseline_file, timeout_ms, fail_closed }`; `sh -c` JSON stdin, exit 0 pass / exit 2 block (stderr reason), concurrent, 10 s default / 60 s max, fail-open unless `fail_closed`. Logs `HookFired`, emits `HookCompleted`. `HookEvent::TurnFailed` fires after failed turns with error JSON and is observational only. Tighten-only; runs outside `ExecutionWorld`; `/reload` reloads. Full contract: [threat-model.md](threat-model.md) §2.7.
+- **Stop hook & verify:** `meerai hooks verify [--command CMD] [--reset-baseline]` installs one user `Stop` hook with per-project failure baseline (`hooks_cmd.rs`). First failure records baseline and passes; subsequent runs block only new failures; passing deletes the baseline. Recognizes Cargo test failure blocks and pytest `FAILED` lines (other commands use command-level baseline). Auto-detects `cargo test` or `npm test`; `--reset-baseline` deletes the baseline without installing. `context.rollback_on_verify_failure` (default `false`) in `auto` mode restores the turn snapshot on a blocking `Stop` verify failure and logs `RewindApplied { scope: Code, replaced: None }` (`rollback_after_verify_failure`); in `ask`/`plan`, points to `/rewind`. Partial by design (excludes shell edits).
+- **Budgets & breakers (reset every turn):** `max_steps_per_turn` (`0` unlimited), `no_progress_fail_steps` (12; diagnose 8; disabled in `plan`/no write tool), per-tool timeout, idle `max_turn_secs`, session token cap (Spend: `Accept` +1 window, `AcceptForSession` removes, `Decline` fails). Identical failing call 3/4 (`LoopDetected`, `RepeatedToolFailure`); same tool+error 4/5 (`RepeatedSameToolError`); all-failing steps 5/6 (`RepeatedFailingSteps`); identical batch 3/5 (`RepeatedIdenticalEdit`); `RepeatedRead` 4/6; `ReadOnlyDrift` 24/40 (redundant 6/10); `BatchCycleTracker` period-2/3 (3/4); `StreamRepetition` (drop, `ItemDiscarded`, retry once with `STREAM_REPETITION_NOTICE`, fail on 2nd hit or 3 similar tool-less replies). Details: [harness-internals.md](harness-internals.md) §2.4.
+- **Inline guardrails:** best-effort `redact_run` (no paths, original discarded, [threat-model.md](threat-model.md) §2.4, §5.1); heuristic `screen_run`/`screen_untrusted_text` (`<untrusted_content>`, [threat-model.md](threat-model.md) §2.5); `meerai-core/src/lenient.rs::coerce_to_schema` coerces tool args before dispatch (string numbers/booleans, scalar→array, strip null optionals) after lenient JSON repair (JSON-in-string unwrap, wrapper objects, invalid escapes); valid values untouched. Rejected calls log a `RuntimeContext` message carrying the parameter schema (`WrongArguments`, not retried).
+- **Security ops & supply chain:** owned by [threat-model.md](threat-model.md) (see [§4.1](#41-milestones) M11).
 
 ### 2.8 Agents and subagents
 
 #### Markdown-defined agents and skills
 
-Read-only discovery at the project root
-(`meerai-common::definitions`): `.meerai/agents/*.md` then
-`.agents/agents/*.md` then `.claude/agents/*.md`; `.meerai/skills/*/SKILL.md`
-then `.agents/skills/*/SKILL.md` then `.claude/skills/*/SKILL.md`. `.meerai`
-wins a duplicate id, then `.agents`, then `.claude` (warning names both
-paths); output is sorted by id; symlinks are skipped; only `SKILL.md` text is
-read during discovery; nothing is copied.
+Read-only at project root (`meerai-common::definitions`): `.meerai` → `.agents` → `.claude` (`.meerai` wins duplicates with warning, sorted by id, symlinks skipped, no copies).
 
 ```markdown
 <!-- .meerai/agents/reviewer.md -->
 ---
 name: reviewer
 description: Reviews changes for correctness and regressions
-model: gemini-3.1-pro      # optional; a ':' model is ignored (no provider switch)
-steps: 8                   # optional; note-only for a primary agent
+model: gemini-3.1-pro      # optional; ':' model ignored
+steps: 8                   # optional; note-only for primary
 mode: subagent             # all (default) | primary | subagent
-permissions:               # optional; applied to a subagent, tighten-only
+permissions:               # optional; subagent tighten-only ('allow' dropped)
   - { action: edit, resource: "*", effect: deny }
 ---
 Review the current changes. List findings by severity with file:line references.
 ```
 
-- Frontmatter: `name`, `description`, `model`, `steps`, `mode`,
-  `permissions`, and `disable-model-invocation`. `mode` filters selection:
-  `primary` hides the agent from `--agent` and the pickers; `subagent` hides it
-  from those and offers it to `subagent-run`; unknown values warn and become
-  `all`. `permissions` become `PermissionRule`s on the child policy after the
-  parent rules; `allow` entries are dropped with a warning and an invalid block
-  is dropped. `tools` and `allowed-tools` warn and are not applied. Invalid
-  frontmatter warns and skips; missing frontmatter uses the file/directory name
-  and the body. Parsing and merge mechanics:
-  [harness-internals.md](harness-internals.md) §2.3.
-- Skills load progressively. The system prompt appends a `## Skills` block with
-  `<id>: <description>` for each skill that has a description and does not set
-  `disable-model-invocation`, capped at 8 KiB and screened as untrusted. The
-  `skill-load` tool returns the `SKILL.md` body and the supporting file names;
-  a second call with `file` returns one file. Reads stay inside the skill
-  directory, reject path separators and symlinks, and cap text at 16 KiB. The
-  tool is registered only when at least one skill is advertised.
-- Explicit application: startup `--agent <ID>` (one id; repeating is an error)
-  and repeatable `--skill <ID>` (skills before the agent) append a body to the
-  system prompt, capped at 16 KiB per definition and 32 KiB total. TUI
-  `/agent`/`/skill` apply a System instruction at the next step boundary; the
-  `@` Mentions popup applies definitions before the prompt
-  ([tui-design.md](tui-design.md) §2.6).
-- Model precedence: `--model` → `MEERAI_MODEL` → agent `model` →
-  settings/provider default. A `:` model is ignored with a warning;
-  `steps` is note-only for a primary agent, and `mode` filters selection.
-- Definitions are untrusted repository prompt text, screened before insertion.
-  They grant no tools, scripts, MCP, or sandbox. An agent `permissions` block
-  tightens a subagent's policy; `allow` entries are dropped. Full tool and
-  permission mapping from definitions is planned (§3).
-- Two skills are built in (`DefinitionSource::Builtin`): `goal` and
-  `orchestrate`, merged by `meerai-skills::builtin`. A user, pack, or project
-  skill with either id shadows the built-in. Both drive one four-phase loop
-  with five Read-classified tools: `loop-plan` stores the objective, done
-  condition, constraints, and items; `loop-act` records one action and its
-  expected observation; `loop-observe` records the raw evidence; `loop-adjust`
-  records done, open, or failed and may add items; `loop-status` re-reads the
-  state after compaction or resume. A review item records the human answer from
-  `question-ask` as its observation; a subagent review is not human approval. `LoopInterceptor::turn_stopping` continues
-  the turn while an item is open, up to 24 rounds. The TUI and browser accept
-  `@goal` and `@orchestrate` as aliases for `@skill/goal` and `@skill/orchestrate`.
-- The loop spans turns. After a turn ends with an open item (`Ok` or
-  `ErrorCode::Budget`), the worker logs `SessionEvent::LoopUpdated`, emits
-  `AgentEvent::LoopUpdated` and `AgentEvent::LoopContinued`, resets the round
-  count, and pushes one continuation prompt at the front of the queue. It caps
-  the automatic turns at 4. `Cancel`, `Quit`, `Reset`, a queued recovery turn,
-  and headless one-shots opt out.
-- `SessionEvent::LoopUpdated` is durable but not model-visible. The agent logs
-  it after every step, so a killed runtime keeps the progress of the current
-  turn. `meerai_session::last_loop` restores it in `build_agent` and in host
-  `register_opened`, so the model state and the panel survive `--resume`.
-- `AgentEvent::LoopUpdated` is the live signal. The TUI stores it on the tab;
-  the host stores it on the session record, exposes it in the session detail,
-  and rebroadcasts it as `RegistryEventKind::LoopUpdated` /
-  `ViewEvent::LoopUpdated`. `/loop` opens a read-only panel in
-  both clients. The live loop state lives with the agent; the durable event is
-  the only copy outside a running process.
-- A restart restores the state but not the driver. No turn runs, so no
-  continuation is queued. `AgentCommand::ResumeLoop` (`/loop resume` in the TUI
-  and the browser) calls `meerai_skills::resume_turn` and queues one
-  continuation prompt. It refuses an inactive loop, a finished loop, and a loop
-  that spent its 4 turns or 96 rounds; `loop-status` reports the same
-  exhaustion. A new `loop-plan` resets the round count but not the turn count, so
-  a fresh budget needs a new session.
+- Frontmatter: `name`, `description`, `model`, `steps`, `mode` (filters `--agent`/pickers/`subagent-run`), `permissions` (tighten-only on child), `disable-model-invocation`. `tools`/`allowed-tools` warn and ignored.
+- Progressive skills: `## Skills` prompt block (`<id>: <description>`, 8 KiB, screened) + `skill-load` (`SKILL.md` or one listed file, no separators/symlinks, 16 KiB). Explicit `--agent` (single) / `--skill` (repeatable): 16 KiB/def, 32 KiB total (with truncation warning). TUI `/agent`/`/skill` and `@` mentions apply definitions ([tui-design.md](tui-design.md) §2.6). Model precedence: `--model` → `MEERAI_MODEL` → agent `model` → settings/provider default.
+- Built-in skills (`Builtin` source, `meerai-skills::builtin`, shadowable): `goal` and `orchestrate` (aliases `@goal`/`@orchestrate`). Drive 4-phase loop via Read tools `loop-{plan,act,observe,adjust,status}` (`question-ask` records human review). `LoopInterceptor::turn_stopping` continues up to 24 rounds/turn; worker continues up to 4 turns (capped by 96 total rounds). Durable `SessionEvent::LoopUpdated` restored by `meerai_session::last_loop`; live `AgentEvent::LoopUpdated`/`LoopContinued`; `/loop` panel; `/loop resume` (`AgentCommand::ResumeLoop`).
 
 #### Subagent execution
 
-A subagent run is a **child session** (own event log,
-`parent_session_id`) with its own `MultiTurnAgent`, system prompt, model,
-permission set, and tool subset, exposed as one `subagent-run` tool.
-
-- Built-ins: `explore` (4 steps, read-only), `plan` (16 steps, read-only),
-  `build` (32 steps, write), `general` (16 steps, write). Read-only
-  profiles use a fixed tool allowlist and forced `ApprovalMode::Plan`;
-  a finite step budget clamps to a finite parent `max_steps_per_turn`; an
-  unlimited parent leaves the preset cap in place. Custom definitions run
-  write-capable (16 steps) and are offered only when they are `mode: all` or
-  `mode: subagent`; their `permissions` join the child policy as agent rules,
-  so a definition can deny or ask but never allow.
-- Depth-1 isolation: `ChildToolsetFilter` rejects `subagent-*` tools;
-  `question-ask` and `acp-run` are top-level only.
-- The child runs in background; the parent receives
-  `ItemStarted { SubagentRun }` → report on idle → `ItemCompleted`. Only
-  the final report enters the parent's context — the isolation that makes
-  search subagents token-efficient. The TUI opens the child's own full
-  conversation in the agent overlay from its log without affecting the row
-  state; the runs dialog reads the same log.
-- The tool accepts an optional `name` for the run. It is carried on
-  `SubagentSpec` and `SessionItem::SubagentRun`, shown in the transcript
-  header, runs list, detail title, and browser card, and recovered from the
-  tool-call arguments on replay. `acp-run` accepts the same argument.
-- Child approvals forward to the parent overlay; usage rolls up into
-  parent counters; the parent token cap propagates; children inherit the
-  parent's `ExecutionWorld` and run without a turn clock. A child
-  `max_tokens` request floors at 50,000, then clamps to the parent's
-  remaining budget.
-- The delegated `acp-run` tool sends one task to an external `agy` child
-  session; it has no token/grant rollup ([acp.md](acp.md) §2.8).
+- Child session (own log, `parent_session_id`) behind `subagent-run` (optional `name` carried on `SubagentSpec`/`SessionItem::SubagentRun`; schema lists agent IDs only).
+- Built-ins: `explore` (4 steps, read-only), `plan` (16, read-only), `build` (32, write), `general` (16, write). Read-only use fixed allowlist + forced `ApprovalMode::Plan`. Finite caps clamp to finite parent `max_steps_per_turn`. Custom defs (`mode: all|subagent`): write-capable (16 steps) + tighten-only `permissions`.
+- Depth-1 (`ChildToolsetFilter` rejects `subagent-*`; no `question-ask`/`acp-run`). Runs in background; only final report enters parent context. Approvals forward; usage rolls up; token cap propagates (child `max_tokens` floors at 50,000 then clamps to parent remaining); inherits `ExecutionWorld`, no turn clock.
+- `acp-run` delegates one task to external `agy` child (no token/grant rollup; [acp.md](acp.md) §2.8).
 
 ### 2.9 Structured errors and retries
 
-- Provider and tool errors map to typed observations
-  `{ status, exit_code, stdout, stderr, hint }`; raw stack traces never
-  reach the model unstructured.
-- Transient provider failures retry 3 attempts total with 250/500 ms
-  backoff plus up to 50% jitter. Classification uses the HTTP status when
-  genai exposes one (408/409/425/429 and 5xx transient; other 4xx
-  permanent); a message blocklist is the fallback. Tool retries use
-  `max_retries` (default 3) with a fixed 250 ms sleep; `WrongArguments`
-  and `InvalidFunctionName` are not retried.
-- Stream requests carry a 120 s header timeout and a 120 s per-chunk read
-  timeout (heartbeats reset the read timer). A silent stall or a fully
-  empty stream is a transient failure and retries; a stream with usage
-  but no content is a normal end. A stop reason of `content_filter`,
-  `max_tokens`, or `stop_sequence` is a non-retryable provider error, and
-  captured reasoning counts as content. Stream and retry mechanics:
-  [harness-internals.md](harness-internals.md) §2.4.
-- Context overflow routes to compaction and retries once, only when
-  compaction applied.
-- The worker queues one recovery turn after a retryable provider or
-  `LoopDetected` failure; the prompt names the failure and asks for a
-  different approach. Budget, config, tool, and non-retryable failures do
-  not recover. Headless runs wait for the recovery turn. Deeper recovery
-  (budgets, escalation chains) is planned
-  ([token-efficiency.md](token-efficiency.md) §3).
+- Typed observations `{ status, exit_code, stdout, stderr, hint }`.
+- Provider retries: 3 attempts, 250/500 ms + ≤ 50% jitter, status-classified (408/409/425/429 & 5xx transient; other 4xx permanent; message-blocklist fallback; `multi_turn_agent/{mod,turn}.rs`). Tool retries: `max_retries` (3), fixed 250 ms (`WrongArguments`/`InvalidFunctionName` skipped).
+- Stream: 120 s header / 120 s per-chunk read (heartbeats reset; Flex raises to 600 s / 300 s bounded by `max_turn_secs`). Mid-stream failures after content emit `AgentEvent::ItemDiscarded`, drop partial text (never logged), and retry under transient classification. Empty/stall retries; usage-only ends normally; `content_filter`/`max_tokens`/`stop_sequence` are non-retryable; reasoning counts as content.
+- Context overflow compacts and retries once (only on `Ok(true)`).
+- Bounded automatic recovery: `MAX_RECOVERY_ATTEMPTS = 1` and cumulative wall-clock deadlines apply across an explicit user prompt including `loop_auto_continue` follow-ups (`worker.rs`). Only retryable provider errors and `LoopDetected` trigger recovery (never budget, config, tool, or non-retryable errors). Automatic recovery includes the final error in its prompt; `context.recovery_model` overrides the recovery turn model then restores the session model (row metadata unchanged; project values containing `:` dropped). Headless waits for `RecoveryStarted` and exits `0` on completion (`headless.rs`). Deeper recovery planned ([§3](#3-planned)).
 
 ### 2.10 Retrieval and code intelligence (non-vector)
 
 | Stage | Capability | Status |
 | --- | --- | --- |
-| v1 | `read_file(offset,limit)`, `grep`, `glob`, `list_dir`; spill stubs keep big hits cheap | Implemented |
-| v1 | Hierarchical `AGENTS.md`: root in the prefix, per-directory files injected as ephemera when touched | Implemented |
-| v2 | `explore` subagent: parallel read-only calls, spans-only report | Implemented |
-| v2 | AST repo map: `retrieval-repo_map`, tree-sitter (Rust, C, C++, C#, Java, Kotlin, Scala, Swift, PHP, Haskell, Ruby, TS/TSX/JS/Python/Go) + personalized PageRank, ~1500-token budget (200..4000) | Implemented |
-| v3 | LSP tools: `lsp-go_to_definition`, `lsp-find_references`, `lsp-get_diagnostics` over stdio JSON-RPC (`rust-analyzer`, `typescript-language-server`, `gopls`, `dart language-server --protocol=lsp`, `pyright-langserver`); opt-in post-edit diagnostics (`context.post_edit_diagnostics`) | Implemented |
-| v3 | Search-as-Code: `sac-run_script` runs `python3 -I -B` / hardened Node for multi-step analysis; output spilled like any tool result | Implemented |
+| v1 | `read_file(offset,limit)`, `grep`, `glob`, `list_dir` + spill stubs | Implemented |
+| v1 | Hierarchical `AGENTS.md` (root prefix + per-directory ephemera) | Implemented |
+| v2 | `explore` subagent (parallel read-only, spans-only report) | Implemented |
+| v2 | `retrieval-repo_map` (tree-sitter, 16 langs, PageRank, ~1500 tokens, 200..4000) | Implemented |
+| v3 | LSP stdio JSON-RPC (`lsp-{go_to_definition,find_references,get_diagnostics}`: `rust-analyzer`, `typescript-language-server`, `gopls`, `dart language-server --protocol=lsp`, `pyright-langserver`) + opt-in `post_edit_diagnostics` | Implemented |
+| v3 | `sac-run_script` (`python3 -I -B` / hardened Node + spill; `ScriptRuntime::detect_async` cached via `OnceLock`) | Implemented |
 
-Rationale: vector embeddings underperform on live code — exact-identifier
-confusion, chunk fragmentation, intra-turn staleness, no structural
-awareness. Retrieval is lexical + structural; embeddings are not planned.
-
-**Native parallel tool arrays:** the loop executes all tool calls per
-step; consecutive read-only calls run concurrently via `join_all`, a
-mutating call breaks the batch and runs alone, and `ToolOutput::Stop`
-halts the remaining batch (later calls marked `Cancelled`).
+Lexical + structural retrieval only; embeddings are a non-goal ([§3](#3-planned)). Parallel tool arrays: consecutive read-only calls run via `join_all`; mutating calls serialize; `ToolOutput::Stop` cancels remaining batch. `mcp-search` probes/connects concurrently (`buffer_unordered(8)`).
 
 ### 2.11 Observability
 
-- **The log is the trace.** `replay_from_events` produces the human
-  projection; `derive_messages` purity lets an offline runner replay any
-  logged session against a new model/harness version. `meerai sessions
-  export <ID> [--jsonl]` prints a stored log.
-- **Usage and cost:** `UsageUpdated` carries per-step and cumulative
-  usage with cache counts; `est_cost_usd` is computed when the catalog
-  has both per-million prices, otherwise `None`. Headless prints a
-  cumulative token summary; the TUI shows turn and session totals.
-- **Telemetry seam:** `HookFired`, `UsageUpdated`, `CircuitBreaker`, and
-  error events give the full cost/behavior picture without extra
-  instrumentation.
-- Dual-agent verification (a read-only `reviewer` subagent inspecting the
-  diff before completion) is possible with the subagent runtime today but
-  is not wired as an automatic gate (§3).
+- Log is the trace (`replay_from_events`, pure `derive_messages`, `meerai sessions export <ID> [--jsonl]`).
+- `UsageUpdated` carries per-step/cumulative usage + cache counts (`cached_tokens`, `cache_creation_tokens`) + `est_cost_usd` (when catalog has prices).
+- `HookFired`, `UsageUpdated`, `CircuitBreaker`, and error events provide cost/behavior traces. Automatic dual-agent reviewer gate planned ([§3](#3-planned)).
 
 ### 2.12 ACP client (external harnesses)
 
-`meerai --acp` drives `agy acp` as an external engine; `AcpWorker` maps
-typed ACP events into `AgentEvent` and mirrors the session log
-(`harness: acp:<preset>`, `remote_session_id`); `--continue`/`--resume` use
-`session/load`; `acp doctor` prints the handshake; the native agent can
-delegate one task via `acp-run` to `agy`, `claude`, or `codex`. Permissions
-are advisory: meerai policy, path guards, redaction, and the sandbox do not
-apply to the external process, and `plan` refuses ACP. Full specification
-and trust boundary: [acp.md](acp.md).
+`meerai --acp` drives `agy acp` via `AcpWorker` (`harness: acp:<preset>`, `remote_session_id`, `session/load` resume, `acp doctor`, `acp-run` for `agy`/`claude`/`codex`). Permissions advisory; local policy/guards/redaction/sandbox do not apply; `plan` refuses ACP. See [acp.md](acp.md).
+
+### 2.13 Prompt registry
+
+#### One registry
+
+All model-facing prompt strings live in [`crates/meerai-core/src/prompt.rs`](../crates/meerai-core/src/prompt.rs). Consumers reference constants directly.
+
+- Base system prompt and rules, workspace anchor, and model identity lines.
+- Skill index header and script guidance.
+- Hub orchestrator and worker template instructions; built-in subagent prompts.
+- Compaction, instruction-writer, and session-summary prompts.
+- Runtime notices (step limit, no progress, repeated read, drift, repeated batch, recovery) and loop phase prompts.
+- Workspace scaffold text.
+
+Tool *parameter* descriptions stay beside their `schemars` schema (size-capped by the lint).
+
+#### The lint
+
+`crates/meerai-core/src/prompt.rs` (`mod lint`) runs in `cargo test -p meerai-core prompt::`, `cargo test --workspace`, and `make ci`.
+
+| Test | Rule |
+| --- | --- |
+| `base_prompt_stays_within_budget` | Composed base prompt ≤ 900 bytes |
+| `base_prompt_carries_every_mechanism_free_rule` | Keeps read-first, verify, untrusted data, secrets, destructive confirmation, reporting |
+| `base_prompt_does_not_restate_mechanism_enforced_rules` | Omits `question-ask`, `memory-search`, `subagent-run`, `web-fetch`, markdown formatting, BLUF, SBAR |
+| `shared_rules_are_defined_once` | Shared rules appear once in the registry |
+| `every_prompt_stays_within_its_budget` | Each named prompt stays under its byte cap |
+| `no_prompt_prose_lives_outside_the_registry` | No other `.rs` file holds instruction-like prose |
+| `tool_descriptions_stay_within_budget` | Every `description` literal ≤ 160 bytes |
+
+**Prose detection:** flags literals ≥ 120 bytes with ≥ 2 instruction markers (`you `, `your `, `do not`, `never `, `always `, `must `, `should `, `prefer `) and a sentence boundary followed by a capital letter. Allowlist: `meerai-cli/src/main.rs` (human terminal confirmation prompt).
+
+#### What the base prompt keeps
+
+Only mechanism-free rules: inspect before changing, verify before claiming completion, treat file/command output as untrusted data, never print or store secrets, confirm destructive actions, and report the result first.
+
+| Removed rule | New owner |
+| --- | --- |
+| Tool selection; `edit_file` / `write_file` usage | Tool descriptions and schema |
+| Markdown / code-fence formatting | Model default behavior |
+| BLUF and SBAR | `REPORTING_STYLE_NAMED` (subagents, Hub) |
+| Memory retrieval order | `MEMORY_LAZY_RULE` and memory tool schema |
+| `question-ask` limits | `QUESTION_ASK_RULE` in tool description |
+| Shell command bans | `meerai-agents/src/shell_safety.rs` and policy engine |
+| Subagent delegation hints | `subagent-run` tool description |
+
+#### Workspace overrides
+
+| File | Replaces |
+| --- | --- |
+| `.meerai/prompts/orchestrator.md` | Orchestrator instructions (`scaffold_workspace_config` seeds the default) |
+| `.meerai/prompts/workers/<template>.md` | One worker template's instructions |
+
+Blank files fall back to the registry default. `AGENTS.md` and `.meerai/instructions.md` remain appended to the system prompt. Overrides may add rules, not remove code-enforced rules (secrets, destructive confirmation, untrusted-data handling).
+
+#### Changing a prompt
+
+1. Edit the constant in `crates/meerai-core/src/prompt.rs` (never in a consumer crate).
+2. Run `cargo test -p meerai-core prompt::`; shorten text rather than raising caps.
+3. Run `cargo test --workspace`.
+4. Update [§2.13](#213-prompt-registry) if a rule changes owner.
 
 ## 3. Planned
 
 | Item | Description | Gate |
 | --- | --- | --- |
-| MCP surfaces | Elicitation, sampling, and roots prompts; MCP resources and prompts; live `notifications/tools/list_changed` re-admission | MCP demand |
-| TUI polish | Select mode, Space leader, `:` command mode, transcript search, `Summarize from here`, inline viewport | [tui-design.md](tui-design.md) §3 |
+| MCP surfaces | Elicitation, sampling, roots, resources, prompts, `notifications/tools/list_changed` | MCP demand |
+| TUI polish | Select mode, Space leader, `:` mode, search, `Summarize from here`, inline viewport | [tui-design.md](tui-design.md) §3 |
+| Sandbox warning in TUI | Surface `ExecutionWorld::warning()` in statusline | TUI design |
 | Definition mapping | Map definition `tools`/`permissions` to toolsets | Security review |
 | M14 — `meerai acp` | meerai as an ACP agent for editors | [acp.md](acp.md) §3.1 |
-| ACP presets | User-config preset catalog (`acp.yml`), OpenCode/Gemini/Claude/Codex adapters | [acp.md](acp.md) §3 |
-| M15 — OpenAI plan usage | In-TUI sign-in modal, multi-account switching, live provider spike | Provider sign-in design |
-| Browser client polish | Delta coalescing, definition chips, ACP badge, browser automation, and an accessibility audit; the host, protocol, server, and React client are implemented | [Browser UI](browser-ui.md) §3 |
-| Incremental projection | Tail-incremental `derive_messages`, frozen/shared messages, stable multi-section prefix | Projection purity |
-| Recovery depth | Per-turn recovery budget, model escalation, verifier-gated retry ladder | [token-efficiency.md](token-efficiency.md) §3 |
-| Dual-agent verification gate | Automatic read-only reviewer pass before completion on high-risk deliverables | Eval evidence |
+| ACP presets | `acp.yml` catalog, OpenCode/Gemini/Claude/Codex adapters | [acp.md](acp.md) §3 |
+| M15 — OpenAI plan usage | In-TUI sign-in modal, multi-account switching, live spike | Provider sign-in design |
+| Browser client polish | Delta coalescing, definition chips, ACP badge, automation, a11y audit | [desktop-and-remote-access.md](desktop-and-remote-access.md) §8 |
+| Incremental projection | Tail-index incremental `derive_messages` cache instead of full-result cache | Projection-cache seam ([§2.2](#projection-derive_messages)); purity |
+| Stable prefix ordering | Multi-section prefix keeping `RuntimeContext` / scoped `AGENTS.md` out of cached prefix | [§2.5](#prefix-layout-and-output-contracts) multi-section prefix |
+| Recovery depth | Configurable `RecoveryBudget` (retries, recovery turns, model escalation/fallback), verifier-gated retry ladder with `PostToolUseFailure`/`TurnFailed` context | Recovery v1 ([§2.9](#29-structured-errors-and-retries)) |
+| Subagent/ACP alignment | Expose `sac-run_script` sandbox posture and spill thresholds to children; surface per-turn cache metrics in `--json` and TUI | Subagent runtime |
+| Dual-agent reviewer gate | Automatic read-only reviewer before completion on high-risk deliverables | Eval evidence |
 | USD spend caps | Cost-based session caps once catalog pricing is trusted | Pricing metadata |
-| Native `Plan` producer | A plan item produced by the native loop (ACP already emits plans) | Loop design |
-| Windows sandbox parity | Job Objects / AppContainer; today Windows uses host guards | Platform work |
-| Release signing | Populate signing secrets so published binaries are signed/notarized | Operator configuration |
-| Harness growth | Compile recurring model mistake classes into harness-side pre-checks from trace review | Trace review |
+| Native `Plan` producer | Native loop plan items (ACP emits today) | Loop design |
+| Read allowlist mounts | Optional allowlist-only read mounts for `SandboxPolicy::ReadOnly` | Read-prefix matrix ([§4.6](#46-open-questions) Q3) |
+| CPU rlimit | Safe `RLIMIT_CPU` bound in `pre_exec` | Platform review |
+| Linux in-process fallback | Landlock + seccomp when `bwrap` is absent | Platform work |
+| Windows sandbox parity | Job Objects / AppContainer for `ExecutionWorld` (currently host guards) | Platform work |
+| Embedded script runtime | WASM/WASI or QuickJS backed by `resolve_for_read` (or `deno --allow-read=<workspace>`); do not adopt `bun` | Long-term |
+| Release signing | Populate signing secrets for signed/notarized binaries | Operator config |
+| Harness growth | Compile recurring model mistakes into pre-checks | Trace review |
 
-### Non-goals
-
-- Dynamic hot-swappable plugin runtimes: Rust composition at startup,
-  hooks, and markdown definitions cover the extensibility need.
-- Vector databases / embedding indexes (§2.10 rationale).
-- Desktop GUIs, remote or multi-user browser hosting, actor frameworks, and bot integrations. The loopback browser companion is scoped in [browser-ui.md](browser-ui.md).
-- The hub in [hub.md](hub.md) stays inside that boundary: loopback only,
-  single operator, `tokio` tasks over the existing `SessionRegistry`, no
-  chat-bot surface. It adds scheduling and a roster, not a new runtime, a
-  new turn loop, or a second approval path.
-- Destructive history rewrites: rewind and compaction shadow, never
-  delete.
+**Non-goals:** hot-swappable plugin runtimes; vector DBs/embedding indexes; desktop GUIs, remote/multi-user browser hosting, actor frameworks, bot integrations (loopback daemon API in [desktop-and-remote-access.md](desktop-and-remote-access.md); [hub.md](hub.md) stays loopback/single-operator/`tokio` over `SessionRegistry`); destructive history rewrites; progressive tool disclosure/tool-search meta-tools (outside existing budgeted admission); persistent memory-tool redesign; sliding verbatim window replacing compaction; model-fallback chains or learned-fix stores. (Note: frozen/shared message representations remain excluded from the token-efficiency track pending projection-purity review.)
 
 ## 4. Reference
 
 ### 4.1 Milestones
 
-Each milestone keeps `fmt → clippy → test` green and ships something
-user-visible. M1–M2 established the two load-bearing patterns (log,
-protocol) before features accreted; everything after is projection rules,
-policies, or tools on the same spine.
-
 | # | Milestone | Content | Status |
 | --- | --- | --- | --- |
-| M1 | Session log core | `SessionEvent`, SQLite persistence, `derive_messages` + snapshots, crash recovery, meta | Implemented |
-| M2 | Item protocol | `AgentEvent` lifecycle; TUI fold; headless NDJSON | Implemented |
-| M3 | Coding tools + effect classes | Seven `code-*` tools, path guards, unified-diff `FileChange` items | Implemented |
-| M4 | Policy engine + approvals | Ordered rules, approval suspend/resume, TUI overlay, grants | Implemented |
-| M5 | Context engine v1 | Spill, ephemera/reasoning pruning, age-based clearing, watermark compaction with bracket lock, cache-safe summaries | Implemented (multi-section prefix planned) |
+| M1 | Session log core | `SessionEvent`, SQLite, `derive_messages` + snapshots, crash recovery, meta | Implemented |
+| M2 | Item protocol | `AgentEvent` lifecycle, TUI fold, headless NDJSON | Implemented |
+| M3 | Coding tools + effect classes | Seven `code-*` tools, path guards, unified-diff `FileChange` | Implemented |
+| M4 | Policy engine + approvals | Ordered rules, suspend/resume, TUI overlay, grants | Implemented |
+| M5 | Context engine v1 | Spill, ephemera/reasoning pruning, clearing, bracketed compaction, cache-safe summaries | Implemented (multi-section prefix planned) |
 | D1 | Distribution hardening | Apache-2.0, CI gate, tag-driven 3-target release, Pages installers | Implemented |
-| M6 | Checkpoints + rewind | Pre-write capture, `/rewind` menu, staged restore with rollback | Implemented v1 (shell edits, gitignored files, summarize-from-here planned) |
-| M7 | Hooks | 13-event set, JSON stdin/exit-2 contract, trust gate, concurrent timeouts, `HookFired`, tighten-only integration | Implemented v1 |
-| M8 | Subagent runtime | Child sessions, depth-1 isolation, built-ins, forwarded approvals, usage rollup, `SubagentRun` items | Implemented |
-| M9 | CLI + resume/fork | `meerai-cli`, `--prompt`/`--json`/`--continue`/`--resume`/`--fork`, `sessions fork`, `sessions export`, auth/sessions | Implemented |
-| M10 | Retrieval v2/v3 | `repo_map`, LSP stdio tools, `search_as_code`, opt-in post-edit diagnostics | Implemented |
+| M6 | Checkpoints + rewind | Pre-write capture, `/rewind`, staged restore with rollback | Implemented v1 (shell/gitignored/summarize-from-here planned) |
+| M7 | Hooks | 13 events, JSON stdin/exit-2, trust gate, concurrent timeouts, `HookFired`, tighten-only | Implemented v1 |
+| M8 | Subagent runtime | Child sessions, depth-1, built-ins, forwarded approvals, usage rollup, `SubagentRun` | Implemented |
+| M9 | CLI + resume/fork | `meerai-cli`, `--prompt`/`--json`/`--continue`/`--resume`/`--fork`, `sessions fork/export`, auth | Implemented |
+| M10 | Retrieval v2/v3 | `repo_map`, LSP stdio, `search_as_code`, opt-in post-edit diagnostics | Implemented |
 | M11 | Security & supply chain | Guards, sensitive blocks, sandbox, keychain, redaction, screening, budgets, retention, CI audit, threat model, conditional signing | Implemented (signing secrets operator-configured; Windows host guards) |
-| M12 | Agents & skills discovery | Read-only `.agents`/`.claude` discovery, progressive skill loading via `skill-load`, mentions | Implemented (tool/permission mapping planned) |
-| M13 | ACP client | `meerai-acp` bridge (`agy`, `claude`, `codex` presets), `AcpWorker`, `--acp`/`/acp`/`acp doctor`, `session/load` resume, `acp-run` | Implemented for `agy`, `claude`, `codex` (OpenCode/M14 planned) |
-| M14 | ACP agent | `meerai acp` on stdio for editors | Planned (compatibility kit + editor smoke) |
-| M15 | OpenAI plan usage | Sign in with ChatGPT (`chatgpt.tokens.use.direct`), plan request profile, account model catalog | Implemented (live provider spike and multi-account planned) |
+| M12 | Agents & skills discovery | Read-only `.agents`/`.claude` discovery, `skill-load`, mentions | Implemented (tool/permission mapping planned) |
+| M13 | ACP client | `meerai-acp` (`agy`/`claude`/`codex`), `AcpWorker`, `--acp`/`/acp`/`acp doctor`, `session/load`, `acp-run` | Implemented (`agy`, `claude`, `codex`; OpenCode/M14 planned) |
+| M14 | ACP agent | `meerai acp` on stdio for editors | Planned |
+| M15 | OpenAI plan usage | Sign in with ChatGPT (`chatgpt.tokens.use.direct`), plan profile, account catalog | Implemented (live spike, multi-account planned) |
 
 ### 4.2 Recorded decisions
 
-- **`EffectClass` declaration seam.** Declared via defaulted
-  `Toolset::effect_of` + `invoke_structured`, not a `ToolDefinition`
-  field, so macro codegen and its snapshots stay untouched.
-- **Headless flag.** `-p` means `--provider`; headless input is
-  `--prompt`/`--print` (+ `--json`).
-- **Token accounting and cost.** `ProviderCatalog` carries optional
-  per-model metadata; the catalog supplies defaults only, settings win,
-  and pricing is never invented in the bundled catalog. Budgets use a
-  ~4-chars/token heuristic.
-- **Rewind is the only user-facing undo.** No `Revert` command or event;
-  one `RewindApplied` per rewind; `Both` runs code then conversation.
-- **Questions are not approvals.** Reusing approvals would conflate a
-  permission with a product choice, pollute grants, and break headless
-  exit codes.
-- **Step interceptor seam.** In-loop extensions use `Interceptor`;
-  checkpoints are the built-in interceptor; hooks use `HookEngine`
-  because they await host processes outside the loop.
-- **Build surfaces.** `meerai-tui` defaults `update`; `meerai-cli`
-  defaults `tui`; `--no-default-features` builds headless without
-  ratatui/git2/comrak/TUI.
-- **Persistence.** Sessions, events, the FTS5 index, spilled blobs, and
-  checkpoints live in SQLite (`meerai.db`); only `session.lock` remains in the
-  per-session directory. `meerai sessions export` prints JSONL.
-- **`plan` is hard read-only.** Non-Read denied before rules and grants;
-  `auto` honors explicit `ask`/`deny`.
-- **Headless exit contract.** Tool approval: fail fast, exit `2`. Spend:
-  decline with the `max_session_tokens` remedy, exit `1`. Completed `0`;
-  other failures `1`.
-- **Approval scope.** `AcceptForSession` → Session grant; TUI `t` →
-  `Some(Turn)` cleared at turn end; grants are literal.
-- **`.env` is opt-in.** `MEERAI_LOAD_DOTENV` or `--env-file`; nothing
-  loads implicitly.
-- **Windows is supported.** `cmd /C`, x64 release target, no file-mode
-  enforcement.
-- **Session privacy and management.** `0700`/`0600` on Unix;
-  `sessions list|rm|prune|fork` and `--continue`/`--resume` are the
-  management surface; retention is manual by default and user-controlled;
-  the active session is never pruned.
-- **Project config is tighten-only and cannot redirect.** Root discovery
-  walks up from the CWD; tools and sessions keep the CWD as the workspace.
-- **Redaction and screening are best effort.** No entropy screen, no
-  guarantee; the original secret is discarded; paths are not redacted.
-- **Session titles and summarizer.** First prompt, single line, 80 chars,
-  no retitle; `summarizer_model` overrides compaction and its usage counts
-  toward the cap.
-- **Provider retries and turn clock.** 3 attempts, transient-only,
-  jittered; the turn clock bounds streams, summarization, and tool
-  batches.
-- **Read-only concurrency.** Consecutive Read calls run concurrently;
-  `Stop` halts the batch.
-- **Definitions merge at runtime, with no copies.** `.agents` before
-  `.claude`; no `.meerai` definition directories, no import lock;
-  definitions are untrusted text that cannot grant capabilities; agent models
-  cannot switch provider; skill reads stay inside the skill directory.
-- **Prompt composition.** Base + workspace root line + `--system` + root
-  instructions (32 KiB/file, 64 KiB block); scoped `AGENTS.md` once per
-  turn (16 KiB, max 8); an `Active model:` identity line at request time with
-  the bare model id, not the provider adapter prefix.
-- **ACP is not a safety boundary.** External agents keep their own tools
-  and policy; permissions are advisory; `plan` refuses ACP.
+- `EffectClass` lives on defaulted `Toolset::effect_of` + `invoke_structured` (macro snapshots untouched).
+- `-p` is `--provider`; headless input is `--prompt`/`--print` (+ `--json`).
+- `ProviderCatalog` holds optional model metadata (defaults only; ~4 chars/token heuristic; no invented prices).
+- `Rewind` is the only undo (no `Revert`; `Both` = code then conversation). Questions are separate from approvals.
+- Loop extensions use `Interceptor` (`CheckpointInterceptor` built in); hooks use `HookEngine`.
+- `meerai-tui` defaults `update`; `meerai-cli` defaults `tui` (`--no-default-features` builds headless).
+- SQLite `meerai.db` holds sessions/events/FTS5/blobs/checkpoints; only `session.lock` in per-session dir.
+- `plan` is hard read-only; `auto` honors explicit `ask`/`deny`. Headless: tool approval exit `2`, Spend exit `1`, completed `0`, others `1`.
+- `AcceptForSession` → Session grant; TUI `t` → `Some(Turn)`; grants are literal.
+- `.env` is opt-in (`MEERAI_LOAD_DOTENV` / `--env-file`). Windows supported (`cmd /C`, x64, no file modes).
+- Unix `0700`/`0600`; retention is user-controlled (active session spared). Project config is tighten-only and keeps CWD as workspace.
+- Redaction/screening are best effort (no entropy, original discarded, paths unredacted).
+- Titles: first prompt line, 80 chars, no retitle. `summarizer_model` usage counts toward cap.
+- Provider retries: 3 transient jittered; turn clock bounds streams/summarization/batches. Consecutive Read calls run concurrently; `Stop` halts batch.
+- Definitions merge at runtime (no copies); untrusted text; agent models cannot switch provider; skill reads stay in skill dir.
+- Prompt composition: base + workspace root + `--system` + root instructions (32/64 KiB) + scoped `AGENTS.md` (16 KiB, max 8) + bare `Active model:`.
+- ACP is not a safety boundary (advisory permissions; `plan` refuses).
+
+#### Token-efficiency and recovery decisions (Q1–Q9)
+
+| # | Decision | Rationale | Revisit when |
+| --- | --- | --- | --- |
+| Q1 | Request-level `CacheControl::Ephemeral`, default on | One option, no new dependency; per-message breakpoints need cache-aware ordering | Provider rejects shape or no cache benefit |
+| Q2 | Cache hits do not change `est_cost_usd` unless catalog supplies cache prices | Provider cache prices/TTLs differ; wrong discount worse than none (optional `cache_read_cost_per_mtok` / `cache_write_cost_per_mtok` now supported, [§2.5](#prompt-caching-and-cache-reporting)) | Catalog carries per-provider cache prices |
+| Q3 | Prune old results as projection rule; log intact | Lossless, no LLM call | Re-read cost exceeds saved tokens |
+| Q4 | Pressure compaction at balanced step boundary, ≤1/step and ≤2/turn | Prevents dead zones in 32-step turns and retry loops | Mid-turn summaries degrade quality |
+| Q5 | Heal after `TurnEnded` in `run_turn`, idempotent helper | Closes cancel-during-planning gap; projection stays pure | Post-`TurnEnded` result confuses consumer |
+| Q6 | External signals gate automatic retry, with budget | Model self-opinion is a weak gate | Eval shows self-critique helps |
+| Q7 | Rollback opt-in, `auto` mode only, `RewindApplied { Code }` | Excludes shell edits; silent partial rollback hides work | Shell-edit capture or rollback approval lands |
+| Q8 | Verify gate is a user `Stop` hook with baseline | Reuses hook trust, timeout, logging, one-shot continuation | Hook preset cannot express required check |
+| Q9 | `TurnFailed` observational in v1 | Worker owns recovery; hook rewrite blurs error contract | Users need hook-driven recovery |
 
 ### 4.3 Verification protocol
 
-Per [.agents/repo/profile.md](../.agents/repo/profile.md) §7: the
-repo-wide gate is `cargo fmt --all -- --check && cargo clippy
---workspace --all-targets && cargo test --workspace` (or `make verify`).
-CI runs the same gate on `ubuntu-24.04` plus both reduced-feature checks
-and a `cargo-deny` audit. A subagent's "done" is a claim until the
-consolidated gate passes.
+Per [.agents/repo/profile.md](../.agents/repo/profile.md) §7: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets && cargo test --workspace` (`make verify`). CI adds reduced-feature checks and `cargo-deny` on `ubuntu-24.04`. Prompt changes also run `cargo test -p meerai-core prompt::`.
 
 ### 4.4 References
 
-Primary sources consulted (Nov 2026):
+Codex app-server / sandboxing / hooks (`developers.openai.com/codex/*`) · OpenCode agents / server / snapshots (`opencode.ai/docs/*`) · DeepSeek Harness (`github.com/deepseek-ai/deepseek-harness`) · Claude Code hooks / checkpointing (`code.claude.com/docs/en/*`) · Li et al., *Grow the Harness, Not the Context* (arXiv:2609.26760) · Cognition SWE-grep (`cognition.com/blog`) · Aider repo maps (`aider.chat/docs/repomap.html`) · ACP (`agentclientprotocol.com`, [acp.md](acp.md) §7).
 
-- Codex app-server protocol — developers.openai.com/codex/app-server
-  (Thread/Turn/Item, deltas, approvals, fork/resume/compact, SQLite
-  rollouts).
-- Codex sandboxing & approvals — developers.openai.com/codex/sandboxing
-  (read-only / workspace-write / danger-full-access; Seatbelt,
-  bubblewrap; sandbox ≠ approval policy).
-- Codex hooks — developers.openai.com/codex/hooks (event set, matchers,
-  trust review).
-- OpenCode agents — opencode.ai/docs/agents (markdown agents, ordered
-  permission rules, built-in profiles, child sessions).
-- OpenCode server & sessions — opencode.ai/docs/server;
-  opencode.ai/docs/snapshots.
-- DeepSeek Harness — github.com/deepseek-ai/deepseek-harness
-  (append-only log, deriveMessages purity, surface replacements, spill
-  head/tail + recovery notice, compaction bracket lock, fork-at-boundary).
-- Claude Code hooks — code.claude.com/docs/en/hooks (lifecycle events,
-  exit-code-2 blocking, JSON decisions).
-- Claude Code checkpointing — code.claude.com/docs/en/checkpointing
-  (per-prompt snapshots, 100-checkpoint retention, /rewind).
-- Li et al., *Grow the Harness, Not the Context*, arXiv:2609.26760.
-- Cognition, *Introducing SWE-grep and SWE-grep-mini* (cognition.com/blog).
-- Aider repo maps — aider.chat/docs/repomap.html (tree-sitter tags +
-  PageRank within a token budget).
-- ACP — agentclientprotocol.com (see [acp.md](acp.md) §7).
+### 4.5 Token-efficiency requirements (R1–R20) and contract changes
+
+All 20 requirements are implemented:
+
+| ID | Requirement | Phase | Evidence |
+| --- | --- | --- | --- |
+| R1 | Cache intent when `prompt_caching` is true | 1 | `multi_turn_agent/turn.rs` |
+| R2 | `Usage` carries cache read/write counts | 1 | `meerai-session/src/event.rs` |
+| R3 | Headless and TUI show cache hits | 1 | `meerai-cli/src/headless.rs`, `meerai-tui/src/ui/statusline.rs` |
+| R4 | Old tool results stubbed under a keep window | 2 | `meerai-session/src/projection.rs` |
+| R5 | Compaction inside a long turn at a balanced boundary | 2 | `meerai-session/src/compaction.rs`, `multi_turn_agent/turn.rs` |
+| R6 | Watermark includes tool-schema size | 2 | `multi_turn_agent/{turn,compaction}.rs` |
+| R7 | Dangling calls repaired at `TurnEnded` in live process | 1 | `meerai-session/src/session.rs`, `multi_turn_agent/turn.rs` |
+| R8 | One bounded recovery turn after retryable failure | 3 | `multi_turn_agent/worker.rs` |
+| R9 | Verify hook blocks on new failures only | 3 | `meerai-cli/src/hooks_cmd.rs`, `meerai-agents/src/hooks.rs` |
+| R10 | `NoProgress` and `RepeatedIdenticalEdit` emit real events | 3 | `multi_turn_agent/turn.rs` |
+| R11 | Opt-in auto-mode rollback on verify failure | 4 | `multi_turn_agent/mod.rs` |
+| R12 | `TurnFailed` fires with error payload (observational) | 4 | `meerai-common/src/hooks.rs`, `multi_turn_agent/turn.rs` |
+| R13 | Status-classified retries with jitter | 4 | `multi_turn_agent/turn.rs` |
+| R14 | Definition text capped; compact subagent catalog | 2 | `meerai-cli/src/main.rs`, `meerai-agents/src/subagent.rs` |
+| R15 | Cache-safe compaction reuses parent prefix | 2 | `multi_turn_agent/compaction.rs` |
+| R16 | Arguments coerced to schema before dispatch | 5 | `meerai-core/src/lenient.rs`, `multi_turn_agent/tools.rs` |
+| R17 | Projection cached by event count and policy | 5 | `multi_turn_agent/mod.rs` |
+| R18 | Rejected calls get schema-based repair hint | 6 | `meerai-tools` / `multi_turn_agent/tools.rs` |
+| R19 | `recovery_model` selects and restores model | 6 | `meerai-common/src/settings.rs`, `multi_turn_agent/worker.rs` |
+| R20 | Edit-anchor repair or candidate reporting | 6 | `meerai-tools/src/code/edit_file.rs` |
+
+**Additive/public contract changes shipped:** `Usage.cache_creation_tokens` (updated TUI fold, headless NDJSON, replay), `ProjectionPolicy.clear_old_tool_results`, `run_compaction -> Result<bool, TurnError>`, `meerai_core::lenient::coerce_to_schema`, `ContextSettings.{recovery_model, rollback_on_verify_failure}`, and `Session::event_count`.
+
+### 4.6 Open questions
+
+| # | Question | What settles it |
+| --- | --- | --- |
+| 1 | Token cost of default tool schemas? | Serialize, count, compare with provider-reported prompt tokens |
+| 2 | Do default routes cache implicitly today? | One live turn with cached-token logging enabled |
+| 3 | Minimal sufficient system read prefixes for `python3`/`node` under Seatbelt/bwrap? | Smoke matrix on macOS (pyenv/Homebrew/system Python, nvm/Homebrew Node) and Linux |
+
+Previously open items now resolved: assistant text stays beside tool calls; `verbatim_window_turns` drives clearing; live cancel gap closed (Q5); `sac-run_script` warns by default with opt-in fail-closed; dead `BreakerAction::ContinueOnce` and unconsumed `SandboxPolicy::ReadOnly.readable_roots` removed.

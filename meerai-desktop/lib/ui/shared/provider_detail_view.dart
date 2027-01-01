@@ -8,8 +8,6 @@ import '../widgets/app_divider.dart';
 import '../widgets/field.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
-import 'llama_server_controls.dart';
-import 'mlx_server_controls.dart';
 import 'provider_extension_editor.dart';
 import 'provider_vault_panel.dart' show ProviderVaultAdapter;
 import 'provider_model_controls.dart';
@@ -46,6 +44,7 @@ Widget buildProviderDetailView(
   required Future<void> Function(String?) onStartMlx,
   required VoidCallback onStopMlx,
   required VoidCallback? onOpenHfModels,
+  VoidCallback? onOpenLocalServers,
   required VoidCallback onRefreshHfModels,
   required VoidCallback onStartOAuth,
   required VoidCallback onCompleteOAuth,
@@ -149,29 +148,43 @@ Widget buildProviderDetailView(
       ),
       const SizedBox(height: AppSpacing.xl),
       if (selected.id == 'mlx' && adapter.loadMlxServerStatus != null) ...[
-        MlxServerControlsCard(
-          status: mlxStatus,
-          busy: busy,
+        _LocalServerStatusStrip(
+          title: 'mlx_lm.server',
+          running: mlxStatus?.isRunning == true,
+          statusLabel: switch (mlxStatus?.state) {
+            'running_managed' =>
+              mlxStatus?.pid != null
+                  ? 'Running · pid ${mlxStatus!.pid}'
+                  : 'Running',
+            'running_external' => 'Running (external)',
+            'starting' => 'Starting…',
+            'failed' => 'Failed',
+            _ => 'Stopped',
+          },
+          detail: mlxStatus?.model ?? mlxStatus?.baseUrl,
           onRefresh: onRefreshMlx,
-          onStart: adapter.startMlxServer != null ? onStartMlx : null,
-          onStop: adapter.stopMlxServer != null ? onStopMlx : null,
-          onOpenHfModels: onOpenHfModels,
+          onManage: onOpenLocalServers,
         ),
         const SizedBox(height: AppSpacing.lg),
       ],
       if (selected.id == 'llama-cpp' &&
           adapter.loadLlamaServerStatus != null) ...[
-        LlamaServerControlsCard(
-          status: llamaStatus,
-          busy: busy,
+        _LocalServerStatusStrip(
+          title: 'llama-server',
+          running: llamaStatus?.isRunning == true,
+          statusLabel: switch (llamaStatus?.state) {
+            'running_managed' =>
+              llamaStatus?.pid != null
+                  ? 'Running · pid ${llamaStatus!.pid}'
+                  : 'Running',
+            'running_external' => 'Running (external)',
+            'starting' => 'Starting…',
+            'failed' => 'Failed',
+            _ => 'Stopped',
+          },
+          detail: llamaStatus?.baseUrl,
           onRefresh: onRefreshLlama,
-          onStart: adapter.startLlamaServer != null ? onStartLlama : null,
-          onStop: adapter.stopLlamaServer != null ? onStopLlama : null,
-          onOpenConfig: adapter.loadLlamaServerConfig != null
-              ? onOpenLlamaConfig
-              : null,
-          onCleanCache: adapter.cleanLlamaServerCache,
-          onOpenHfModels: onOpenHfModels,
+          onManage: onOpenLocalServers,
         ),
         const SizedBox(height: AppSpacing.lg),
       ],
@@ -482,4 +495,93 @@ Widget buildProviderDetailView(
       ),
     ],
   );
+}
+
+class _LocalServerStatusStrip extends StatelessWidget {
+  const _LocalServerStatusStrip({
+    required this.title,
+    required this.running,
+    required this.statusLabel,
+    this.detail,
+    this.onRefresh,
+    this.onManage,
+  });
+
+  final String title;
+  final bool running;
+  final String statusLabel;
+  final String? detail;
+  final VoidCallback? onRefresh;
+  final VoidCallback? onManage;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.border),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Icon(
+                Icons.dns_outlined,
+                size: 15,
+                color: running ? colors.success : colors.mutedForeground,
+              ),
+              Text(title, style: AppTypography.controlLabel(colors.foreground)),
+              StatusBadge(
+                label: statusLabel,
+                tone: running ? AppTone.success : AppTone.neutral,
+              ),
+              if (detail != null && detail!.isNotEmpty)
+                Text(
+                  detail!,
+                  style: AppTypography.monoStyle(
+                    12.0,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (onRefresh != null)
+                IconButton(
+                  tooltip: 'Refresh status',
+                  constraints: const BoxConstraints.tightFor(
+                    width: AppControlSize.compact,
+                    height: AppControlSize.compact,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: onRefresh,
+                  icon: const Icon(Icons.refresh, size: 15),
+                ),
+              if (onManage != null)
+                OutlinedButton.icon(
+                  key: const Key('provider-open-local-servers'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: onManage,
+                  icon: const Icon(Icons.tune_outlined, size: 14),
+                  label: const Text('Local Servers'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

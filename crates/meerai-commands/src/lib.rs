@@ -277,6 +277,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     both(
         CommandGroup::Model,
+        "/servers",
+        "",
+        "Manage shared local model servers (llama-server, MLX)",
+        false,
+    ),
+    both(
+        CommandGroup::Model,
         "/effort",
         "[low|medium|high|xhigh|max]",
         "Set reasoning effort, or open the sampling panel with no argument",

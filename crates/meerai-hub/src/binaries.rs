@@ -10,7 +10,12 @@ use crate::error::HubError;
 use crate::runner::HubRunner;
 
 pub const HUB_BINARY_IDS: &[&str] = host_bin::HUB_BINARY_IDS;
-pub const HUB_GITIGNORE_ENTRIES: &[&str] = &[".meerai/artifacts/", ".meerai/bin/", ".meerai/tmp/"];
+pub const HUB_GITIGNORE_ENTRIES: &[&str] = &[
+    ".meerai/artifacts/",
+    ".meerai/bin/",
+    ".meerai/cache/",
+    ".meerai/tmp/",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api/protocol_models.dart';
+import '../config/desktop_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../theme/app_theme.dart';
 import '../ui/widgets/confirm_dialog.dart';
@@ -107,7 +108,9 @@ class NotificationsCenterDialog extends StatelessWidget {
                           title: agentCount == 1
                               ? '1 Agent request waiting'
                               : '$agentCount Agent requests waiting',
-                          subtitle: _agentSubtitle(chrome),
+                          subtitle:
+                              chrome.attentionDetailFor(DesktopAppMode.agent) ??
+                              'Review pending approval or question in Agent.',
                           unread: true,
                           onTap: () {
                             Navigator.of(context).pop();
@@ -122,7 +125,11 @@ class NotificationsCenterDialog extends StatelessWidget {
                           title: studioPending == 1
                               ? '1 Studio item needs review'
                               : '$studioPending Studio items need review',
-                          subtitle: _studioSubtitle(chrome),
+                          subtitle:
+                              chrome.attentionDetailFor(
+                                DesktopAppMode.studio,
+                              ) ??
+                              'Open Review in Studio.',
                           unread: true,
                           onTap: () {
                             Navigator.of(context).pop();
@@ -136,7 +143,9 @@ class NotificationsCenterDialog extends StatelessWidget {
                           title: hubPending == 1
                               ? '1 Hub item needs review'
                               : '$hubPending Hub items need review',
-                          subtitle: _hubSubtitle(chrome),
+                          subtitle:
+                              chrome.attentionDetailFor(DesktopAppMode.hub) ??
+                              'Open Needs Review in Hub.',
                           unread: true,
                           onTap: () {
                             Navigator.of(context).pop();
@@ -183,127 +192,6 @@ class NotificationsCenterDialog extends StatelessWidget {
         );
       },
     );
-  }
-
-  static String _plural(int count, String singular, [String? plural]) =>
-      count == 1 ? '1 $singular' : '$count ${plural ?? '${singular}s'}';
-
-  static String _agentSubtitle(ShellChromeState chrome) {
-    final approvals = chrome.agentPendingApprovals;
-    final questions = chrome.agentPendingQuestions;
-    final waiting = chrome.agentWaitingSessions;
-    if (approvals.length + questions.length == 1 && waiting.length <= 1) {
-      if (approvals.isNotEmpty) {
-        final title = approvals.first.title.trim();
-        if (title.isNotEmpty) return 'Approve: $title';
-      }
-      if (questions.isNotEmpty) {
-        final header = questions.first.questions.isNotEmpty
-            ? questions.first.questions.first.header.trim()
-            : '';
-        if (header.isNotEmpty) return 'Question: $header';
-      }
-    }
-    final parts = <String>[
-      if (approvals.isNotEmpty) _plural(approvals.length, 'approval'),
-      if (questions.isNotEmpty) _plural(questions.length, 'question'),
-    ];
-    if (parts.isNotEmpty) {
-      if (waiting.length > 1) {
-        parts.add(_plural(waiting.length, 'session'));
-      }
-      return parts.join(' · ');
-    }
-    if (waiting.isNotEmpty) {
-      final firstTitle = waiting.first.title?.trim() ?? '';
-      if (firstTitle.isNotEmpty) return firstTitle;
-      return _plural(waiting.length, 'session');
-    }
-    return 'Review pending approval or question in Agent.';
-  }
-
-  static String _studioSubtitle(ShellChromeState chrome) {
-    final nr = chrome.studioNeedsReview;
-    if (nr == null) return 'Open Review in Studio.';
-    final crCount = nr.changeRequests.isNotEmpty
-        ? nr.changeRequests.length
-        : nr.changeRequestsInReview.length;
-    if (nr.totalCount == 1) {
-      if (nr.changeRequests.isNotEmpty) {
-        final cr = nr.changeRequests.first;
-        return cr.issueKey.isNotEmpty
-            ? '${cr.issueKey} · ${cr.title}'
-            : cr.title;
-      }
-      if (nr.approvals.isNotEmpty) {
-        final a = nr.approvals.first;
-        return '${a.roleId} · ${a.toolName}';
-      }
-      if (nr.permissionRequests.isNotEmpty) {
-        final p = nr.permissionRequests.first;
-        return '${p.kind}: ${p.target}';
-      }
-      if (nr.questions.isNotEmpty) {
-        final q = nr.questions.first;
-        final header = q.questions.isNotEmpty
-            ? q.questions.first.header.trim()
-            : '';
-        return header.isNotEmpty
-            ? '${q.roleId} · $header'
-            : '${q.roleId} question';
-      }
-    }
-    final parts = <String>[
-      if (crCount > 0) _plural(crCount, 'change request'),
-      if (nr.approvals.isNotEmpty) _plural(nr.approvals.length, 'approval'),
-      if (nr.permissionRequests.isNotEmpty)
-        _plural(nr.permissionRequests.length, 'access request'),
-      if (nr.questions.isNotEmpty) _plural(nr.questions.length, 'question'),
-    ];
-    return parts.isNotEmpty ? parts.join(' · ') : 'Open Review in Studio.';
-  }
-
-  static String _hubSubtitle(ShellChromeState chrome) {
-    final inbox = chrome.hubInboxItems;
-    final perms = chrome.hubPermissionRequests;
-    final envs = chrome.hubEnvRequests;
-    final total = inbox.length + perms.length + envs.length;
-    if (total == 0) return 'Open Needs Review in Hub.';
-    if (total == 1) {
-      if (inbox.isNotEmpty) {
-        final item = inbox.first;
-        final title = item.title.trim().isNotEmpty
-            ? item.title.trim()
-            : (item.isQuestion ? 'Question waiting' : 'Approval waiting');
-        return item.agentName.isNotEmpty ? '${item.agentName} · $title' : title;
-      }
-      if (perms.isNotEmpty) {
-        final p = perms.first;
-        return '${p.kind}: ${p.target}';
-      }
-      if (envs.isNotEmpty) {
-        final e = envs.first;
-        return e.kind == 'request_access'
-            ? 'Secret access: ${e.key}'
-            : 'Secret needed: ${e.key}';
-      }
-    }
-    var approvals = 0;
-    var questions = 0;
-    for (final item in inbox) {
-      if (item.isQuestion) {
-        questions++;
-      } else {
-        approvals++;
-      }
-    }
-    final parts = <String>[
-      if (approvals > 0) _plural(approvals, 'approval'),
-      if (questions > 0) _plural(questions, 'question'),
-      if (perms.isNotEmpty) _plural(perms.length, 'access request'),
-      if (envs.isNotEmpty) _plural(envs.length, 'secret request'),
-    ];
-    return parts.isNotEmpty ? parts.join(' · ') : 'Open Needs Review in Hub.';
   }
 
   static String? _notificationMeta(

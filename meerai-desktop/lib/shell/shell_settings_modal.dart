@@ -24,6 +24,7 @@ import '../ui/plugins_tab.dart';
 import '../ui/settings_window.dart';
 import '../ui/shared/agent_settings_panel.dart';
 import '../ui/shared/hf_models_panel.dart';
+import '../ui/shared/local_servers_panel.dart';
 import '../ui/shared/profile_default_model_panel.dart';
 import '../ui/shared/provider_vault_panel.dart';
 import '../ui/status_logs_tab.dart';
@@ -47,6 +48,7 @@ enum SettingsSection {
   studioDefaults,
   studioProviders,
   studioMcpVault,
+  localServers,
   hfModels,
   access,
   plugins,
@@ -550,6 +552,25 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
         label: 'LOCAL MODELS',
         items: const [
           ModalNavEntry(
+            itemKey: Key('settings-nav-local-servers'),
+            icon: Icons.dns_outlined,
+            label: 'Local Servers',
+            keywords: [
+              'local',
+              'server',
+              'llama',
+              'llama-server',
+              'llama.cpp',
+              'mlx',
+              'models.ini',
+              'start',
+              'stop',
+              'logs',
+              'cache',
+            ],
+            value: SettingsSection.localServers,
+          ),
+          ModalNavEntry(
             itemKey: Key('settings-nav-hf-models'),
             icon: Icons.downloading_outlined,
             label: 'Hugging Face',
@@ -811,14 +832,10 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             adapter: ProviderVaultAdapter.agent(_agentClient),
             daemonRunning: controller.isRunning,
             pickDirectory: pickDir,
-            onOpenHfModels: () => showDialog<void>(
-              context: context,
-              builder: (_) => HfModelsDialog(
-                adapter: HfModelsAdapter.shared(_agentClient, hub: _hubClient),
-                daemonRunning: controller.isRunning,
-                pickDirectory: pickDir,
-              ),
-            ),
+            onOpenLocalServers: () =>
+                setState(() => _section = SettingsSection.localServers),
+            onOpenHfModels: () =>
+                setState(() => _section = SettingsSection.hfModels),
           ),
           SettingsSection.hubDefaults => ProfileDefaultModelPanel(
             key: const ValueKey('hub-defaults-view'),
@@ -839,20 +856,26 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             adapter: ProviderVaultAdapter.hub(_hubClient),
             daemonRunning: controller.isRunning,
             pickDirectory: pickDir,
-            onOpenHfModels: () => showDialog<void>(
-              context: context,
-              builder: (_) => HfModelsDialog(
-                adapter: HfModelsAdapter.shared(_agentClient, hub: _hubClient),
-                daemonRunning: controller.isRunning,
-                pickDirectory: pickDir,
-              ),
-            ),
+            onOpenLocalServers: () =>
+                setState(() => _section = SettingsSection.localServers),
+            onOpenHfModels: () =>
+                setState(() => _section = SettingsSection.hfModels),
+          ),
+          SettingsSection.localServers => LocalServersPanel.agent(
+            _agentClient,
+            key: const ValueKey('shared-local-servers-view'),
+            daemonRunning: controller.isRunning,
+            pickDirectory: pickDir,
+            onOpenHfModels: () =>
+                setState(() => _section = SettingsSection.hfModels),
           ),
           SettingsSection.hfModels => HfModelsPanel(
             key: const ValueKey('shared-hf-models-view'),
-            adapter: HfModelsAdapter.shared(_agentClient, hub: _hubClient),
+            adapter: HfModelsAdapter.shared(_agentClient),
             daemonRunning: controller.isRunning,
             pickDirectory: pickDir,
+            onOpenLocalServers: () =>
+                setState(() => _section = SettingsSection.localServers),
           ),
           SettingsSection.hubVault => HubEnvVaultView(
             client: _hubClient,
@@ -877,14 +900,10 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             adapter: ProviderVaultAdapter.studio(_studioClient),
             daemonRunning: controller.isRunning,
             pickDirectory: pickDir,
-            onOpenHfModels: () => showDialog<void>(
-              context: context,
-              builder: (_) => HfModelsDialog(
-                adapter: HfModelsAdapter.studio(_studioClient),
-                daemonRunning: controller.isRunning,
-                pickDirectory: pickDir,
-              ),
-            ),
+            onOpenLocalServers: () =>
+                setState(() => _section = SettingsSection.localServers),
+            onOpenHfModels: () =>
+                setState(() => _section = SettingsSection.hfModels),
           ),
           SettingsSection.studioMcpVault => StudioMcpVaultPanel(
             key: const ValueKey('studio-mcp-vault-view'),

@@ -587,16 +587,140 @@ impl AppState {
                 }
                 true
             }
+            ActiveModal::LocalServers {
+                mut selected,
+                return_to,
+            } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => match return_to {
+                        LocalServersReturn::ModelInput => self.open_model_input(),
+                        LocalServersReturn::None => self.modal = None,
+                    },
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        selected = selected.saturating_sub(1);
+                        self.modal = Some(ActiveModal::LocalServers {
+                            selected,
+                            return_to,
+                        });
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        selected = (selected + 1).min(1);
+                        self.modal = Some(ActiveModal::LocalServers {
+                            selected,
+                            return_to,
+                        });
+                    }
+                    KeyCode::Char('r') => {
+                        self.pending_session_actions
+                            .push(PendingSessionAction::LoadLlamaServerStatus);
+                        self.pending_session_actions
+                            .push(PendingSessionAction::LoadMlxServerStatus);
+                        self.status_notice = Some("Refreshing local server status...".to_string());
+                        self.modal = Some(ActiveModal::LocalServers {
+                            selected,
+                            return_to,
+                        });
+                    }
+                    KeyCode::Char('s') | KeyCode::Enter => {
+                        if selected == 0 {
+                            if !self.llama_server_busy {
+                                match self.llama_server_status.as_ref().map(|s| s.state) {
+                                    Some(
+                                        meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
+                                    ) => {
+                                        self.modal = Some(ActiveModal::LlamaServerStopConfirm);
+                                        return true;
+                                    }
+                                    Some(
+                                        meerai_common::llama_cpp::LlamaServerRunState::RunningExternal,
+                                    ) => {
+                                        self.status_notice = Some(
+                                            "llama-server is running externally; stop it in its own terminal"
+                                                .to_string(),
+                                        );
+                                    }
+                                    _ => {
+                                        self.llama_server_busy = true;
+                                        self.pending_session_actions
+                                            .push(PendingSessionAction::StartLlamaServer);
+                                        self.status_notice =
+                                            Some("Starting llama-server...".to_string());
+                                    }
+                                }
+                            }
+                        } else if !self.mlx_server_busy {
+                            match self.mlx_server_status.as_ref().map(|s| s.state) {
+                                Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
+                                    self.modal = Some(ActiveModal::MlxServerStopConfirm);
+                                    return true;
+                                }
+                                Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
+                                    self.status_notice = Some(
+                                        "mlx_lm.server is running externally; stop it in its own terminal"
+                                            .to_string(),
+                                    );
+                                }
+                                _ => {
+                                    self.mlx_server_busy = true;
+                                    self.pending_session_actions
+                                        .push(PendingSessionAction::StartMlxServer { model: None });
+                                    self.status_notice =
+                                        Some("Starting mlx_lm.server...".to_string());
+                                }
+                            }
+                        }
+                        self.modal = Some(ActiveModal::LocalServers {
+                            selected,
+                            return_to,
+                        });
+                    }
+                    KeyCode::Char('l') => {
+                        if selected == 0 {
+                            self.pending_session_actions
+                                .push(PendingSessionAction::LoadLlamaServerStatus);
+                            self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
+                        } else {
+                            self.pending_session_actions
+                                .push(PendingSessionAction::LoadMlxServerStatus);
+                            self.modal = Some(ActiveModal::MlxServerLogs { scroll: usize::MAX });
+                        }
+                    }
+                    KeyCode::Char('c') if selected == 0 => {
+                        let existing = self
+                            .llama_server_status
+                            .as_ref()
+                            .and_then(|s| s.cache_dir_override.clone())
+                            .unwrap_or_default();
+                        self.modal = Some(ActiveModal::LlamaServerCacheInput {
+                            input: TextInput::new(existing),
+                            error: None,
+                        });
+                    }
+                    KeyCode::Char('d') if selected == 0 => {
+                        self.modal = Some(ActiveModal::LlamaServerCacheCleanConfirm);
+                    }
+                    KeyCode::Char('f') => {
+                        self.open_hf_models(None, HfModalReturn::None);
+                    }
+                    _ => {
+                        self.modal = Some(ActiveModal::LocalServers {
+                            selected,
+                            return_to,
+                        });
+                    }
+                }
+                true
+            }
             ActiveModal::LlamaServerStopConfirm => {
                 match key.code {
                     KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                         self.llama_server_busy = true;
                         self.pending_session_actions
                             .push(PendingSessionAction::StopLlamaServer);
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     _ => {
                         self.modal = Some(ActiveModal::LlamaServerStopConfirm);
@@ -610,10 +734,10 @@ impl AppState {
                         self.mlx_server_busy = true;
                         self.pending_session_actions
                             .push(PendingSessionAction::StopMlxServer);
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     _ => {
                         self.modal = Some(ActiveModal::MlxServerStopConfirm);
@@ -629,7 +753,7 @@ impl AppState {
                     .unwrap_or(0);
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Char('r') => {
                         self.pending_session_actions
@@ -664,7 +788,7 @@ impl AppState {
                     .unwrap_or(0);
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
-                        self.open_model_input();
+                        self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Char('r') => {
                         self.pending_session_actions
@@ -1282,101 +1406,15 @@ impl AppState {
                             self.status_notice = Some(format!("Probing {provider}..."));
                         }
                     }
-                    KeyCode::Char('f') if has_ctrl => {
-                        self.open_hf_models(None, HfModalReturn::ModelInput);
+                    KeyCode::Char('l')
+                        if has_ctrl
+                            && matches!(
+                                self.tab().active_provider.as_str(),
+                                "llama-cpp" | "mlx"
+                            ) =>
+                    {
+                        self.open_local_servers(LocalServersReturn::ModelInput);
                         return true;
-                    }
-                    KeyCode::Char('l') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
-                        self.pending_session_actions
-                            .push(PendingSessionAction::LoadLlamaServerStatus);
-                        self.modal = Some(ActiveModal::LlamaServerLogs { scroll: usize::MAX });
-                        return true;
-                    }
-                    KeyCode::Char('l') if has_ctrl && self.tab().active_provider == "mlx" => {
-                        self.pending_session_actions
-                            .push(PendingSessionAction::LoadMlxServerStatus);
-                        self.modal = Some(ActiveModal::MlxServerLogs { scroll: usize::MAX });
-                        return true;
-                    }
-                    KeyCode::Char('s') if has_ctrl && self.tab().active_provider == "mlx" => {
-                        if !self.mlx_server_busy {
-                            match self.mlx_server_status.as_ref().map(|s| s.state) {
-                                Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
-                                    self.modal = Some(ActiveModal::MlxServerStopConfirm);
-                                    return true;
-                                }
-                                Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
-                                    self.status_notice = Some(
-                                        "mlx_lm.server is running externally; stop it in its own terminal"
-                                            .to_string(),
-                                    );
-                                }
-                                _ => {
-                                    let model = highlighted.clone().or_else(|| {
-                                        let typed = input.trim();
-                                        (!typed.is_empty()).then(|| typed.to_string())
-                                    });
-                                    self.mlx_server_busy = true;
-                                    self.pending_session_actions
-                                        .push(PendingSessionAction::StartMlxServer { model });
-                                    self.status_notice =
-                                        Some("Starting mlx_lm.server...".to_string());
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Char('s') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
-                        if !self.llama_server_busy {
-                            match self.llama_server_status.as_ref().map(|s| s.state) {
-                                Some(
-                                    meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
-                                ) => {
-                                    self.modal = Some(ActiveModal::LlamaServerStopConfirm);
-                                    return true;
-                                }
-                                Some(
-                                    meerai_common::llama_cpp::LlamaServerRunState::RunningExternal,
-                                ) => {
-                                    self.status_notice = Some(
-                                        "llama-server is running externally; stop it in its own terminal"
-                                            .to_string(),
-                                    );
-                                }
-                                _ => {
-                                    self.llama_server_busy = true;
-                                    self.pending_session_actions
-                                        .push(PendingSessionAction::StartLlamaServer);
-                                    self.status_notice =
-                                        Some("Starting llama-server...".to_string());
-                                }
-                            }
-                        }
-                    }
-                    KeyCode::Char('a') if has_ctrl && self.tab().active_provider == "llama-cpp" => {
-                        let target = highlighted.clone().or_else(|| {
-                            let typed = input.trim();
-                            (!typed.is_empty()).then(|| typed.to_string())
-                        });
-                        if let Some(model_id) = target {
-                            let ctx = meerai_common::providers::parse_context_window_tokens(
-                                context_window.trim(),
-                            )
-                            .ok()
-                            .flatten();
-                            self.pending_session_actions.push(
-                                PendingSessionAction::UpsertLlamaServerModel {
-                                    preset: meerai_common::llama_cpp::LlamaCppModelPreset {
-                                        id: model_id.clone(),
-                                        ctx_size: ctx,
-                                        ..Default::default()
-                                    },
-                                },
-                            );
-                            self.status_notice =
-                                Some(format!("Saving '{model_id}' to models.ini..."));
-                        } else {
-                            error = Some("Type or select a model id first".to_string());
-                        }
                     }
                     KeyCode::Char('d') if has_ctrl && !editing_context => {
                         let target = highlighted.clone().or_else(|| {

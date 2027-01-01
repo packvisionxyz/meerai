@@ -2426,10 +2426,6 @@ pub struct StudioTicketCommitDto {
     pub committed_at_ms: i64,
 }
 
-fn default_true_bool() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioRequirementBlockerDto {
@@ -2834,22 +2830,6 @@ pub struct RetryStudioCrSubtaskRequest {
 pub struct RetryStudioCrSubtaskResponse {
     pub change_request: StudioChangeRequestDto,
     pub subtask: StudioCrSubtaskDto,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudioBlockerReviewResponse {
-    pub change_request: StudioChangeRequestDto,
-    #[serde(default = "default_true_bool")]
-    pub feasible: bool,
-    #[serde(default)]
-    pub linked_blockers: Vec<String>,
-    #[serde(default)]
-    pub suggested_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub added_requirement_blockers: Vec<StudioRequirementBlockerDto>,
-    pub reviewed_by: String,
-    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

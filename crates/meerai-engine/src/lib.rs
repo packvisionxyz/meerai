@@ -26,7 +26,8 @@ pub use host::{
 #[cfg(feature = "hub")]
 pub use hub::{HubBootConfig, HubRuntime, boot_hub_runtime};
 pub use runtime::{
-    ProfileBootConfig, ProfileRuntime, boot_profile_runtime, open_profile_store_and_secrets,
+    ProfileBootConfig, ProfileRuntime, SharedLocalModels, boot_profile_runtime,
+    open_profile_store_and_secrets,
 };
 pub use streamer::ProviderStreamer;
 #[cfg(feature = "studio")]

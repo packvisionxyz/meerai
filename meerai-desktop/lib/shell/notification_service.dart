@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../config/desktop_config.dart';
+
 abstract interface class DesktopNotificationService {
   Future<void> show({
     required String title,
@@ -151,33 +153,51 @@ class AttentionNotifier {
   AttentionNotifier({
     required this.service,
     this.onOpenAttention,
+    this.onOpenMode,
     bool initiallyFocused = true,
   }) : _windowFocused = initiallyFocused;
 
   final DesktopNotificationService service;
   final void Function()? onOpenAttention;
+  final void Function(DesktopAppMode mode)? onOpenMode;
 
   bool _windowFocused;
-  int _lastPendingCount = 0;
+  final Map<DesktopAppMode, int> _lastPendingCounts = {};
 
   bool get isWindowFocused => _windowFocused;
-  int get lastPendingCount => _lastPendingCount;
+  int get lastPendingCount => pendingCountFor(DesktopAppMode.hub);
+  int pendingCountFor(DesktopAppMode mode) => _lastPendingCounts[mode] ?? 0;
 
   void setWindowFocused(bool focused) {
     _windowFocused = focused;
   }
 
   void updatePendingCount(int count, {String? detail}) {
-    final previous = _lastPendingCount;
-    _lastPendingCount = count;
+    updateModePending(DesktopAppMode.hub, count, detail: detail);
+  }
+
+  void updateModePending(
+    DesktopAppMode mode,
+    int count, {
+    String? detail,
+    void Function()? onTap,
+  }) {
+    final previous = pendingCountFor(mode);
+    _lastPendingCounts[mode] = count;
     if (count > previous && !_windowFocused) {
-      final body = detail != null && detail.trim().isNotEmpty
-          ? detail.trim()
+      final trimmedDetail = detail?.trim();
+      final body = (trimmedDetail != null && trimmedDetail.isNotEmpty)
+          ? trimmedDetail
           : count == 1
-          ? '1 Hub item needs your attention.'
-          : '$count Hub items need your attention.';
+          ? '1 ${mode.label} item needs your attention.'
+          : '$count ${mode.label} items need your attention.';
+      final tap =
+          onTap ??
+          (onOpenMode != null
+              ? () => onOpenMode!(mode)
+              : (mode == DesktopAppMode.hub ? onOpenAttention : null));
       unawaited(
-        service.show(title: 'Meerai Hub', body: body, onTap: onOpenAttention),
+        service.show(title: 'Meerai ${mode.label}', body: body, onTap: tap),
       );
     }
   }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/local_servers_panel.dart';
 import '../../../ui/shared/provider_model_controls.dart';
 import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/app_card.dart';
@@ -1048,16 +1049,21 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
   late String _approvalMode;
   late String _toolProfile;
   late final Set<String> _selectedMcps;
-  late final TextEditingController _customModelCtrl;
   late final TextEditingController _customMcpCtrl;
   late final TextEditingController _maxCostCtrl;
+  ProvidersCatalog? _catalog;
+  LlamaServerStatus? _llamaStatus;
+  MlxServerStatus? _mlxStatus;
+  bool _probing = false;
   bool _saving = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _catalog = widget.catalog;
     _provider = widget.worker.provider ?? '';
+    _model = widget.worker.model ?? '';
     _effort = widget.worker.effort ?? '';
     _acpPreset = widget.worker.acpPreset ?? '';
     _approvalMode = _normalizeApproval(widget.worker.approvalMode);
@@ -1077,15 +1083,62 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
           ? widget.worker.mcpServers.join(', ')
           : extraMcps.join(', '),
     );
-    final existingModel = widget.worker.model ?? '';
-    final matchingIds = _modelsFor(_provider).map((m) => m.id).toSet();
-    if (existingModel.isEmpty || matchingIds.contains(existingModel)) {
-      _model = existingModel;
-      _customModelCtrl = TextEditingController();
-    } else {
-      _model = '';
-      _customModelCtrl = TextEditingController(text: existingModel);
+    if (_provider == 'llama-cpp' || _provider == 'mlx') {
+      unawaited(_refreshLocalServerStatus());
     }
+  }
+
+  Future<void> _refreshLocalServerStatus() async {
+    try {
+      if (_provider == 'llama-cpp') {
+        final s = await widget.client.fetchLlamaServerStatus();
+        if (mounted) setState(() => _llamaStatus = s);
+      } else if (_provider == 'mlx') {
+        final s = await widget.client.fetchMlxServerStatus();
+        if (mounted) setState(() => _mlxStatus = s);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _probeLocalProvider() async {
+    if (_probing || _provider.isEmpty) return;
+    setState(() {
+      _probing = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.client.probeProviderModels(_provider);
+      if (!mounted) return;
+      setState(() {
+        if (res.providers.providers.isNotEmpty) {
+          _catalog = res.providers;
+        }
+        if (!res.reachable) {
+          _error = res.error ?? '$_provider is not reachable.';
+        }
+      });
+      await _refreshLocalServerStatus();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  Future<void> _openLocalServers() async {
+    await showLocalServersDialog(
+      context,
+      api: widget.client,
+      onCatalogUpdated: (updated) {
+        if (mounted) setState(() => _catalog = updated);
+      },
+    );
+    if (!mounted) return;
+    await _refreshLocalServerStatus();
+    try {
+      final next = await widget.client.fetchProvidersCatalog();
+      if (mounted) setState(() => _catalog = next);
+    } catch (_) {}
   }
 
   String _normalizeApproval(String raw) {
@@ -1104,23 +1157,19 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
 
   @override
   void dispose() {
-    _customModelCtrl.dispose();
     _customMcpCtrl.dispose();
     _maxCostCtrl.dispose();
     super.dispose();
   }
 
   List<ModelItem> _modelsFor(String providerId) {
-    final all = widget.catalog?.models ?? const <ModelItem>[];
+    final all = _catalog?.models ?? const <ModelItem>[];
     if (providerId.isEmpty) return all;
     return all.where((m) => m.provider == providerId).toList(growable: false);
   }
 
   Future<void> _save() async {
-    final customModel = _customModelCtrl.text.trim();
-    final effectiveModel = customModel.isNotEmpty
-        ? customModel
-        : (_model.isEmpty ? null : _model);
+    final effectiveModel = _model.trim().isEmpty ? null : _model.trim();
     final costRaw = _maxCostCtrl.text.trim();
     double? maxCostUsd;
     if (costRaw.isNotEmpty) {
@@ -1177,7 +1226,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final providers = widget.catalog?.providers ?? const <ProviderSummary>[];
+    final providers = _catalog?.providers ?? const <ProviderSummary>[];
     final models = _modelsFor(_provider);
     final hasProjectProvider =
         widget.manifest?.defaultProvider?.isNotEmpty == true;
@@ -1188,17 +1237,17 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
         : 'Studio default';
     final inheritedProviderId = hasProjectProvider
         ? widget.manifest!.defaultProvider!
-        : (widget.catalog?.defaultProvider ?? '');
+        : (_catalog?.defaultProvider ?? '');
     final inheritedProviderName = providerDisplayName(
-      widget.catalog,
+      _catalog,
       inheritedProviderId,
     );
     final inheritedModelId = hasProjectModel
         ? widget.manifest!.defaultModel!
-        : (widget.catalog?.defaultModel ?? '');
+        : (_catalog?.defaultModel ?? '');
     final inheritedEffort = hasProjectEffort
         ? widget.manifest!.defaultEffort
-        : widget.catalog?.defaultEffort;
+        : _catalog?.defaultEffort;
     ProviderSummary? selectedProvider;
     if (_provider.isNotEmpty) {
       for (final p in providers) {
@@ -1211,26 +1260,46 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
     final effectiveProviderId = _provider.isNotEmpty
         ? _provider
         : inheritedProviderId;
-    final customModel = _customModelCtrl.text.trim();
-    final effectiveModelId = customModel.isNotEmpty
-        ? customModel
-        : (_model.isNotEmpty
-              ? _model
-              : (_provider.isNotEmpty
-                    ? (selectedProvider?.defaultModel ?? '')
-                    : inheritedModelId));
+    final effectiveModelId = _model.isNotEmpty
+        ? _model
+        : (_provider.isNotEmpty
+              ? (selectedProvider?.defaultModel ?? '')
+              : inheritedModelId);
     final effectiveEffort = _effort.isNotEmpty ? _effort : inheritedEffort;
     final hasOverride =
-        _provider.isNotEmpty ||
-        _model.isNotEmpty ||
-        customModel.isNotEmpty ||
-        _effort.isNotEmpty;
-    final modelEmptyLabel = _provider.isNotEmpty
-        ? formatInheritedOptionLabel(
-            'Provider default',
-            selectedProvider?.defaultModel,
-          )
-        : formatInheritedOptionLabel(inheritedSourceLabel, inheritedModelId);
+        _provider.isNotEmpty || _model.isNotEmpty || _effort.isNotEmpty;
+    final isLocalManaged = _provider == 'llama-cpp' || _provider == 'mlx';
+    final localRunning = _provider == 'llama-cpp'
+        ? _llamaStatus?.isRunning == true
+        : _mlxStatus?.isRunning == true;
+    final localStatusLabel = _provider == 'llama-cpp'
+        ? switch (_llamaStatus?.state) {
+            'running_managed' => 'Running',
+            'running_external' => 'Running (external)',
+            'starting' => 'Starting…',
+            'failed' => 'Failed',
+            _ => 'Not running',
+          }
+        : switch (_mlxStatus?.state) {
+            'running_managed' => 'Running',
+            'running_external' => 'Running (external)',
+            'starting' => 'Starting…',
+            'failed' => 'Failed',
+            _ => 'Not running',
+          };
+    final modelEmptyLabel = isLocalManaged && models.isEmpty
+        ? (localRunning
+              ? 'No models probed — click Probe'
+              : '$_provider not running — open Local Servers')
+        : (_provider.isNotEmpty
+              ? formatInheritedOptionLabel(
+                  'Provider default',
+                  selectedProvider?.defaultModel,
+                )
+              : formatInheritedOptionLabel(
+                  inheritedSourceLabel,
+                  inheritedModelId,
+                ));
     final providerOptions = <SelectOption<String>>[
       SelectOption(
         value: '',
@@ -1355,7 +1424,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
           ],
           if (_acpPreset.isEmpty) ...[
             EffectiveModelSummaryBar(
-              catalog: widget.catalog,
+              catalog: _catalog,
               effectiveProviderId: effectiveProviderId,
               effectiveModelId: effectiveModelId,
               effectiveEffort: effectiveEffort,
@@ -1367,7 +1436,6 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                       _provider = '';
                       _model = '';
                       _effort = '';
-                      _customModelCtrl.clear();
                     })
                   : null,
             ),
@@ -1383,9 +1451,74 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                     _provider = next ?? '';
                     _model = '';
                   });
+                  if (_provider == 'llama-cpp' || _provider == 'mlx') {
+                    unawaited(_refreshLocalServerStatus());
+                  }
                 },
               ),
             ),
+            if (isLocalManaged) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.card,
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.border),
+                ),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.dns_outlined,
+                          size: 14,
+                          color: localRunning
+                              ? colors.success
+                              : colors.mutedForeground,
+                        ),
+                        StatusBadge(
+                          label: localStatusLabel,
+                          tone: localRunning
+                              ? AppTone.success
+                              : AppTone.neutral,
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('studio-worker-config-probe'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _probing
+                              ? null
+                              : () => unawaited(_probeLocalProvider()),
+                          icon: const Icon(Icons.radar, size: 13),
+                          label: Text(_probing ? 'Probing…' : 'Probe'),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('studio-worker-config-local-servers'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: () => unawaited(_openLocalServers()),
+                          icon: const Icon(Icons.tune_outlined, size: 13),
+                          label: const Text('Local Servers'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             Field(
               label: 'Model',
@@ -1395,21 +1528,8 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                 value: _model,
                 emptyOptionLabel: modelEmptyLabel,
                 allowCustomValue: true,
-                hint: 'Search models…',
+                hint: 'Search or enter model ID…',
                 onChanged: (next) => setState(() => _model = next),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Field(
-              label: 'Custom model ID (optional override)',
-              child: TextField(
-                key: const Key('studio-worker-config-custom-model'),
-                controller: _customModelCtrl,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  hintText: 'Leave blank to use selected model',
-                  isDense: true,
-                ),
               ),
             ),
             const SizedBox(height: 12),

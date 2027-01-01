@@ -915,9 +915,9 @@ async fn main() -> Result<()> {
         hub_env_resolver_factory: None,
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
-        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
-        mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
-        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        local_models: Arc::new(meerai_engine::SharedLocalModels::new(
+            paths.config_dir.clone(),
+        )),
         probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
 

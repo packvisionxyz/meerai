@@ -273,6 +273,7 @@ class ProviderVaultDialog extends StatelessWidget {
     this.daemonRunning = true,
     this.onCatalogUpdated,
     this.onOpenHfModels,
+    this.onOpenLocalServers,
   });
 
   final ProviderVaultAdapter adapter;
@@ -280,6 +281,7 @@ class ProviderVaultDialog extends StatelessWidget {
   final bool daemonRunning;
   final ValueChanged<ProvidersCatalog>? onCatalogUpdated;
   final FutureOr<void> Function()? onOpenHfModels;
+  final VoidCallback? onOpenLocalServers;
 
   @override
   Widget build(BuildContext context) {
@@ -295,6 +297,7 @@ class ProviderVaultDialog extends StatelessWidget {
         onCatalogUpdated: onCatalogUpdated,
         showHeader: false,
         onOpenHfModels: onOpenHfModels,
+        onOpenLocalServers: onOpenLocalServers,
       ),
     );
   }
@@ -310,6 +313,7 @@ class ProviderVaultPanel extends StatefulWidget {
     this.showHeader = true,
     this.pickDirectory,
     this.onOpenHfModels,
+    this.onOpenLocalServers,
   });
 
   final ProviderVaultAdapter adapter;
@@ -319,6 +323,7 @@ class ProviderVaultPanel extends StatefulWidget {
   final bool showHeader;
   final PickDirectoryCallback? pickDirectory;
   final FutureOr<void> Function()? onOpenHfModels;
+  final VoidCallback? onOpenLocalServers;
 
   @override
   State<ProviderVaultPanel> createState() => _ProviderVaultPanelState();
@@ -1475,6 +1480,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       onStartMlx: (m) => _startMlxServer(m),
       onStopMlx: () => unawaited(_stopMlxServer()),
       onOpenHfModels: widget.onOpenHfModels != null ? _openHfModels : null,
+      onOpenLocalServers: widget.onOpenLocalServers,
       onRefreshHfModels: () => unawaited(_refreshHfModels()),
       onStartOAuth: () => unawaited(_startOAuth()),
       onCompleteOAuth: () => unawaited(_completeOAuth()),

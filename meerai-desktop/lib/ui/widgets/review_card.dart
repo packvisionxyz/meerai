@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
+import 'app_selection_area.dart';
 import 'status_badge.dart';
 
 enum ReviewCardActionStyle { primary, secondary, destructive, text }
@@ -95,31 +96,33 @@ class ReviewCard extends StatelessWidget {
               const SizedBox(width: 8),
             ],
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (hasTitle)
-                    Text(
-                      title!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        height: 1.3,
-                        fontWeight: FontWeight.w600,
-                        color: colors.foregroundStrong,
+              child: AppSelectionArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (hasTitle)
+                      Text(
+                        title!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
                       ),
-                    ),
-                  if (hasSubtitle) ...[
-                    if (hasTitle) const SizedBox(height: 2),
-                    Text(
-                      subtitle!,
-                      style: AppTypography.bodySecondary(
-                        colors.mutedForeground,
+                    if (hasSubtitle) ...[
+                      if (hasTitle) const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: AppTypography.bodySecondary(
+                          colors.mutedForeground,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
             if (headerTrailing != null) ...[
@@ -160,7 +163,7 @@ class ReviewCard extends StatelessWidget {
 
     if (body != null) {
       if (children.isNotEmpty) children.add(const SizedBox(height: 8));
-      children.add(body!);
+      children.add(AppSelectionArea(child: body!));
     }
 
     if (actions.isNotEmpty || trailingActions.isNotEmpty) {

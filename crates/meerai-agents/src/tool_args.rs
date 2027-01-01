@@ -117,7 +117,7 @@ fn truncate_preview(text: &str) -> String {
     format!("{}...", &collapsed[..safe_end])
 }
 
-pub fn tool_target_preview(args: &str) -> Option<String> {
+pub fn tool_target_detail(args: &str) -> Option<String> {
     let value: Value = serde_json::from_str(args).ok()?;
     let path = first_string(&value, &PATH_KEYS).map(normalize_target_path);
     let query = first_string(&value, &QUERY_KEYS).map(str::to_string);
@@ -127,6 +127,12 @@ pub fn tool_target_preview(args: &str) -> Option<String> {
         (Some(q), None) => q,
         (None, None) => first_string(&value, &FALLBACK_PREVIEW_KEYS)?.to_string(),
     };
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub fn tool_target_preview(args: &str) -> Option<String> {
+    let raw = tool_target_detail(args)?;
     let preview = truncate_preview(&raw);
     (!preview.is_empty()).then_some(preview)
 }

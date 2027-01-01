@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
@@ -50,7 +51,19 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
   final Map<String, StudioCrDiffInfo> _loadedDiffs = {};
   final Set<String> _expandedDiffIds = {};
   final Set<String> _busyCrIds = {};
+  String? _copiedCrId;
   String? _error;
+
+  void _copyCrSummary(String crId, String text) {
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    if (!mounted) return;
+    setState(() => _copiedCrId = crId);
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (mounted && _copiedCrId == crId) {
+        setState(() => _copiedCrId = null);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -641,6 +654,22 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           },
           child: _buildMoreTrigger(colors, !busy),
         ),
+      if (summary.isNotEmpty)
+        IconButton(
+          key: Key('studio-needs-review-cr-copy-${cr.id}'),
+          tooltip: _copiedCrId == cr.id ? 'Copied' : 'Copy summary',
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+          padding: EdgeInsets.zero,
+          onPressed: () => _copyCrSummary(cr.id, summary),
+          icon: Icon(
+            _copiedCrId == cr.id ? Icons.check : Icons.copy_outlined,
+            size: 14.5,
+            color: _copiedCrId == cr.id
+                ? colors.success
+                : colors.mutedForeground,
+          ),
+        ),
       if (widget.onOpenBoard != null)
         TextButton(
           key: Key('studio-needs-review-cr-board-${cr.id}'),
@@ -676,8 +705,6 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                   if (summary.isNotEmpty)
                     Text(
                       summary,
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
                       style: AppTypography.bodySecondary(colors.foreground),
                     ),
                   if (expanded) ...[
@@ -734,6 +761,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
   }
 
   Widget _buildApprovalCard(StudioNeedsReviewApprovalInfo item) {
+    final outsidePath = extractOutsideWorkspacePath(item.summary);
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: SessionToolApprovalCard(
@@ -755,6 +783,14 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         detail: item.summary,
         effect: item.effect,
         headerTrailing: StatusBadge(label: item.roleId, tone: AppTone.neutral),
+        extraDenyPresets: [
+          DenyReasonPreset(
+            label: 'Escalate instead',
+            reason: outsidePath != null
+                ? 'Do not access $outsidePath. Stay inside the workspace and call studio_escalate for operator-only settings.'
+                : 'Do not run this action. Call studio_escalate for operator-only settings.',
+          ),
+        ],
         onAllowOnce: () => _decideApproval(item, 'accept'),
         onAllowTurn: () => _decideApproval(item, 'accept', scope: 'turn'),
         onAllowSession: () =>

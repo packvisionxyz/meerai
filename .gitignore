@@ -9,6 +9,7 @@ __pycache__/
 .verify-tree/
 
 .meerai/artifacts/
+.meerai/cache/
 .meerai/tmp/
 target/
 dist/

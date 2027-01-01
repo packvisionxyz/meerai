@@ -1582,24 +1582,15 @@ impl StudioEngine {
                     .unwrap_or(-1)
                     + 1
             });
-            let (issue_key, next_num) = if let Some(ref alias) = repo_alias {
-                let stored_next = *plan
-                    .repo_issue_numbers
-                    .get(alias)
-                    .unwrap_or(&DEFAULT_FIRST_ISSUE_NUMBER);
-                let min_after_existing =
-                    max_existing_issue_number_for_prefix(&plan, &repo_prefix).saturating_add(1);
-                let num = stored_next
-                    .max(DEFAULT_FIRST_ISSUE_NUMBER)
-                    .max(min_after_existing);
+            let num = max_existing_issue_number_for_prefix(&plan, &repo_prefix)
+                .saturating_add(1)
+                .max(DEFAULT_FIRST_ISSUE_NUMBER);
+            let issue_key = format!("{repo_prefix}-{num}");
+            if let Some(ref alias) = repo_alias {
                 plan.repo_issue_numbers.insert(alias.clone(), num + 1);
-                (format!("{repo_prefix}-{num}"), num)
             } else {
-                let num = plan.next_issue_number.max(DEFAULT_FIRST_ISSUE_NUMBER);
                 plan.next_issue_number = num + 1;
-                (format!("{repo_prefix}-{num}"), num)
-            };
-            let _ = next_num;
+            }
             let mut history = Vec::new();
             push_history(
                 &mut history,
@@ -2061,14 +2052,38 @@ impl StudioEngine {
         project_id: &str,
         id: &str,
     ) -> Result<bool, StudioError> {
-        let root = self.project_root_for_board(project_id)?;
+        let (root, primary_prefix) = self.project_root_and_prefix(project_id)?;
+        let repos = self.list_project_repos(project_id).unwrap_or_default();
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             let mut runtime = load_runtime_file(&root);
-            let before = plan.change_requests.len();
-            plan.change_requests.retain(|c| c.id != id);
-            if plan.change_requests.len() == before {
+            let Some(pos) = plan.change_requests.iter().position(|c| c.id == id) else {
                 return Ok(false);
+            };
+            let removed = plan.change_requests.remove(pos);
+            if let Some(alias) = removed.repo_alias {
+                let repo_prefix = repos
+                    .iter()
+                    .find(|r| r.alias == alias)
+                    .and_then(|r| r.issue_key_prefix.as_deref())
+                    .filter(|p| !p.trim().is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        meerai_studio_core::kernel::default_issue_key_prefix(&alias)
+                    });
+                let next_num = max_existing_issue_number_for_prefix(&plan, &repo_prefix)
+                    .saturating_add(1)
+                    .max(DEFAULT_FIRST_ISSUE_NUMBER);
+                if next_num == DEFAULT_FIRST_ISSUE_NUMBER {
+                    plan.repo_issue_numbers.remove(&alias);
+                } else {
+                    plan.repo_issue_numbers.insert(alias, next_num);
+                }
+            } else {
+                plan.next_issue_number =
+                    max_existing_issue_number_for_prefix(&plan, &primary_prefix)
+                        .saturating_add(1)
+                        .max(DEFAULT_FIRST_ISSUE_NUMBER);
             }
             save_plan_file(&root, &mut plan)?;
             save_runtime_file(&root, &plan, &mut runtime)?;

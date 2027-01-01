@@ -66,6 +66,7 @@ fn scan_snapshot(root: &Path, ignore_set: &GlobSet, include_trust_files: bool) -
             || rel_str.starts_with(".meerai/checkpoints/")
             || rel_str.starts_with(".meerai/worktrees/")
             || rel_str.starts_with(".meerai/bin/")
+            || rel_str.starts_with(".meerai/cache/")
             || rel_str.starts_with(".meerai/tmp/")
             || rel_str == ".meerai/board-runtime.json"
             || is_sensitive_rel_path(&rel_str)

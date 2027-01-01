@@ -463,10 +463,19 @@ fn collect_worktree_sensitive_paths(
     }
 }
 
+fn is_cache_envrc(path: &Path, cache_root: &Path) -> bool {
+    path.starts_with(cache_root)
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(".envrc"))
+}
+
 fn collect_workspace_sensitive_files(workspace_root: &Path, out: &mut SensitivePaths) {
     if !workspace_root.is_dir() {
         return;
     }
+    let cache_root = workspace_root.join(".meerai").join("cache");
     let walker = WalkBuilder::new(workspace_root)
         .hidden(false)
         .git_ignore(false)
@@ -488,7 +497,10 @@ fn collect_workspace_sensitive_files(workspace_root: &Path, out: &mut SensitiveP
             break;
         }
         let path = entry.path();
-        if entry.file_type().is_some_and(|ft| ft.is_file()) && is_sensitive_path(path) {
+        if entry.file_type().is_some_and(|ft| ft.is_file())
+            && is_sensitive_path(path)
+            && !is_cache_envrc(path, &cache_root)
+        {
             push_unique_path(&mut out.files, path.to_path_buf());
         }
     }
@@ -576,9 +588,9 @@ fn sandbox_cache_env(
     command: &WorldCommand,
     tmp_root: &Path,
 ) -> Vec<(&'static str, String)> {
-    if !matches!(policy, SandboxPolicy::WorkspaceWrite { .. }) {
+    let SandboxPolicy::WorkspaceWrite { workspace_root, .. } = policy else {
         return Vec::new();
-    }
+    };
     let mut env = Vec::new();
     for (key, subdir) in [
         ("UV_CACHE_DIR", "meerai-uv-cache"),
@@ -586,6 +598,17 @@ fn sandbox_cache_env(
     ] {
         if !command.injected_env.contains_key(key) {
             env.push((key, tmp_root.join(subdir).to_string_lossy().into_owned()));
+        }
+    }
+    let cache_root = workspace_root.join(".meerai").join("cache");
+    for (key, subdir) in [
+        ("CARGO_HOME", "cargo-home"),
+        ("NPM_CONFIG_CACHE", "npm"),
+        ("PIP_CACHE_DIR", "pip"),
+        ("GOMODCACHE", "gomod"),
+    ] {
+        if !command.injected_env.contains_key(key) {
+            env.push((key, cache_root.join(subdir).to_string_lossy().into_owned()));
         }
     }
     env
@@ -1326,5 +1349,53 @@ mod tests {
             )
         );
         assert!(profile.contains(".env"));
+    }
+
+    #[test]
+    fn workspace_cache_exempts_only_envrc_and_sets_package_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let cache_pkg = ws.join(".meerai/cache/cargo-home/registry/src/pkg");
+        let cache_envrc = cache_pkg.join(".envrc");
+        let cache_creds = ws.join(".meerai/cache/cargo-home/credentials.toml");
+        let root_envrc = ws.join(".envrc");
+        std::fs::create_dir_all(&cache_pkg).unwrap();
+        std::fs::write(&cache_envrc, "use flake\n").unwrap();
+        std::fs::write(&cache_creds, "[registry]\ntoken = \"secret\"\n").unwrap();
+        std::fs::write(&root_envrc, "export SECRET=1\n").unwrap();
+
+        let mut sensitive = SensitivePaths::default();
+        collect_workspace_sensitive_files(ws, &mut sensitive);
+        assert!(!sensitive.files.contains(&cache_envrc));
+        assert!(sensitive.files.contains(&cache_creds));
+        assert!(sensitive.files.contains(&root_envrc));
+
+        let policy = SandboxPolicy::WorkspaceWrite {
+            workspace_root: ws.to_path_buf(),
+            writable_roots: Vec::new(),
+            network: NetworkPolicy::Deny,
+        };
+        let env = sandbox_cache_env(
+            &policy,
+            &WorldCommand {
+                program: "sh".to_string(),
+                args: Vec::new(),
+                cwd: ws.to_path_buf(),
+                env_allowlist: None,
+                removed_env_vars: Vec::new(),
+                injected_env: std::collections::BTreeMap::new(),
+            },
+            ws,
+        );
+        let cache_root = ws.join(".meerai/cache");
+        for (key, subdir) in [
+            ("CARGO_HOME", "cargo-home"),
+            ("NPM_CONFIG_CACHE", "npm"),
+            ("PIP_CACHE_DIR", "pip"),
+            ("GOMODCACHE", "gomod"),
+        ] {
+            let expected = cache_root.join(subdir).to_string_lossy().into_owned();
+            assert!(env.contains(&(key, expected)));
+        }
     }
 }

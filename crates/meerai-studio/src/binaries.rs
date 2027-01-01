@@ -13,6 +13,7 @@ pub const STUDIO_PROJECT_TMP_REL_DIR: &str = host_bin::WORKSPACE_TMP_REL_DIR;
 const STUDIO_GITIGNORE_ENTRIES: &[&str] = &[
     ".meerai/artifacts/",
     ".meerai/bin/",
+    ".meerai/cache/",
     ".meerai/tmp/",
     ".meerai/board-runtime.json",
     ".meerai/worktrees/",

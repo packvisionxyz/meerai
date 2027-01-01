@@ -15,6 +15,7 @@ use crate::error::StudioError;
 pub(crate) const STUDIO_LOCAL_RUNTIME_IGNORES: &[&str] = &[
     ".meerai/artifacts/",
     ".meerai/bin/",
+    ".meerai/cache/",
     ".meerai/tmp/",
     ".meerai/board-runtime.json",
     ".meerai/checkpoints/",
@@ -34,6 +35,7 @@ const STUDIO_BASE_GITIGNORE: &str = "\
 !.env.example
 .meerai/artifacts/
 .meerai/bin/
+.meerai/cache/
 .meerai/tmp/
 .meerai/board-runtime.json
 .meerai/checkpoints/
@@ -57,7 +59,7 @@ pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Stu
 - `studio/renders/` — Turntable, viewport, browser probe, and video renders (gitignored except `.gitkeep` and `studio/renders/baseline/`).\n\
 - `studio/plan.json` — Git-tracked milestones, change requests, and subtasks.\n\
 - `studio/reviews.json` — Git-tracked anchored review pins and comments.\n\
-- `.meerai/` — Created on demand; gitignored local runtime (`artifacts/`, `bin/`, `tmp/`, `board-runtime.json`, `checkpoints/`, `worktrees/`) and workspace extensions (`mcp.json`, `tools/`, `skills/`, `hooks.json`).\n\
+- `.meerai/` — Created on demand; gitignored local runtime (`artifacts/`, `bin/`, `cache/`, `tmp/`, `board-runtime.json`, `checkpoints/`, `worktrees/`) and workspace extensions (`mcp.json`, `tools/`, `skills/`, `hooks.json`).\n\
 - `docs/WORKERS_GUIDE.md` — Per-worker LLM tier, optional MCP list, built-in skills, and customization steps.\n\
 - `docs/` — Project documentation and design notes.\n";
 
@@ -739,7 +741,7 @@ For Studio Director setup: call `studio_inspect_environment` to verify host tool
 ## Common Commands\n\n\
 {commands}\n\n\
 ## Git & Hygiene\n\n\
-- Never commit `.meerai/artifacts/`, `.meerai/bin/`, `.meerai/tmp/`, `.meerai/board-runtime.json`, `.meerai/checkpoints/`, `.meerai/worktrees/`, `.meerai/notifications.jsonc`, or transient `studio/renders/*` files.\n\
+- Never commit `.meerai/artifacts/`, `.meerai/bin/`, `.meerai/cache/`, `.meerai/tmp/`, `.meerai/board-runtime.json`, `.meerai/checkpoints/`, `.meerai/worktrees/`, `.meerai/notifications.jsonc`, or transient `studio/renders/*` files.\n\
 - Commit intentional visual baselines under `studio/renders/baseline/`.\n\
 - Use Conventional Commits: `<type>(<scope>): <description> ({prefix}-<N>)` for ticket work, or `<type>(<scope>): <description>` for standalone maintenance.\n",
         project_name = manifest.project_name,

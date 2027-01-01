@@ -31,6 +31,24 @@ use crate::host::{
 use crate::streamer::ProviderStreamer;
 use crate::toolsets::load_definitions_for_paths;
 
+pub struct SharedLocalModels {
+    pub config_dir: Option<PathBuf>,
+    pub llama_server: Arc<meerai_providers::llama_server::LlamaServerManager>,
+    pub mlx_server: Arc<meerai_providers::mlx_server::MlxServerManager>,
+    pub hf_download: Arc<meerai_providers::hf_download::HfDownloadManager>,
+}
+
+impl SharedLocalModels {
+    pub fn new(config_dir: Option<PathBuf>) -> Self {
+        Self {
+            config_dir,
+            llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+            mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
+            hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        }
+    }
+}
+
 pub struct ProfileBootConfig {
     pub profile: RuntimeProfile,
     pub paths: Option<RuntimePaths>,
@@ -42,6 +60,7 @@ pub struct ProfileBootConfig {
     pub launch_definitions: String,
     pub agent_model: Option<String>,
     pub shared_routing: Option<Arc<meerai_agents::RoutingCoordinator>>,
+    pub local_models: Option<Arc<SharedLocalModels>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
     pub studio_toolset_slot: Option<StudioToolsetSlot>,
     pub studio_env_resolver_slot: Option<crate::host::StudioEnvResolverSlot>,
@@ -276,9 +295,9 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         hub_env_resolver_factory: cfg.hub_env_resolver_factory,
         hub_network_resolver_factory: cfg.hub_network_resolver_factory,
         hub_secret_values_factory: cfg.hub_secret_values_factory,
-        llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
-        mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
-        hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+        local_models: cfg
+            .local_models
+            .unwrap_or_else(|| Arc::new(SharedLocalModels::new(paths.config_dir.clone()))),
         probed_load_states: Mutex::new(std::collections::HashMap::new()),
     });
 

@@ -220,6 +220,7 @@ impl AppState {
                         | ActiveModal::HfModelDeleteConfirm { .. }
                         | ActiveModal::LlamaPresetDeleteConfirm { .. }
                         | ActiveModal::UserMessageActions { .. }
+                        | ActiveModal::LocalServers { .. }
                         | ActiveModal::LlamaServerStopConfirm
                         | ActiveModal::LlamaServerLogs { .. }
                         | ActiveModal::MlxServerStopConfirm

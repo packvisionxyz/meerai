@@ -31,6 +31,12 @@ pub struct StudioBulkScheduleOutcome {
     pub skipped: Vec<String>,
 }
 
+struct CrRuntimeWork {
+    jobs: Vec<StudioGenerationJob>,
+    job_ids: Vec<String>,
+    thread_ids: Vec<String>,
+}
+
 pub fn unmet_cr_dependencies(
     all_crs: &[StudioChangeRequest],
     cr: &StudioChangeRequest,
@@ -637,348 +643,7 @@ fn truncate_for_prompt(raw: &str, max_bytes: usize) -> String {
     format!("{} [truncated]", &raw[..end])
 }
 
-#[derive(Clone, Debug)]
-pub struct StudioParsedRequirementBlocker {
-    pub kind: crate::board_store::StudioRequirementBlockerKind,
-    pub title: String,
-    pub detail: String,
-    pub suggested_action: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct StudioParsedBlockerReview {
-    pub feasible: bool,
-    pub depends_on: Vec<String>,
-    pub owned_paths: Vec<String>,
-    pub requirement_blockers: Vec<StudioParsedRequirementBlocker>,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct StudioCrBlockerReviewResult {
-    pub change_request: StudioChangeRequest,
-    pub feasible: bool,
-    pub linked_blockers: Vec<String>,
-    pub suggested_paths: Vec<String>,
-    pub added_requirement_blockers: Vec<crate::board_store::StudioRequirementBlocker>,
-    pub reviewed_by: String,
-    pub reason: String,
-}
-
-pub(crate) fn parse_blocker_review_json(raw: &str) -> Option<StudioParsedBlockerReview> {
-    let trimmed = raw.trim();
-    let start = trimmed.find('{')?;
-    let end = trimmed.rfind('}')?;
-    if end < start {
-        return None;
-    }
-    let slice = &trimmed[start..=end];
-    let val: serde_json::Value = serde_json::from_str(slice).ok()?;
-    let obj = val.as_object()?;
-    let feasible = obj
-        .get("feasible")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let depends_on = obj
-        .get("depends_on")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let owned_paths = obj
-        .get("owned_paths")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let requirement_blockers = obj
-        .get("requirement_blockers")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let bobj = item.as_object()?;
-                    let title = bobj.get("title")?.as_str()?.trim().to_string();
-                    if title.is_empty() {
-                        return None;
-                    }
-                    let kind = bobj
-                        .get("kind")
-                        .and_then(|v| v.as_str())
-                        .and_then(|s| {
-                            crate::board_store::StudioRequirementBlockerKind::parse(s).ok()
-                        })
-                        .unwrap_or(crate::board_store::StudioRequirementBlockerKind::Other);
-                    let detail = bobj
-                        .get("detail")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let suggested_action = bobj
-                        .get("suggested_action")
-                        .or_else(|| bobj.get("suggestedAction"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned);
-                    Some(StudioParsedRequirementBlocker {
-                        kind,
-                        title,
-                        detail,
-                        suggested_action,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let reason = obj
-        .get("reason")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    Some(StudioParsedBlockerReview {
-        feasible,
-        depends_on,
-        owned_paths,
-        requirement_blockers,
-        reason,
-    })
-}
-
-fn build_blocker_review_prompt(
-    cr: &StudioChangeRequest,
-    others: &[StudioChangeRequest],
-    readiness: &str,
-) -> String {
-    let mut lines = vec![
-        format!(
-            "Target ticket: {} ({}) — {}",
-            if cr.issue_key.is_empty() {
-                cr.id.as_str()
-            } else {
-                cr.issue_key.as_str()
-            },
-            cr.id,
-            cr.title
-        ),
-        format!("Brief: {}", truncate_chars(&cr.brief, 800)),
-    ];
-    if !cr.acceptance_criteria.is_empty() {
-        lines.push(format!(
-            "Acceptance criteria: {}",
-            cr.acceptance_criteria.join(" | ")
-        ));
-    }
-    if !cr.depends_on.is_empty() {
-        lines.push(format!("Existing depends_on: {}", cr.depends_on.join(", ")));
-    }
-    if !cr.owned_paths.is_empty() {
-        lines.push(format!(
-            "Existing owned_paths: {}",
-            cr.owned_paths.join(", ")
-        ));
-    }
-    if !cr.requirement_blockers.is_empty() {
-        let existing: Vec<String> = cr
-            .requirement_blockers
-            .iter()
-            .map(|b| format!("[{}:{}] {}", b.kind.as_str(), b.status.as_str(), b.title))
-            .collect();
-        lines.push(format!(
-            "Existing requirement_blockers: {}",
-            existing.join("; ")
-        ));
-    }
-    if !readiness.trim().is_empty() {
-        lines.push(format!("\nProject Readiness Snapshot:\n{readiness}"));
-    }
-    if others.is_empty() {
-        lines.push("\nExisting board tickets: none".to_string());
-    } else {
-        lines.push("\nExisting board tickets:".to_string());
-        for other in others.iter().take(40) {
-            let key = if other.issue_key.is_empty() {
-                other.id.as_str()
-            } else {
-                other.issue_key.as_str()
-            };
-            lines.push(format!(
-                "- {key} [status: {}, owned_paths: {}] {}: {}",
-                other.status.as_str(),
-                format_scope(&other.owned_paths),
-                other.title,
-                truncate_chars(&other.brief, 180)
-            ));
-        }
-    }
-    lines.join("\n")
-}
-
 impl StudioEngine {
-    pub fn spawn_ticket_blocker_review(&self, project_id: String, cr_id: String) {
-        if tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let engine = self.clone();
-        tokio::spawn(async move {
-            let _ = engine.review_ticket_blockers(&project_id, &cr_id).await;
-        });
-    }
-
-    pub async fn build_project_readiness_context(&self, project_id: &str) -> String {
-        let mut lines = Vec::new();
-        if let Ok(project) = self.get_project(project_id) {
-            let modules: Vec<&str> = project.modules.iter().map(|m| m.as_str()).collect();
-            lines.push(format!(
-                "- Project: {} (kind: {}, modules: {})",
-                project.name,
-                project.studio_kind.as_str(),
-                modules.join(", ")
-            ));
-            if let Ok(manifest_doc) = self.read_manifest(project_id) {
-                let runtime = manifest_doc
-                    .manifest
-                    .target_runtime
-                    .as_deref()
-                    .unwrap_or("none");
-                lines.push(format!("- Target runtime: {runtime}"));
-                let reqs = meerai_studio_core::kernel::starter_requirements(runtime);
-                if !reqs.is_empty() {
-                    let toolchains = self.probe_host_toolchains();
-                    let missing: Vec<String> = reqs
-                        .into_iter()
-                        .filter(|r| {
-                            !toolchains
-                                .iter()
-                                .any(|tc| tc.id == r.toolchain_id && tc.installed)
-                        })
-                        .map(|r| {
-                            let src = r.install_source.as_str();
-                            format!("{} ({src}): {}", r.label, r.install_hint)
-                        })
-                        .collect();
-                    if !missing.is_empty() {
-                        lines.push(format!(
-                            "- Missing starter toolchains: {}",
-                            missing.join("; ")
-                        ));
-                    }
-                }
-            }
-            if let Ok(net) = self.get_project_network_policy(project_id) {
-                lines.push(format!("- Network policy: {}", net.mode.as_str()));
-            }
-        }
-        if let Ok(bins) = self.list_project_binaries(project_id) {
-            let avail: Vec<String> = bins
-                .into_iter()
-                .map(|b| format!("{}={}", b.id, b.source.as_str()))
-                .collect();
-            lines.push(format!("- Curated binaries: {}", avail.join(", ")));
-        }
-        if let Ok(mcps) = self.list_mcp_catalog(Some(project_id), None).await {
-            let enabled: Vec<String> = mcps
-                .into_iter()
-                .filter(|m| m.enabled)
-                .map(|m| m.preset.id)
-                .collect();
-            lines.push(format!(
-                "- Enabled MCP servers: {}",
-                if enabled.is_empty() {
-                    "none".to_string()
-                } else {
-                    enabled.join(", ")
-                }
-            ));
-        }
-        if let Ok(providers) = self.list_media_providers() {
-            let mut mods: Vec<String> = providers
-                .into_iter()
-                .filter(|p| p.has_api_key)
-                .map(|p| p.modality)
-                .collect();
-            mods.sort();
-            mods.dedup();
-            lines.push(format!(
-                "- Configured media provider modalities: {}",
-                if mods.is_empty() {
-                    "none".to_string()
-                } else {
-                    mods.join(", ")
-                }
-            ));
-        }
-        if let Ok(assets) = self.list_assets(project_id, None) {
-            lines.push(format!("- Indexed assets count: {}", assets.len()));
-        }
-        if let Ok(repos) = self.list_project_repos(project_id)
-            && !repos.is_empty()
-        {
-            let repo_summary: Vec<String> = repos
-                .into_iter()
-                .map(|r| {
-                    let state = if r.bound && r.exists_on_disk {
-                        format!("bound:{}", r.access_mode.as_str())
-                    } else {
-                        "unmapped".to_string()
-                    };
-                    let pfx = r
-                        .issue_key_prefix
-                        .as_deref()
-                        .map(|p| format!(",prefix={p}"))
-                        .unwrap_or_default();
-                    let deps = if r.depends_on.is_empty() {
-                        String::new()
-                    } else {
-                        format!(",depends_on={}", r.depends_on.join("|"))
-                    };
-                    format!("{}({state}{pfx}{deps})", r.alias)
-                })
-                .collect();
-            lines.push(format!(
-                "- Attached repositories: {}",
-                repo_summary.join(", ")
-            ));
-            if let Ok(graph) = self.get_project_repo_graph(project_id)
-                && !graph.impact_warnings.is_empty()
-            {
-                lines.push("- Active cross-repo impact warnings:".to_string());
-                for w in graph.impact_warnings.iter().take(6) {
-                    lines.push(format!("  - {}", w.message));
-                }
-            }
-        }
-        if let Ok(constitution) = self.read_constitution(project_id)
-            && !constitution.content.trim().is_empty()
-        {
-            lines.push(format!(
-                "- CONSTITUTION.md (excerpt):\n{}",
-                truncate_for_prompt(constitution.content.trim(), 2500)
-            ));
-        }
-        if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
-            lines.push(format!(
-                "- AGENTS.md (excerpt):\n{}",
-                truncate_for_prompt(agents_md.trim(), 2000)
-            ));
-        }
-        lines.join("\n")
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn add_requirement_blocker(
         &self,
@@ -1115,182 +780,6 @@ impl StudioEngine {
             status: updated.status.as_str().to_string(),
         });
         Ok(updated)
-    }
-
-    pub async fn review_ticket_blockers(
-        &self,
-        project_id: &str,
-        cr_id: &str,
-    ) -> Result<StudioCrBlockerReviewResult, StudioError> {
-        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
-        let all_crs = self.list_change_requests(project_id, None, None)?;
-        let others: Vec<StudioChangeRequest> = all_crs
-            .into_iter()
-            .filter(|c| c.id != cr_id && c.status != StudioChangeRequestStatus::Cancelled)
-            .collect();
-        let Some((role_used, provider, model)) =
-            self.resolve_scheduler_llm(project_id, Some("product-manager"))
-        else {
-            return Ok(StudioCrBlockerReviewResult {
-                change_request: cr,
-                feasible: true,
-                linked_blockers: Vec::new(),
-                suggested_paths: Vec::new(),
-                added_requirement_blockers: Vec::new(),
-                reviewed_by: "scheduler".to_string(),
-                reason: "No model configured for Product Manager or Director.".to_string(),
-            });
-        };
-        let readiness = self.build_project_readiness_context(project_id).await;
-        let prompt = build_blocker_review_prompt(&cr, &others, &readiness);
-        let completion = self
-            .opener()
-            .complete_prompt(
-                &provider,
-                &model,
-                meerai_core::prompt::STUDIO_CR_BLOCKER_REVIEW_PROMPT,
-                &prompt,
-            )
-            .await
-            .map_err(|err| StudioError::Internal(format!("blocker review failed: {err}")))?;
-        let Some(parsed) = parse_blocker_review_json(&completion.text) else {
-            return Ok(StudioCrBlockerReviewResult {
-                change_request: cr,
-                feasible: true,
-                linked_blockers: Vec::new(),
-                suggested_paths: Vec::new(),
-                added_requirement_blockers: Vec::new(),
-                reviewed_by: role_used,
-                reason: "Could not parse blocker review response.".to_string(),
-            });
-        };
-        let mut next_deps = cr.depends_on.clone();
-        let mut added_labels = Vec::new();
-        for token in parsed.depends_on {
-            let trimmed = token.trim();
-            if let Some(found) = others
-                .iter()
-                .find(|o| o.id == trimmed || o.issue_key.eq_ignore_ascii_case(trimmed))
-                && !next_deps.iter().any(|existing| existing == &found.id)
-            {
-                next_deps.push(found.id.clone());
-                added_labels.push(if found.issue_key.is_empty() {
-                    found.id.clone()
-                } else {
-                    found.issue_key.clone()
-                });
-            }
-        }
-        let suggested_paths = if cr.owned_paths.is_empty() {
-            crate::board_store::normalize_owned_paths(&parsed.owned_paths)
-        } else {
-            Vec::new()
-        };
-        let now = meerai_core::env::now_millis() as i64;
-        let mut next_req_blockers = cr.requirement_blockers.clone();
-        let mut added_req_blockers = Vec::new();
-        for cand in parsed.requirement_blockers {
-            let norm_title = cand.title.to_ascii_lowercase();
-            let already_open = next_req_blockers.iter().any(|b| {
-                b.status == crate::board_store::StudioRequirementBlockerStatus::Open
-                    && b.kind == cand.kind
-                    && b.title.to_ascii_lowercase() == norm_title
-            });
-            if !already_open && let Ok(id) = new_prefixed_id("req") {
-                let blocker = crate::board_store::StudioRequirementBlocker {
-                    id,
-                    kind: cand.kind,
-                    status: crate::board_store::StudioRequirementBlockerStatus::Open,
-                    title: cand.title,
-                    detail: cand.detail,
-                    suggested_action: cand.suggested_action,
-                    resolution_note: None,
-                    created_by: Some(role_used.clone()),
-                    created_at_ms: now,
-                    resolved_at_ms: None,
-                };
-                next_req_blockers.push(blocker.clone());
-                added_req_blockers.push(blocker);
-            }
-        }
-        let has_open_req = next_req_blockers
-            .iter()
-            .any(|b| b.status == crate::board_store::StudioRequirementBlockerStatus::Open);
-        let should_block = has_open_req
-            && matches!(
-                cr.status,
-                StudioChangeRequestStatus::Planned
-                    | StudioChangeRequestStatus::Draft
-                    | StudioChangeRequestStatus::Queued
-            );
-        let mut updated_cr = cr.clone();
-        if !added_labels.is_empty()
-            || !suggested_paths.is_empty()
-            || !added_req_blockers.is_empty()
-            || should_block
-        {
-            let patch = StudioChangeRequestPatch {
-                depends_on: (!added_labels.is_empty()).then_some(next_deps),
-                owned_paths: (!suggested_paths.is_empty()).then_some(suggested_paths.clone()),
-                requirement_blockers: (!added_req_blockers.is_empty()).then_some(next_req_blockers),
-                status: should_block.then_some(StudioChangeRequestStatus::Blocked),
-                actor: Some(role_used.clone()),
-                ..Default::default()
-            };
-            match self.update_change_request(project_id, cr_id, patch) {
-                Ok(saved) => updated_cr = saved,
-                Err(_) if !suggested_paths.is_empty() => {
-                    if let Ok(saved) = self.update_change_request(
-                        project_id,
-                        cr_id,
-                        StudioChangeRequestPatch {
-                            owned_paths: Some(suggested_paths.clone()),
-                            actor: Some(role_used.clone()),
-                            ..Default::default()
-                        },
-                    ) {
-                        updated_cr = saved;
-                    }
-                    added_labels.clear();
-                }
-                Err(_) => {
-                    added_labels.clear();
-                }
-            }
-        }
-        let summary_reason = if !parsed.reason.is_empty() {
-            parsed.reason
-        } else if !added_req_blockers.is_empty() {
-            format!(
-                "Flagged {} missing requirement(s) and isolated ticket as blocked.",
-                added_req_blockers.len()
-            )
-        } else if !added_labels.is_empty() {
-            format!("Linked blocker(s): {}", added_labels.join(", "))
-        } else {
-            "Feasible; no blocking prerequisites or missing requirements detected.".to_string()
-        };
-        self.append_cr_log(
-            project_id,
-            &updated_cr.id,
-            "decision",
-            &role_used,
-            &summary_reason,
-        );
-        self.emit(StudioEvent::ChangeRequestUpdated {
-            project_id: project_id.to_string(),
-            change_request_id: updated_cr.id.clone(),
-            status: updated_cr.status.as_str().to_string(),
-        });
-        Ok(StudioCrBlockerReviewResult {
-            change_request: updated_cr,
-            feasible: parsed.feasible && !has_open_req,
-            linked_blockers: added_labels,
-            suggested_paths,
-            added_requirement_blockers: added_req_blockers,
-            reviewed_by: role_used,
-            reason: summary_reason,
-        })
     }
 
     fn resolve_worktree_data_dir(&self, root: &Path) -> PathBuf {
@@ -1684,12 +1173,56 @@ impl StudioEngine {
         prompt_text: Option<&str>,
         status: Option<StudioSubtaskStatus>,
     ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
-        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        self.add_cr_subtask_with_options(
+            project_id,
+            cr_id,
+            title,
+            role_id,
+            prompt_text,
+            status,
+            Vec::new(),
+            StudioSubtaskKind::Implementation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_cr_subtask_with_options(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        title: &str,
+        role_id: Option<&str>,
+        prompt_text: Option<&str>,
+        status: Option<StudioSubtaskStatus>,
+        depends_on: Vec<String>,
+        kind: StudioSubtaskKind,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let (cr, existing_subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot add a subtask to an already applied change request".to_string(),
+            ));
+        }
         let title = title.trim();
         if title.is_empty() {
             return Err(StudioError::InvalidInput(
                 "subtask title must not be empty".to_string(),
             ));
+        }
+        let mut normalized_deps = Vec::new();
+        for raw_dep in depends_on {
+            let dep = raw_dep.trim();
+            if dep.is_empty() {
+                continue;
+            }
+            if !existing_subtasks.iter().any(|s| s.id == dep) {
+                return Err(StudioError::InvalidInput(format!(
+                    "subtask dependency '{dep}' not found on CR '{cr_id}'"
+                )));
+            }
+            if !normalized_deps.iter().any(|d: &String| d == dep) {
+                normalized_deps.push(dep.to_string());
+            }
         }
         let resolved_role = role_id
             .map(str::trim)
@@ -1706,9 +1239,9 @@ impl StudioEngine {
                 role_id: resolved_role,
                 title: title.to_string(),
                 prompt_text: prompt_text.unwrap_or("").trim().to_string(),
-                depends_on: Vec::new(),
+                depends_on: normalized_deps,
                 status: status.unwrap_or(StudioSubtaskStatus::Pending),
-                kind: StudioSubtaskKind::Implementation,
+                kind,
                 sort_order: None,
                 job_id: None,
                 thread_id: None,
@@ -1722,7 +1255,7 @@ impl StudioEngine {
             status: cr.status.as_str().to_string(),
         });
         let updated_cr = self
-            .store_get_change_request(project_id, cr_id)?
+            .store_get_change_request(project_id, &cr.id)?
             .unwrap_or(cr);
         Ok((updated_cr, st))
     }
@@ -1756,22 +1289,202 @@ impl StudioEngine {
         Ok((updated_cr, st))
     }
 
+    fn cleanup_subtask_runtime_work(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask: &StudioCrSubtask,
+    ) -> Result<CrRuntimeWork, StudioError> {
+        let jobs = self.list_cr_jobs(project_id, cr_id)?;
+        let st_jobs = Self::jobs_for_subtask(&jobs, subtask);
+        let job_ids: Vec<String> = st_jobs.iter().map(|j| j.id.clone()).collect();
+        for job in &st_jobs {
+            if matches!(
+                job.status,
+                meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+            ) {
+                let _ = self.cancel_job(project_id, &job.id);
+            }
+        }
+        let thread_ids: Vec<String> = subtask.thread_id.iter().cloned().collect();
+        self.clear_subtask_rate_limit_attempts(&subtask.id);
+        Ok(CrRuntimeWork {
+            jobs: st_jobs,
+            job_ids,
+            thread_ids,
+        })
+    }
+
+    fn pause_cr_if_idle(
+        &self,
+        project_id: &str,
+        cr: StudioChangeRequest,
+    ) -> Result<(StudioChangeRequest, bool), StudioError> {
+        let remaining_running = self
+            .list_cr_subtasks(project_id, &cr.id)?
+            .into_iter()
+            .any(|s| s.status == StudioSubtaskStatus::Running);
+        let should_pause = cr.status == StudioChangeRequestStatus::InProgress && !remaining_running;
+        if !should_pause {
+            return Ok((cr, false));
+        }
+        let cr_id = cr.id;
+        let updated = self
+            .store_update_change_request(
+                project_id,
+                &cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    column_id: Some(None),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        Ok((updated, true))
+    }
+
     pub fn remove_cr_subtask(
         &self,
         project_id: &str,
         cr_id: &str,
         subtask_id: &str,
     ) -> Result<bool, StudioError> {
-        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
-        let deleted = self.delete_cr_subtask(project_id, subtask_id)?;
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot delete a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .cloned()
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        let work = self.cleanup_subtask_runtime_work(project_id, &cr.id, &subtask)?;
+        let deleted = self.delete_cr_subtask(project_id, &subtask.id)?;
         if deleted {
+            for sibling in subtasks {
+                if sibling.id != subtask.id && sibling.depends_on.iter().any(|d| d == &subtask.id) {
+                    let depends_on = sibling
+                        .depends_on
+                        .into_iter()
+                        .filter(|d| d != &subtask.id)
+                        .collect();
+                    let _ = self.update_cr_subtask(
+                        project_id,
+                        &sibling.id,
+                        StudioCrSubtaskPatch {
+                            depends_on: Some(depends_on),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            let _ = self
+                .store()
+                .studio()
+                .delete_subtask_logs(project_id, &cr.id, &subtask.id);
+            let _ = self
+                .store()
+                .studio()
+                .delete_jobs_by_ids(project_id, &work.job_ids);
+            self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
+            let (updated_cr, paused) = self.pause_cr_if_idle(project_id, cr)?;
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
-                change_request_id: cr.id.clone(),
-                status: cr.status.as_str().to_string(),
+                change_request_id: updated_cr.id.clone(),
+                status: updated_cr.status.as_str().to_string(),
             });
+            if paused {
+                self.try_start_next_pending_review(project_id);
+                self.try_start_next_queued_cr(project_id);
+            }
         }
         Ok(deleted)
+    }
+
+    pub fn cancel_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        actor: Option<&str>,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot cancel a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .cloned()
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        if subtask.status == StudioSubtaskStatus::Completed {
+            return Err(StudioError::Conflict(
+                "cannot cancel an already completed subtask".to_string(),
+            ));
+        }
+        let actor_label = actor
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("operator");
+        let work = self.cleanup_subtask_runtime_work(project_id, &cr.id, &subtask)?;
+        let _ = self
+            .store()
+            .studio()
+            .delete_jobs_by_ids(project_id, &work.job_ids);
+        self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
+        let updated_subtask = self
+            .update_cr_subtask(
+                project_id,
+                &subtask.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Cancelled),
+                    job_id: Some(None),
+                    thread_id: Some(None),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
+        let (updated_cr, paused) = self.pause_cr_if_idle(project_id, cr)?;
+        self.append_cr_log(
+            project_id,
+            &updated_cr.id,
+            "decision",
+            actor_label,
+            format!(
+                "Cancelled subtask '{}' ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated_cr.id,
+            actor_label,
+            "subtask_cancelled",
+            format!(
+                "Cancelled subtask \"{}\" ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: updated_cr.id.clone(),
+            status: updated_cr.status.as_str().to_string(),
+        });
+        if paused {
+            self.try_start_next_pending_review(project_id);
+            self.try_start_next_queued_cr(project_id);
+        }
+        Ok((updated_cr, updated_subtask))
     }
 
     pub fn move_cr_subtask(
@@ -4547,28 +4260,166 @@ impl StudioEngine {
         Ok(updated)
     }
 
+    fn cancel_cr_runtime_work(
+        &self,
+        project_id: &str,
+        cr: &StudioChangeRequest,
+        subtasks: &[StudioCrSubtask],
+    ) -> Result<CrRuntimeWork, StudioError> {
+        let jobs = self.list_cr_jobs(project_id, &cr.id)?;
+        let job_ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+        let mut thread_ids = Vec::new();
+        if let Some(tid) = cr.thread_id.as_deref() {
+            thread_ids.push(tid.to_string());
+        }
+        for st in subtasks {
+            self.clear_subtask_rate_limit_attempts(&st.id);
+            if let Some(tid) = st.thread_id.as_deref() {
+                thread_ids.push(tid.to_string());
+            }
+        }
+        for job in &jobs {
+            if matches!(
+                job.status,
+                meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+            ) {
+                let _ = self.cancel_job(project_id, &job.id);
+            }
+        }
+        Ok(CrRuntimeWork {
+            jobs,
+            job_ids,
+            thread_ids,
+        })
+    }
+
+    fn remove_cr_worktree_if_present(&self, project_id: &str, cr: &StudioChangeRequest) {
+        if cr.worktree_path.is_some()
+            && let Ok(root) = self.cr_repo_root(project_id, cr, true)
+        {
+            let data_dir =
+                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
+            meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
+        }
+    }
+
+    fn cleanup_cr_records(&self, project_id: &str, cr_id: &str, work: &CrRuntimeWork) {
+        let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
+        let _ = self
+            .store()
+            .studio()
+            .delete_jobs_by_ids(project_id, &work.job_ids);
+        self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
+        if let Ok(removed) = self.store_delete_reviews_for_asset(project_id, cr_id)
+            && removed > 0
+        {
+            self.emit(StudioEvent::ReviewUpdated {
+                project_id: project_id.to_string(),
+                review_id: cr_id.to_string(),
+                status: "deleted".to_string(),
+            });
+        }
+    }
+
+    pub fn cancel_change_request(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        reason: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<StudioChangeRequest, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot cancel an already applied change request".to_string(),
+            ));
+        }
+        let actor_label = actor
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("operator");
+        let trimmed_reason = reason.map(str::trim).filter(|s| !s.is_empty());
+        let work = self.cancel_cr_runtime_work(project_id, &cr, &subtasks)?;
+        for st in &subtasks {
+            if matches!(
+                st.status,
+                StudioSubtaskStatus::Pending
+                    | StudioSubtaskStatus::Running
+                    | StudioSubtaskStatus::WaitingApproval
+                    | StudioSubtaskStatus::WaitingQuestion
+            ) {
+                let _ = self.update_cr_subtask(
+                    project_id,
+                    &st.id,
+                    StudioCrSubtaskPatch {
+                        status: Some(StudioSubtaskStatus::Cancelled),
+                        job_id: Some(None),
+                        thread_id: Some(None),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        self.remove_cr_worktree_if_present(project_id, &cr);
+        let updated = self
+            .store_update_change_request(
+                project_id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Cancelled),
+                    column_id: Some(None),
+                    attention_reason: Some(None),
+                    worktree_path: Some(None),
+                    thread_id: Some(None),
+                    actor: Some(actor_label.to_string()),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        let message = match trimmed_reason {
+            Some(r) => format!("Cancelled Change Request: {r}"),
+            None => "Cancelled Change Request".to_string(),
+        };
+        self.append_cr_log(project_id, &updated.id, "decision", actor_label, &message);
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            actor_label,
+            "cancelled",
+            &message,
+        );
+        // Write history summary before deleting logs so decisions, errors, and cancelReason persist.
+        let _ = self.write_ticket_history_summary(project_id, &updated.id);
+        self.cleanup_cr_records(project_id, &updated.id, &work);
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: updated.id.clone(),
+            status: updated.status.as_str().to_string(),
+        });
+        self.try_start_next_pending_review(project_id);
+        self.try_start_next_queued_cr(project_id);
+        Ok(updated)
+    }
+
     pub fn delete_change_request(
         &self,
         project_id: &str,
         cr_id: &str,
     ) -> Result<bool, StudioError> {
         let _ = self.get_project(project_id)?;
-        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
-        if cr.worktree_path.is_some()
-            && let Ok(root) = self.cr_repo_root(project_id, &cr, true)
-        {
-            let data_dir =
-                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
-            meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
-        }
-        let deleted = self.store_delete_change_request(project_id, cr_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        let work = self.cancel_cr_runtime_work(project_id, &cr, &subtasks)?;
+        self.remove_cr_worktree_if_present(project_id, &cr);
+        let deleted = self.store_delete_change_request(project_id, &cr.id)?;
         if deleted {
-            let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
+            self.cleanup_cr_records(project_id, &cr.id, &work);
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
-                change_request_id: cr_id.to_string(),
+                change_request_id: cr.id,
                 status: "deleted".to_string(),
             });
+            self.try_start_next_pending_review(project_id);
             self.try_start_next_queued_cr(project_id);
         }
         Ok(deleted)
@@ -6554,23 +6405,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_blocker_review_json_handles_fenced_and_invalid() {
-        let fenced = "Here is the review:\n```json\n{\"feasible\":false,\"depends_on\":[\"DEF-1\",\" DEF-2 \"],\"owned_paths\":[\"src/hud/**\"],\"requirement_blockers\":[{\"kind\":\"mcp\",\"title\":\"Missing Stripe MCP\",\"detail\":\"Need payment server\",\"suggested_action\":\"Enable Stripe MCP\"}],\"reason\":\"Needs HUD foundation.\"}\n```";
-        let parsed = parse_blocker_review_json(fenced).unwrap();
-        assert!(!parsed.feasible);
-        assert_eq!(parsed.depends_on, vec!["DEF-1", "DEF-2"]);
-        assert_eq!(parsed.owned_paths, vec!["src/hud/**"]);
-        assert_eq!(parsed.requirement_blockers.len(), 1);
-        assert_eq!(
-            parsed.requirement_blockers[0].kind,
-            crate::board_store::StudioRequirementBlockerKind::Mcp
-        );
-        assert_eq!(parsed.requirement_blockers[0].title, "Missing Stripe MCP");
-        assert_eq!(parsed.reason, "Needs HUD foundation.");
-        assert!(parse_blocker_review_json("no json here").is_none());
-    }
-
-    #[test]
     fn continue_preserves_feedback_and_apply_clears_stale_base() {
         use meerai_store::{StudioAutomationPolicy, StudioReviewAutomationMode};
 
@@ -7298,7 +7132,7 @@ mod tests {
             .unwrap();
         assert!(
             job2.prompt_text
-                .contains("Subtasks share one ticket worktree")
+                .contains(meerai_core::prompt::STUDIO_CR_WORKER_RULES)
         );
         assert!(job2.prompt_text.contains("<dataSource:prior-subtasks>"));
         assert!(job2.prompt_text.contains("First subtask"));

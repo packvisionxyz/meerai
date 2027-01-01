@@ -209,14 +209,15 @@ Caveats: CI runs on `ubuntu-24.04` only; `meerai-core` has `doctest = false`; TU
 
 ## 8. Docs
 
-21 files in `docs/`, all following `docs/_template.md`. Update the owning doc with the behavior.
+12 files in `docs/`, all following `docs/_template.md`. Update the owning doc with the behavior.
 `AGENTS.md` stays rules-only because it is injected into the system prompt.
 
-Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-efficiency.md`,
-`prompt-registry.md`, `threat-model.md`. Clients: `tui-design.md`, `browser-ui.md`,
-`desktop-and-remote-access.md`, `acp.md`. Hub: `hub.md`, `agent-vs-hub.md`,
-`hub-autonomy-skeleton.md`. Plans: `hub-delegation-hardening-plan.md`, `hub-ui-revamp-plan.md`,
-`hub-v2-flutter-desktop-plan.md`, `llm-vpn-plan.md`, `sqlite-vault-control-plane-plan.md`. Template: `_template.md`.
+Spec & security: `harness-spec.md` (includes token efficiency and prompt registry),
+`harness-internals.md`, `architecture.md`, `threat-model.md` (includes SQLite vault control plane
+and LLM proxy/VPN guide). Clients: `tui-design.md`, `desktop-and-remote-access.md` (includes daemon
+API and archived browser SPA), `design-tokens.md`, `acp.md`. Hub: `hub.md` (includes Agent vs. Hub,
+autonomy skeleton, delegation hardening, UI revamp, and Desktop v2), `hub-connectors.md`. Studio:
+`studio.md` (includes workers, multi-repo, and history retention). Template: `_template.md`.
 
 ## 9. Infra
 
@@ -323,6 +324,6 @@ Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-effic
 | ACP | `crates/meerai-acp/src/`, `crates/meerai-agents/src/acp_subagent.rs`, `docs/acp.md` |
 | TUI | `crates/meerai-tui/src/app/`, `ui/`, `input.rs` |
 | CLI | `meerai-cli/src/{cli.rs,main.rs,sessions_cmd.rs,headless.rs}` |
-| Web server and client | `crates/meerai-daemon/src/server.rs`, `archive/web-app/`, `docs/browser-ui.md` |
+| Web server and client | `crates/meerai-daemon/src/server.rs`, `archive/web-app/`, `docs/desktop-and-remote-access.md` |
 | Hub | `crates/meerai-hub/src/`, `crates/meerai-engine/src/hub.rs`, `docs/hub.md` |
 | Spec and plan | `docs/harness-spec.md` §4.1, `docs/architecture.md` |

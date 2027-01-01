@@ -17,6 +17,7 @@ impl AppState {
             | ActiveModal::ApiKeyInput { .. }
             | ActiveModal::CustomProvider(_)
             | ActiveModal::CustomProviderDeleteConfirm { .. }
+            | ActiveModal::LocalServers { .. }
             | ActiveModal::LlamaServerStopConfirm
             | ActiveModal::LlamaServerLogs { .. }
             | ActiveModal::MlxServerStopConfirm
@@ -623,6 +624,18 @@ impl AppState {
             error: None,
             context_window: TextInput::new(context_window),
             editing_context: false,
+        });
+    }
+
+    pub(crate) fn open_local_servers(&mut self, return_to: LocalServersReturn) {
+        self.pending_session_actions
+            .push(PendingSessionAction::LoadLlamaServerStatus);
+        self.pending_session_actions
+            .push(PendingSessionAction::LoadMlxServerStatus);
+        let selected = usize::from(self.tab().active_provider == "mlx");
+        self.modal = Some(ActiveModal::LocalServers {
+            selected,
+            return_to,
         });
     }
 

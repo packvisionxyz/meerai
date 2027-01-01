@@ -9,6 +9,7 @@ import '../pick_directory.dart';
 import '../widgets/shells.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
+import 'local_servers_panel.dart';
 import 'model_picker_views.dart';
 import 'provider_model_controls.dart'
     show filterAndRankModels, providerSupportsProbe;
@@ -76,6 +77,12 @@ Future<void> showModelPickerDialog(
       onStopMlxServer: catalogApi.stopMlxServer,
       loadHfModels: catalogApi.fetchHfModels,
       onOpenHfModels: onOpenHfModels,
+      onManageServers: () => showLocalServersDialog(
+        context,
+        api: catalogApi,
+        pickDirectory: pickDirectory,
+        onOpenHfModels: onOpenHfModels,
+      ),
       pickDirectory: pickDirectory,
       onOpenProviders: onOpenProviders,
     ),
@@ -113,6 +120,7 @@ class ModelPickerDialog extends StatefulWidget {
     this.onStopMlxServer,
     this.loadHfModels,
     this.onOpenHfModels,
+    this.onManageServers,
     this.pickDirectory,
   });
 
@@ -153,6 +161,7 @@ class ModelPickerDialog extends StatefulWidget {
   final Future<MlxServerActionResult> Function()? onStopMlxServer;
   final Future<HfLibrarySnapshot> Function()? loadHfModels;
   final FutureOr<void> Function()? onOpenHfModels;
+  final FutureOr<void> Function()? onManageServers;
   final PickDirectoryCallback? pickDirectory;
   final FutureOr<void> Function(String?) onOpenProviders;
 
@@ -1093,6 +1102,15 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
           ),
           llamaStatus: _llamaStatus,
           mlxStatus: _mlxStatus,
+          onManageServers: widget.onManageServers != null
+              ? () async {
+                  await widget.onManageServers!();
+                  if (!mounted) return;
+                  await _load();
+                  await _refreshLlamaStatus();
+                  await _refreshMlxStatus();
+                }
+              : null,
         ),
         hfModels: _hfLibrary.models,
         hfActionBusy: _hfActionBusy,

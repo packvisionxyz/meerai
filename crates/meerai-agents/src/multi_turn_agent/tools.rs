@@ -718,6 +718,27 @@ struct ToolCallEnv<'a> {
     clock: &'a mut TurnClock,
 }
 
+fn sandbox_denial_summary(stderr: &str) -> &str {
+    const MARKERS: [&str; 6] = [
+        "operation not permitted",
+        "read-only file system",
+        "permission denied",
+        "eperm",
+        "eacces",
+        "erofs",
+    ];
+    stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            MARKERS.iter().any(|marker| lower.contains(marker))
+        })
+        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or("write access denied")
+}
+
 async fn request_sandbox_escape(
     ctx: &mut DecisionCtx<'_>,
     fn_name: &str,
@@ -759,11 +780,7 @@ async fn request_sandbox_escape(
             detail: format!(
                 "command: {}\nblocked: {}\nAccept runs this command once. Turn and session grants also let this exact command run without the sandbox later.",
                 shell_command_text(args),
-                run.observation
-                    .stderr
-                    .lines()
-                    .next()
-                    .unwrap_or("write access denied")
+                sandbox_denial_summary(&run.observation.stderr)
             ),
         },
         effect: Some(EffectClass::External),

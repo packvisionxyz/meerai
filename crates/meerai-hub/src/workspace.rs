@@ -29,6 +29,7 @@ dist/
 !.env.example
 .meerai/artifacts/
 .meerai/bin/
+.meerai/cache/
 .meerai/tmp/
 .meerai/checkpoints/
 .meerai/notifications.jsonc

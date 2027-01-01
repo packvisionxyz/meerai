@@ -6,6 +6,54 @@ import '../../theme/app_theme.dart';
 import 'form_dialog.dart';
 import 'review_card.dart';
 import 'status_badge.dart';
+import 'tap_surface.dart';
+
+class DenyReasonPreset {
+  const DenyReasonPreset({required this.label, required this.reason});
+
+  final String label;
+  final String reason;
+}
+
+final RegExp _outsideWorkspacePattern = RegExp(
+  r'^outside workspace:\s*(.+)$',
+  multiLine: true,
+);
+
+String? extractOutsideWorkspacePath(String detail) {
+  final match = _outsideWorkspacePattern.firstMatch(detail);
+  final path = match?.group(1)?.trim();
+  return (path == null || path.isEmpty) ? null : path;
+}
+
+List<DenyReasonPreset> defaultDenyReasonPresets({
+  required String detail,
+  String? effect,
+}) {
+  final outsidePath = extractOutsideWorkspacePath(detail);
+  final normalizedEffect = effect?.trim().toLowerCase();
+  return [
+    if (outsidePath != null)
+      DenyReasonPreset(
+        label: 'Stay inside workspace',
+        reason: 'Do not access $outsidePath. Stay inside the workspace.',
+      ),
+    if (normalizedEffect == 'write' || normalizedEffect == 'execute')
+      const DenyReasonPreset(
+        label: 'Explain plan first',
+        reason: 'Do not make this change yet. Explain your plan first.',
+      ),
+    if (normalizedEffect == 'external')
+      const DenyReasonPreset(
+        label: 'No external access',
+        reason: 'Do not access external resources for this task.',
+      ),
+    const DenyReasonPreset(
+      label: 'Out of scope',
+      reason: 'This action is out of scope for the current task.',
+    ),
+  ];
+}
 
 enum ApprovalActionStyle { primary, secondary, destructive }
 
@@ -116,6 +164,8 @@ Future<String?> showDenyReasonDialog(
   String title = 'Deny with reason',
   String hintText = 'Explain why this action should not run…',
   String confirmLabel = 'Deny',
+  String? initialText,
+  List<DenyReasonPreset> presets = const [],
 }) {
   return showDialog<String>(
     context: context,
@@ -125,6 +175,8 @@ Future<String?> showDenyReasonDialog(
       title: title,
       hintText: hintText,
       confirmLabel: confirmLabel,
+      initialText: initialText,
+      presets: presets,
     ),
   );
 }
@@ -136,6 +188,8 @@ class _DenyReasonFormDialog extends StatefulWidget {
     required this.title,
     required this.hintText,
     required this.confirmLabel,
+    this.initialText,
+    this.presets = const [],
   });
 
   final Key? inputKey;
@@ -143,35 +197,105 @@ class _DenyReasonFormDialog extends StatefulWidget {
   final String title;
   final String hintText;
   final String confirmLabel;
+  final String? initialText;
+  final List<DenyReasonPreset> presets;
 
   @override
   State<_DenyReasonFormDialog> createState() => _DenyReasonFormDialogState();
 }
 
 class _DenyReasonFormDialogState extends State<_DenyReasonFormDialog> {
-  final TextEditingController _ctrl = TextEditingController();
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initialText ?? '',
+  );
+  final FocusNode _focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(_onTextChanged);
+  }
 
   @override
   void dispose() {
+    _ctrl.removeListener(_onTextChanged);
     _ctrl.dispose();
+    _focusNode.dispose();
     super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _applyPreset(DenyReasonPreset preset) {
+    _ctrl.value = TextEditingValue(
+      text: preset.reason,
+      selection: TextSelection.collapsed(offset: preset.reason.length),
+    );
+    _focusNode.requestFocus();
   }
 
   @override
   Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final currentText = _ctrl.text.trim();
     return FormDialog(
       title: widget.title,
       icon: Icons.block_outlined,
       iconTone: AppTone.destructive,
-      maxWidth: 420,
-      body: TextField(
-        key: widget.inputKey,
-        controller: _ctrl,
-        autofocus: true,
-        maxLines: 3,
-        minLines: 1,
-        decoration: InputDecoration(hintText: widget.hintText),
-        onSubmitted: (val) => Navigator.of(context).pop(val),
+      maxWidth: 480,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: widget.inputKey,
+            controller: _ctrl,
+            focusNode: _focusNode,
+            autofocus: true,
+            maxLines: 4,
+            minLines: 2,
+            decoration: InputDecoration(hintText: widget.hintText),
+            onSubmitted: (val) => Navigator.of(context).pop(val),
+          ),
+          if (widget.presets.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final preset in widget.presets)
+                  TapSurface(
+                    borderRadius: AppRadii.radiusSm,
+                    tooltip: preset.reason,
+                    color: currentText == preset.reason
+                        ? colors.tintFill(colors.activeAccent)
+                        : colors.secondary,
+                    onTap: () => _applyPreset(preset),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      child: Text(
+                        preset.label,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: currentText == preset.reason
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: currentText == preset.reason
+                              ? colors.toneTextColor(AppTone.info)
+                              : colors.foreground,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
       ),
       actions: [
         TextButton(
@@ -207,6 +331,7 @@ class SessionToolApprovalCard extends StatefulWidget {
     this.denyDialogTitle = 'Deny with reason',
     this.denyDialogHint = 'Explain why this action should not run…',
     this.denyDialogConfirmLabel = 'Deny',
+    this.extraDenyPresets = const [],
     required this.onAllowOnce,
     required this.onAllowTurn,
     required this.onAllowSession,
@@ -231,6 +356,7 @@ class SessionToolApprovalCard extends StatefulWidget {
   final String denyDialogTitle;
   final String denyDialogHint;
   final String denyDialogConfirmLabel;
+  final List<DenyReasonPreset> extraDenyPresets;
   final Future<void> Function() onAllowOnce;
   final Future<void> Function() onAllowTurn;
   final Future<void> Function() onAllowSession;
@@ -260,6 +386,19 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
 
   Future<void> _denyWithReason() async {
     if (_isBusy) return;
+    final defaults = defaultDenyReasonPresets(
+      detail: widget.detail,
+      effect: widget.effect,
+    );
+    final outsidePath = extractOutsideWorkspacePath(widget.detail);
+    final presets = widget.extraDenyPresets.isEmpty
+        ? defaults
+        : <DenyReasonPreset>[
+            if (outsidePath != null) defaults.first,
+            ...widget.extraDenyPresets,
+            ...defaults.skip(outsidePath != null ? 1 : 0),
+          ];
+    final initialText = outsidePath != null ? defaults.first.reason : null;
     final reason = await showDenyReasonDialog(
       context,
       inputKey: widget.keys.denyInputKey,
@@ -267,6 +406,8 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
       title: widget.denyDialogTitle,
       hintText: widget.denyDialogHint,
       confirmLabel: widget.denyDialogConfirmLabel,
+      initialText: initialText,
+      presets: presets,
     );
     if (reason == null || !mounted) return;
     final trimmed = reason.trim();

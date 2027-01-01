@@ -130,7 +130,41 @@ fn llama_preset_to_probed(
 }
 
 impl SessionHost {
+    fn local_models_config(&self) -> meerai_common::local_models::SharedLocalModelsConfig {
+        self.local_models
+            .config_dir
+            .as_deref()
+            .map(meerai_common::local_models::load_shared_local_models_config)
+            .unwrap_or_default()
+    }
+
+    fn update_local_models_config(
+        &self,
+        mutate: impl FnOnce(&mut meerai_common::local_models::SharedLocalModelsConfig),
+    ) -> Result<()> {
+        let Some(dir) = self.local_models.config_dir.as_deref() else {
+            bail!("no shared config directory available for local models");
+        };
+        let mut cfg = meerai_common::local_models::load_shared_local_models_config(dir);
+        mutate(&mut cfg);
+        meerai_common::local_models::save_shared_local_models_config(dir, &cfg)
+    }
+
+    fn llama_models_ini_path(&self) -> Option<PathBuf> {
+        self.local_models
+            .config_dir
+            .as_deref()
+            .map(meerai_common::llama_cpp::models_ini_path_for_dir)
+    }
+
     fn llama_cpp_base_url(&self) -> String {
+        if let Some(url) = self
+            .local_models_config()
+            .llama_cpp_base_url
+            .filter(|u| !u.trim().is_empty())
+        {
+            return url;
+        }
         self.runtime
             .read()
             .ok()
@@ -143,6 +177,13 @@ impl SessionHost {
     }
 
     fn mlx_base_url(&self) -> String {
+        if let Some(url) = self
+            .local_models_config()
+            .mlx_base_url
+            .filter(|u| !u.trim().is_empty())
+        {
+            return url;
+        }
         self.runtime
             .read()
             .ok()
@@ -155,15 +196,11 @@ impl SessionHost {
     }
 
     fn llama_cpp_cache_dir_override(&self) -> Option<String> {
-        self.user_settings_snapshot()
-            .provider_cache_dir("llama-cpp")
-            .map(str::to_string)
+        self.local_models_config().llama_cpp_cache_dir
     }
 
     fn hf_download_dir_override(&self) -> Option<String> {
-        self.user_settings_snapshot()
-            .hf_download_dir()
-            .map(str::to_string)
+        self.local_models_config().hf_download_dir
     }
 
     fn apply_llama_presets_to_catalog(
@@ -224,7 +261,7 @@ impl SessionHost {
     }
 
     fn sync_llama_presets_from_disk(&self) {
-        if let Some(ini_path) = meerai_common::llama_cpp::models_ini_path(&self.paths)
+        if let Some(ini_path) = self.llama_models_ini_path()
             && ini_path.is_file()
             && let Ok(raw) = std::fs::read_to_string(&ini_path)
         {
@@ -1157,6 +1194,7 @@ impl SessionOpener for SessionHost {
 
     async fn providers_snapshot(&self) -> Result<HostProvidersSnapshot> {
         self.sync_llama_presets_from_disk();
+        let shared_local = self.local_models_config();
         let bundled = ProviderCatalog::load_with_user_dir(None);
         let user_settings = self.lock_user_settings().clone();
         let rt = self
@@ -1175,6 +1213,17 @@ impl SessionOpener for SessionHost {
                     ProviderAuthKind::Either => HostAuthKind::Either,
                     ProviderAuthKind::None => HostAuthKind::None,
                 };
+                let base_url = match provider.id.as_str() {
+                    "llama-cpp" => shared_local
+                        .llama_cpp_base_url
+                        .clone()
+                        .or_else(|| rt.effective_base_url(provider)),
+                    "mlx" => shared_local
+                        .mlx_base_url
+                        .clone()
+                        .or_else(|| rt.effective_base_url(provider)),
+                    _ => rt.effective_base_url(provider),
+                };
                 HostProviderItem {
                     id: provider.id.clone(),
                     display_name: provider.display_name.clone(),
@@ -1184,7 +1233,7 @@ impl SessionOpener for SessionHost {
                     status_badge: status.badge(),
                     env_vars: provider.env_vars.clone(),
                     default_model: provider.default_model.clone(),
-                    base_url: rt.effective_base_url(provider),
+                    base_url,
                     extension: rt.effective_extension(provider).cloned(),
                     is_custom: bundled.provider(&provider.id).is_none(),
                 }
@@ -1331,6 +1380,13 @@ impl SessionOpener for SessionHost {
             } else {
                 rt.base_urls.remove(&canonical);
             }
+        }
+        if matches!(canonical.as_str(), "llama-cpp" | "mlx") {
+            self.update_local_models_config(|cfg| match canonical.as_str() {
+                "llama-cpp" => cfg.llama_cpp_base_url = clean.clone(),
+                "mlx" => cfg.mlx_base_url = clean.clone(),
+                _ => {}
+            })?;
         }
         let updated = {
             let mut user = self.lock_user_settings();
@@ -1565,9 +1621,15 @@ impl SessionOpener for SessionHost {
                 bail!("unknown provider '{canonical}'");
             };
             let is_ollama = canonical == "ollama" || provider.adapter == "ollama";
-            let url = rt.effective_base_url(provider).or_else(|| {
-                is_ollama.then(|| meerai_providers::probe::DEFAULT_OLLAMA_BASE_URL.to_string())
-            });
+            let url = if canonical == "llama-cpp" {
+                Some(self.llama_cpp_base_url())
+            } else if canonical == "mlx" {
+                Some(self.mlx_base_url())
+            } else {
+                rt.effective_base_url(provider).or_else(|| {
+                    is_ollama.then(|| meerai_providers::probe::DEFAULT_OLLAMA_BASE_URL.to_string())
+                })
+            };
             let Some(url) = url else {
                 return Ok(HostProviderProbe {
                     provider_id: canonical,
@@ -1599,7 +1661,7 @@ impl SessionOpener for SessionHost {
         let mut models = result.models;
 
         if canonical == "llama-cpp"
-            && let Some(ini_path) = meerai_common::llama_cpp::models_ini_path(&self.paths)
+            && let Some(ini_path) = self.llama_models_ini_path()
             && let Ok(raw) = std::fs::read_to_string(&ini_path)
         {
             let parsed = meerai_common::llama_cpp::parse_models_ini(&raw);
@@ -1619,7 +1681,11 @@ impl SessionOpener for SessionHost {
             let hf_home = self
                 .hf_download_dir_override()
                 .map(std::path::PathBuf::from);
-            let status = self.mlx_server.status(&base_url, hf_home.as_deref()).await;
+            let status = self
+                .local_models
+                .mlx_server
+                .status(&base_url, hf_home.as_deref())
+                .await;
             if status.state.is_running()
                 && let Some(ref model_id) = status.model
                 && !models.iter().any(|model| model.id == *model_id)
@@ -1663,16 +1729,17 @@ impl SessionOpener for SessionHost {
 
     async fn llama_server_status(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
         let base_url = self.llama_cpp_base_url();
-        let ini_path = meerai_common::llama_cpp::models_ini_path(&self.paths);
+        let ini_path = self.llama_models_ini_path();
         let cache_override = self.llama_cpp_cache_dir_override();
         Ok(self
+            .local_models
             .llama_server
             .status(&base_url, ini_path.as_deref(), cache_override.as_deref())
             .await)
     }
 
     async fn llama_server_config(&self) -> Result<HostLlamaServerConfig> {
-        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+        let Some(path) = self.llama_models_ini_path() else {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let exists = path.is_file();
@@ -1692,7 +1759,7 @@ impl SessionOpener for SessionHost {
     }
 
     async fn save_llama_server_config(&self, content: String) -> Result<HostLlamaServerConfig> {
-        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+        let Some(path) = self.llama_models_ini_path() else {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let parsed = meerai_common::llama_cpp::validate_models_ini(&content)?;
@@ -1725,7 +1792,7 @@ impl SessionOpener for SessionHost {
         &self,
         preset: meerai_common::llama_cpp::LlamaCppModelPreset,
     ) -> Result<HostLlamaServerConfig> {
-        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+        let Some(path) = self.llama_models_ini_path() else {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let existing = if path.is_file() {
@@ -1752,7 +1819,7 @@ impl SessionOpener for SessionHost {
     }
 
     async fn remove_llama_server_model(&self, model_id: &str) -> Result<HostLlamaServerConfig> {
-        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+        let Some(path) = self.llama_models_ini_path() else {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let existing = if path.is_file() {
@@ -1779,12 +1846,13 @@ impl SessionOpener for SessionHost {
     }
 
     async fn start_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
-        let Some(path) = meerai_common::llama_cpp::models_ini_path(&self.paths) else {
+        let Some(path) = self.llama_models_ini_path() else {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let base_url = self.llama_cpp_base_url();
         let cache_override = self.llama_cpp_cache_dir_override();
         let status = self
+            .local_models
             .llama_server
             .start(&base_url, &path, cache_override.as_deref())
             .await?;
@@ -1796,9 +1864,10 @@ impl SessionOpener for SessionHost {
 
     async fn stop_llama_server(&self) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
         let base_url = self.llama_cpp_base_url();
-        let ini_path = meerai_common::llama_cpp::models_ini_path(&self.paths);
+        let ini_path = self.llama_models_ini_path();
         let cache_override = self.llama_cpp_cache_dir_override();
-        self.llama_server
+        self.local_models
+            .llama_server
             .stop(&base_url, ini_path.as_deref(), cache_override.as_deref())
             .await
     }
@@ -1809,14 +1878,9 @@ impl SessionOpener for SessionHost {
     ) -> Result<meerai_common::llama_cpp::LlamaServerStatus> {
         let normalized =
             meerai_common::llama_cpp::validate_cache_dir_override(cache_dir.as_deref())?;
-        let updated = {
-            let mut user = self.lock_user_settings();
-            user.set_provider_cache_dir("llama-cpp", normalized);
-            user.clone()
-        };
-        if self.paths.db_path.is_some() {
-            self.persist_user_settings(&updated)?;
-        }
+        self.update_local_models_config(|cfg| {
+            cfg.llama_cpp_cache_dir = normalized;
+        })?;
         self.llama_server_status().await
     }
 
@@ -1838,7 +1902,11 @@ impl SessionOpener for SessionHost {
         let hf_home = self
             .hf_download_dir_override()
             .map(std::path::PathBuf::from);
-        Ok(self.mlx_server.status(&base_url, hf_home.as_deref()).await)
+        Ok(self
+            .local_models
+            .mlx_server
+            .status(&base_url, hf_home.as_deref())
+            .await)
     }
 
     async fn start_mlx_server(
@@ -1859,6 +1927,7 @@ impl SessionOpener for SessionHost {
                     .and_then(|p| p.model.clone())
             });
         let status = self
+            .local_models
             .mlx_server
             .start(&base_url, effective_model.as_deref(), hf_home.as_deref())
             .await?;
@@ -1873,12 +1942,19 @@ impl SessionOpener for SessionHost {
         let hf_home = self
             .hf_download_dir_override()
             .map(std::path::PathBuf::from);
-        self.mlx_server.stop(&base_url, hf_home.as_deref()).await
+        self.local_models
+            .mlx_server
+            .stop(&base_url, hf_home.as_deref())
+            .await
     }
 
     async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
         let dir_override = self.hf_download_dir_override();
-        Ok(self.hf_download.status(dir_override.as_deref()).await)
+        Ok(self
+            .local_models
+            .hf_download
+            .status(dir_override.as_deref())
+            .await)
     }
 
     async fn start_hf_download(
@@ -1886,14 +1962,18 @@ impl SessionOpener for SessionHost {
         request: meerai_common::hf::HfDownloadRequest,
     ) -> Result<meerai_common::hf::HfDownloadStatus> {
         let dir_override = self.hf_download_dir_override();
-        self.hf_download
+        self.local_models
+            .hf_download
             .start(request, dir_override.as_deref())
             .await
     }
 
     async fn cancel_hf_download(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
         let dir_override = self.hf_download_dir_override();
-        self.hf_download.cancel(dir_override.as_deref()).await
+        self.local_models
+            .hf_download
+            .cancel(dir_override.as_deref())
+            .await
     }
 
     async fn list_hf_models(&self) -> Result<meerai_common::hf::HfLibrarySnapshot> {
@@ -1919,14 +1999,9 @@ impl SessionOpener for SessionHost {
         download_dir: Option<String>,
     ) -> Result<meerai_common::hf::HfDownloadStatus> {
         let normalized = meerai_common::hf::validate_dir_override(download_dir.as_deref())?;
-        let updated = {
-            let mut user = self.lock_user_settings();
-            user.set_hf_download_dir(normalized);
-            user.clone()
-        };
-        if self.paths.db_path.is_some() {
-            self.persist_user_settings(&updated)?;
-        }
+        self.update_local_models_config(|cfg| {
+            cfg.hf_download_dir = normalized;
+        })?;
         self.hf_download_status().await
     }
 

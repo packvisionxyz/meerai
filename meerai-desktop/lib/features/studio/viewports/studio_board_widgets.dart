@@ -18,6 +18,7 @@ import '../../../ui/shared/provider_model_controls.dart'
     show formatContextWindowShort;
 import '../../../ui/shared/workspace_diff_view.dart';
 import '../../../ui/widgets/app_banner.dart';
+import '../../../ui/widgets/app_selection_area.dart';
 import '../../../ui/widgets/app_spinner.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/markdown_view.dart';
@@ -1423,6 +1424,39 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   Timer? _activityTimer;
   List<StudioHistorySearchHitInfo> _remoteHits = const [];
   bool _searchingRemote = false;
+  final Set<String> _expandedLogKeys = <String>{};
+
+  String _logEntryKey(StudioCrLogEntryInfo entry) {
+    if (entry.id > 0) return 'id:${entry.id}';
+    return '${entry.timestampMs}:${entry.level}:${entry.source}:${entry.message.hashCode}';
+  }
+
+  void _toggleLogExpanded(String key) {
+    setState(() {
+      if (!_expandedLogKeys.add(key)) {
+        _expandedLogKeys.remove(key);
+      }
+    });
+  }
+
+  bool _messageOverflowsOneLine(
+    BuildContext context,
+    String message,
+    TextStyle style,
+    double maxWidth,
+  ) {
+    if (message.contains('\n')) return true;
+    if (maxWidth <= 0) return false;
+    final painter = TextPainter(
+      text: TextSpan(text: message, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxWidth);
+    final overflows = painter.didExceedMaxLines;
+    painter.dispose();
+    return overflows;
+  }
 
   void _syncActivityTimer() {
     final running = widget.activeJob != null;
@@ -1982,11 +2016,157 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                             ),
                                             const SizedBox(width: 5),
                                             Expanded(
-                                              child: SelectableText(
-                                                e.message,
-                                                style: AppTypography.monoStyle(
-                                                  13.0,
-                                                ),
+                                              child: LayoutBuilder(
+                                                builder: (context, constraints) {
+                                                  final messageStyle =
+                                                      AppTypography.monoStyle(
+                                                        13.0,
+                                                      );
+                                                  final msg = e.message;
+                                                  final newlineIdx = msg
+                                                      .indexOf('\n');
+                                                  final hasNewlines =
+                                                      newlineIdx >= 0;
+                                                  final extraLines = hasNewlines
+                                                      ? '\n'
+                                                            .allMatches(msg)
+                                                            .length
+                                                      : 0;
+                                                  final preview = hasNewlines
+                                                      ? msg.substring(
+                                                          0,
+                                                          newlineIdx,
+                                                        )
+                                                      : msg;
+                                                  final isCollapsible =
+                                                      hasNewlines ||
+                                                      _messageOverflowsOneLine(
+                                                        context,
+                                                        msg,
+                                                        messageStyle,
+                                                        constraints.maxWidth -
+                                                            18,
+                                                      );
+                                                  if (!isCollapsible) {
+                                                    return SelectableText(
+                                                      msg,
+                                                      style: messageStyle,
+                                                    );
+                                                  }
+                                                  final key = _logEntryKey(e);
+                                                  final expanded =
+                                                      _expandedLogKeys.contains(
+                                                        key,
+                                                      );
+                                                  return Row(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Tooltip(
+                                                        message: expanded
+                                                            ? 'Collapse content'
+                                                            : 'Show full content',
+                                                        child: InkWell(
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                3,
+                                                              ),
+                                                          onTap: () =>
+                                                              _toggleLogExpanded(
+                                                                key,
+                                                              ),
+                                                          child: Padding(
+                                                            padding:
+                                                                const EdgeInsets.only(
+                                                                  top: 2,
+                                                                  right: 2,
+                                                                ),
+                                                            child: Icon(
+                                                              expanded
+                                                                  ? Icons
+                                                                        .expand_more
+                                                                  : Icons
+                                                                        .chevron_right,
+                                                              size: 14,
+                                                              color: colors
+                                                                  .mutedForeground,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                      Expanded(
+                                                        child: expanded
+                                                            ? SelectableText(
+                                                                msg,
+                                                                style:
+                                                                    messageStyle,
+                                                              )
+                                                            : MouseRegion(
+                                                                cursor:
+                                                                    SystemMouseCursors
+                                                                        .click,
+                                                                child: GestureDetector(
+                                                                  behavior:
+                                                                      HitTestBehavior
+                                                                          .opaque,
+                                                                  onTap: () =>
+                                                                      _toggleLogExpanded(
+                                                                        key,
+                                                                      ),
+                                                                  child: Text(
+                                                                    preview,
+                                                                    maxLines: 1,
+                                                                    overflow:
+                                                                        TextOverflow
+                                                                            .ellipsis,
+                                                                    style:
+                                                                        messageStyle,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                      ),
+                                                      if (!expanded &&
+                                                          extraLines > 0) ...[
+                                                        const SizedBox(
+                                                          width: 6,
+                                                        ),
+                                                        GestureDetector(
+                                                          onTap: () =>
+                                                              _toggleLogExpanded(
+                                                                key,
+                                                              ),
+                                                          child: Container(
+                                                            padding:
+                                                                const EdgeInsets.symmetric(
+                                                                  horizontal: 5,
+                                                                  vertical: 1,
+                                                                ),
+                                                            decoration: BoxDecoration(
+                                                              color: colors
+                                                                  .secondary,
+                                                              borderRadius:
+                                                                  AppRadii
+                                                                      .radiusXs,
+                                                              border: Border.all(
+                                                                color: colors
+                                                                    .hairline,
+                                                              ),
+                                                            ),
+                                                            child: Text(
+                                                              '+$extraLines ${extraLines == 1 ? 'line' : 'lines'}',
+                                                              style: AppTypography.monoStyle(
+                                                                11.5,
+                                                                color: colors
+                                                                    .mutedForeground,
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  );
+                                                },
                                               ),
                                             ),
                                             if (item.repeatCount > 1) ...[
@@ -2158,19 +2338,42 @@ class _CrLogsDialog extends StatefulWidget {
   const _CrLogsDialog({
     required this.detailListenable,
     required this.initialChannelId,
+    required this.initialSubtaskTab,
     required this.onRetrySubtask,
+    required this.onUpdateSubtask,
     required this.onLoadOlderLogs,
     required this.onSearchAllLogs,
+    this.onStopSubtask,
+    this.onResetSubtask,
   });
 
   final ValueListenable<_CrDetailSnapshot> detailListenable;
   final String initialChannelId;
+  final _SubtaskModalTab initialSubtaskTab;
   final Future<void> Function(
     StudioChangeRequestInfo cr,
     StudioCrSubtaskInfo st, {
+    String? prompt,
     bool freshSession,
   })
   onRetrySubtask;
+  final Future<void> Function(
+    StudioCrSubtaskInfo st, {
+    String? title,
+    String? status,
+  })
+  onUpdateSubtask;
+  final Future<void> Function(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    bool pause,
+  })?
+  onStopSubtask;
+  final Future<void> Function(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st,
+  )?
+  onResetSubtask;
   final Future<void> Function() onLoadOlderLogs;
   final Future<List<StudioHistorySearchHitInfo>> Function(String query)
   onSearchAllLogs;
@@ -2181,12 +2384,14 @@ class _CrLogsDialog extends StatefulWidget {
 
 class _CrLogsDialogState extends State<_CrLogsDialog> {
   late String _selectedChannelId;
+  late _SubtaskModalTab _subtaskTab;
   late List<StudioCrSubtaskInfo> _prevSubtasks;
 
   @override
   void initState() {
     super.initState();
     _selectedChannelId = widget.initialChannelId;
+    _subtaskTab = widget.initialSubtaskTab;
     _prevSubtasks = widget.detailListenable.value.subtasks;
     widget.detailListenable.addListener(_onDetailChanged);
   }
@@ -2424,166 +2629,158 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                     ),
                     VerticalDivider(width: 1, color: colors.hairline),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
-                            decoration: BoxDecoration(
-                              color: colors.background.withValues(alpha: 0.4),
-                              border: Border(
-                                bottom: BorderSide(color: colors.hairline),
+                      child:
+                          (activeChannel.kind == _CrLogChannelKind.subtask &&
+                              activeChannel.subtask != null)
+                          ? _SubtaskDetailPane(
+                              subtaskId: activeChannel.subtask!.id,
+                              snap: snap,
+                              tab: _subtaskTab,
+                              onTabChanged: (t) =>
+                                  setState(() => _subtaskTab = t),
+                              onSelectSubtask: (id) => setState(
+                                () => _selectedChannelId = 'subtask-$id',
                               ),
-                            ),
-                            child: Row(
+                              onRetrySubtask: widget.onRetrySubtask,
+                              onUpdateSubtask: widget.onUpdateSubtask,
+                              onStopSubtask: widget.onStopSubtask,
+                              onResetSubtask: widget.onResetSubtask,
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Expanded(
-                                  child: Text(
-                                    activeChannel.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: colors.foregroundStrong,
+                                Container(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    9,
+                                    14,
+                                    9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.background.withValues(
+                                      alpha: 0.4,
                                     ),
+                                    border: Border(
+                                      bottom: BorderSide(
+                                        color: colors.hairline,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          activeChannel.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: colors.foregroundStrong,
+                                          ),
+                                        ),
+                                      ),
+                                      if (activeChannel.status != null) ...[
+                                        const SizedBox(width: 8),
+                                        StatusBadge(
+                                          label: activeChannel.status!
+                                              .replaceAll('_', ' '),
+                                          tone: switch (activeChannel.status) {
+                                            'completed' ||
+                                            'succeeded' => AppTone.success,
+                                            'failed' => AppTone.destructive,
+                                            'running' => AppTone.info,
+                                            'cancelled' ||
+                                            'queued' => AppTone.warning,
+                                            _ => AppTone.neutral,
+                                          },
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ),
-                                if (activeChannel.status != null) ...[
-                                  const SizedBox(width: 8),
-                                  StatusBadge(
-                                    label: activeChannel.status!.replaceAll(
-                                      '_',
-                                      ' ',
+                                Expanded(
+                                  child: _CrLogEntriesPane(
+                                    key: ValueKey(
+                                      'logs-pane-${activeChannel.id}',
                                     ),
-                                    tone: switch (activeChannel.status) {
-                                      'completed' ||
-                                      'succeeded' => AppTone.success,
-                                      'failed' => AppTone.destructive,
-                                      'running' => AppTone.info,
-                                      'cancelled' ||
-                                      'queued' => AppTone.warning,
-                                      _ => AppTone.neutral,
+                                    entries: activeChannel.entries,
+                                    loading: snap.loading,
+                                    emptyMessage: 'No activity logs yet.',
+                                    tagByEntryIdentity:
+                                        snap.logData.tagByEntryIdentity,
+                                    showTaskTag:
+                                        activeChannel.kind ==
+                                        _CrLogChannelKind.all,
+                                    hasMoreLogs:
+                                        activeChannel.kind ==
+                                            _CrLogChannelKind.all &&
+                                        snap.hasMoreLogs,
+                                    totalLogCount: snap.totalLogCount,
+                                    loadingOlderLogs: snap.loadingOlderLogs,
+                                    onLoadOlderLogs: widget.onLoadOlderLogs,
+                                    onSearchAllLogs: widget.onSearchAllLogs,
+                                    activeJob: switch (activeChannel.kind) {
+                                      _CrLogChannelKind.job =>
+                                        activeChannel.job?.status == 'running'
+                                            ? activeChannel.job
+                                            : null,
+                                      _CrLogChannelKind.subtask =>
+                                        snap.jobs
+                                            .where(
+                                              (j) =>
+                                                  j.status == 'running' &&
+                                                  j.subtaskId ==
+                                                      activeChannel.subtask?.id,
+                                            )
+                                            .firstOrNull,
+                                      _CrLogChannelKind.all =>
+                                        snap.jobs
+                                            .where(
+                                              (j) => j.status == 'running',
+                                            )
+                                            .firstOrNull,
+                                      _CrLogChannelKind.ticket => null,
                                     },
+                                    trailingMeta:
+                                        activeChannel.kind ==
+                                            _CrLogChannelKind.job
+                                        ? Wrap(
+                                            spacing: 6,
+                                            runSpacing: 4,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              if (activeChannel.durationMs !=
+                                                  null)
+                                                Text(
+                                                  _formatBoardDuration(
+                                                    activeChannel.durationMs!,
+                                                  ),
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        12.5,
+                                                        color: colors
+                                                            .mutedForeground,
+                                                      ),
+                                                ),
+                                              if (activeChannel.costUsd != null)
+                                                Text(
+                                                  '\$${activeChannel.costUsd!.toStringAsFixed(2)}',
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        12.5,
+                                                        color: colors
+                                                            .mutedForeground,
+                                                      ),
+                                                ),
+                                            ],
+                                          )
+                                        : null,
                                   ),
-                                ],
+                                ),
                               ],
                             ),
-                          ),
-                          Expanded(
-                            child: _CrLogEntriesPane(
-                              key: ValueKey('logs-pane-${activeChannel.id}'),
-                              entries: activeChannel.entries,
-                              loading: snap.loading,
-                              emptyMessage: 'No activity logs yet.',
-                              tagByEntryIdentity:
-                                  snap.logData.tagByEntryIdentity,
-                              showTaskTag:
-                                  activeChannel.kind == _CrLogChannelKind.all,
-                              hasMoreLogs:
-                                  activeChannel.kind == _CrLogChannelKind.all &&
-                                  snap.hasMoreLogs,
-                              totalLogCount: snap.totalLogCount,
-                              loadingOlderLogs: snap.loadingOlderLogs,
-                              onLoadOlderLogs: widget.onLoadOlderLogs,
-                              onSearchAllLogs: widget.onSearchAllLogs,
-                              activeJob: switch (activeChannel.kind) {
-                                _CrLogChannelKind.job =>
-                                  activeChannel.job?.status == 'running'
-                                      ? activeChannel.job
-                                      : null,
-                                _CrLogChannelKind.subtask =>
-                                  snap.jobs
-                                      .where(
-                                        (j) =>
-                                            j.status == 'running' &&
-                                            j.subtaskId ==
-                                                activeChannel.subtask?.id,
-                                      )
-                                      .firstOrNull,
-                                _CrLogChannelKind.all =>
-                                  snap.jobs
-                                      .where((j) => j.status == 'running')
-                                      .firstOrNull,
-                                _CrLogChannelKind.ticket => null,
-                              },
-                              trailingMeta:
-                                  (activeChannel.kind ==
-                                          _CrLogChannelKind.subtask ||
-                                      activeChannel.kind ==
-                                          _CrLogChannelKind.job)
-                                  ? Wrap(
-                                      spacing: 6,
-                                      runSpacing: 4,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: [
-                                        if (activeChannel.durationMs != null)
-                                          Text(
-                                            _formatBoardDuration(
-                                              activeChannel.durationMs!,
-                                            ),
-                                            style: AppTypography.monoStyle(
-                                              12.5,
-                                              color: colors.mutedForeground,
-                                            ),
-                                          ),
-                                        if (activeChannel.costUsd != null)
-                                          Text(
-                                            '\$${activeChannel.costUsd!.toStringAsFixed(2)}',
-                                            style: AppTypography.monoStyle(
-                                              12.5,
-                                              color: colors.mutedForeground,
-                                            ),
-                                          ),
-                                        if (activeChannel.subtask != null &&
-                                            (activeChannel.subtask!.status ==
-                                                    'failed' ||
-                                                activeChannel.subtask!.status ==
-                                                    'cancelled'))
-                                          SizedBox(
-                                            height: 24,
-                                            child: OutlinedButton.icon(
-                                              style: OutlinedButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 7,
-                                                    ),
-                                                foregroundColor:
-                                                    colors.foreground,
-                                                side: BorderSide(
-                                                  color: colors.hairline,
-                                                ),
-                                              ),
-                                              onPressed: snap.busy
-                                                  ? null
-                                                  : () => unawaited(
-                                                      widget.onRetrySubtask(
-                                                        snap.cr,
-                                                        activeChannel.subtask!,
-                                                      ),
-                                                    ),
-                                              icon: const Icon(
-                                                Icons.refresh,
-                                                size: 12,
-                                              ),
-                                              label: const Text(
-                                                'Retry',
-                                                style: TextStyle(
-                                                  fontSize: 12.5,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                      ],
-                                    )
-                                  : null,
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ],
                 ),
@@ -2691,60 +2888,62 @@ class _CrHistoryDialog extends StatelessWidget {
                                     Divider(height: 16, color: colors.hairline),
                                 itemBuilder: (context, index) {
                                   final e = history[history.length - 1 - index];
-                                  return Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _formatBoardTime(e.timestampMs),
-                                        style: AppTypography.monoStyle(
-                                          13.5,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 1.5,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: colors.secondary,
-                                          borderRadius: BorderRadius.circular(
-                                            4,
-                                          ),
-                                          border: Border.all(
-                                            color: colors.hairline,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          e.actor,
+                                  return AppSelectionArea(
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          _formatBoardTime(e.timestampMs),
                                           style: AppTypography.monoStyle(
-                                            13.0,
-                                            color: colors.foregroundStrong,
+                                            13.5,
+                                            color: colors.mutedForeground,
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        e.kind.replaceAll('_', ' '),
-                                        style: AppTypography.monoStyle(
-                                          13.5,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: SelectableText(
-                                          e.summary,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            height: 1.42,
-                                            color: colors.foreground,
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 1.5,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colors.secondary,
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                            border: Border.all(
+                                              color: colors.hairline,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            e.actor,
+                                            style: AppTypography.monoStyle(
+                                              13.0,
+                                              color: colors.foregroundStrong,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          e.kind.replaceAll('_', ' '),
+                                          style: AppTypography.monoStyle(
+                                            13.5,
+                                            color: colors.mutedForeground,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            e.summary,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              height: 1.42,
+                                              color: colors.foreground,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   );
                                 },
                               ),
@@ -2837,7 +3036,6 @@ class _CrScopeDialog extends StatefulWidget {
     required this.cr,
     required this.allChangeRequests,
     required this.onSave,
-    this.onSuggestBlockers,
   });
 
   final StudioApiClient client;
@@ -2846,7 +3044,6 @@ class _CrScopeDialog extends StatefulWidget {
   final List<StudioChangeRequestInfo> allChangeRequests;
   final Future<void> Function(List<String> dependsOn, List<String> ownedPaths)
   onSave;
-  final Future<StudioBlockerReviewInfo> Function()? onSuggestBlockers;
 
   @override
   State<_CrScopeDialog> createState() => _CrScopeDialogState();
@@ -2871,9 +3068,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
   final Set<String> _knownFiles = <String>{};
   final Set<String> _knownDirs = <String>{};
   bool _loadingFiles = false;
-  bool _suggesting = false;
   bool _saving = false;
-  String? _notice;
   String? _error;
 
   @override
@@ -2975,35 +3170,6 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
       _paths.add(clean);
       _pathSearchCtrl.clear();
     });
-  }
-
-  Future<void> _suggestBlockers() async {
-    final handler = widget.onSuggestBlockers;
-    if (handler == null || _suggesting || _saving) return;
-    setState(() {
-      _suggesting = true;
-      _error = null;
-      _notice = null;
-    });
-    try {
-      final result = await handler();
-      if (!mounted) return;
-      setState(() {
-        for (final dep in result.changeRequest.dependsOn) {
-          if (!_deps.contains(dep)) _deps.add(dep);
-        }
-        for (final path in result.suggestedPaths) {
-          if (!_paths.contains(path)) _paths.add(path);
-        }
-        _notice = result.reason.isNotEmpty
-            ? '${result.reviewedBy}: ${result.reason}'
-            : 'Reviewed by ${result.reviewedBy}.';
-      });
-    } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
-    } finally {
-      if (mounted) setState(() => _suggesting = false);
-    }
   }
 
   Future<void> _save() async {
@@ -3160,10 +3326,6 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                           message: _error!,
                           selectable: true,
                         ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (_notice != null) ...[
-                        AppBanner(tone: AppTone.info, message: _notice!),
                         const SizedBox(height: 12),
                       ],
                       Row(
@@ -3620,25 +3782,6 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                 ),
                 child: Row(
                   children: [
-                    if (widget.onSuggestBlockers != null)
-                      OutlinedButton.icon(
-                        style: AppButtonStyles.compactOutlined(context),
-                        onPressed: _suggesting || _saving
-                            ? null
-                            : () => unawaited(_suggestBlockers()),
-                        icon: _suggesting
-                            ? const SizedBox(
-                                width: 12,
-                                height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.5,
-                                ),
-                              )
-                            : const Icon(Icons.auto_awesome_outlined, size: 14),
-                        label: Text(
-                          _suggesting ? 'Reviewing…' : 'Suggest blockers (AI)',
-                        ),
-                      ),
                     const Spacer(),
                     TextButton(
                       onPressed: _saving
@@ -4110,16 +4253,6 @@ class _ParsedSubtaskPrompt {
   final List<_DataSourceBlock> dataSources;
   final String? fallbackBody;
 
-  bool get hasStructuredContent =>
-      systemDirectives.isNotEmpty ||
-      metadata.isNotEmpty ||
-      brief != null ||
-      acceptanceCriteria.isNotEmpty ||
-      ownedPaths.isNotEmpty ||
-      retryGuidance != null ||
-      extraSections.isNotEmpty ||
-      dataSources.isNotEmpty;
-
   static final RegExp _dataSourceRe = RegExp(
     r'(?:^|\n)(?:Content inside <dataSource:([A-Za-z0-9_.\-]+)>[^\n]*\n)?<dataSource:([A-Za-z0-9_.\-]+)>\s*\n?([\s\S]*?)\n?</dataSource:\2>',
   );
@@ -4451,19 +4584,24 @@ class _CollapsibleDisclosureCardState
   }
 }
 
-class _SubtaskDetailDialog extends StatefulWidget {
-  const _SubtaskDetailDialog({
+class _SubtaskDetailPane extends StatefulWidget {
+  const _SubtaskDetailPane({
     required this.subtaskId,
-    required this.detailListenable,
+    required this.snap,
+    required this.tab,
+    required this.onTabChanged,
     required this.onRetrySubtask,
     required this.onUpdateSubtask,
+    this.onSelectSubtask,
     this.onStopSubtask,
     this.onResetSubtask,
-    this.initialTab = _SubtaskModalTab.notes,
   });
 
   final String subtaskId;
-  final ValueListenable<_CrDetailSnapshot> detailListenable;
+  final _CrDetailSnapshot snap;
+  final _SubtaskModalTab tab;
+  final ValueChanged<_SubtaskModalTab> onTabChanged;
+  final ValueChanged<String>? onSelectSubtask;
   final Future<void> Function(
     StudioChangeRequestInfo cr,
     StudioCrSubtaskInfo st, {
@@ -4488,15 +4626,13 @@ class _SubtaskDetailDialog extends StatefulWidget {
     StudioCrSubtaskInfo st,
   )?
   onResetSubtask;
-  final _SubtaskModalTab initialTab;
 
   @override
-  State<_SubtaskDetailDialog> createState() => _SubtaskDetailDialogState();
+  State<_SubtaskDetailPane> createState() => _SubtaskDetailPaneState();
 }
 
-class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
+class _SubtaskDetailPaneState extends State<_SubtaskDetailPane> {
   final _guidanceCtrl = TextEditingController();
-  late _SubtaskModalTab _tab = widget.initialTab;
   bool _showStructuredPrompt = true;
   bool _noteExpanded = false;
   bool _copiedNote = false;
@@ -4505,10 +4641,15 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
   String? _copiedDataSource;
 
   @override
-  void didUpdateWidget(covariant _SubtaskDetailDialog oldWidget) {
+  void didUpdateWidget(covariant _SubtaskDetailPane oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.subtaskId != widget.subtaskId) {
       _noteExpanded = false;
+      _copiedNote = false;
+      _copiedPrompt = false;
+      _copiedPath = null;
+      _copiedDataSource = null;
+      _guidanceCtrl.clear();
     }
   }
 
@@ -4936,7 +5077,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
             ],
           ),
           const SizedBox(height: 14),
-          if (!_showStructuredPrompt || !parsed.hasStructuredContent)
+          if (!_showStructuredPrompt)
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
@@ -4944,15 +5085,12 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                 borderRadius: AppRadii.radiusMd,
                 border: Border.all(color: colors.hairline),
               ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SelectableText(
-                  raw,
-                  style: AppTypography.monoStyle(
-                    12.5,
-                    color: colors.foreground,
-                    height: 1.48,
-                  ),
+              child: SelectableText(
+                raw,
+                style: AppTypography.monoStyle(
+                  12.5,
+                  color: colors.foreground,
+                  height: 1.48,
                 ),
               ),
             )
@@ -5073,7 +5211,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
             ],
             if (parsed.acceptanceCriteria.isNotEmpty) ...[
               () {
-                final cr = widget.detailListenable.value.cr;
+                final cr = widget.snap.cr;
                 final doneFlags = <bool>[
                   for (var i = 0; i < parsed.acceptanceCriteria.length; i++)
                     () {
@@ -5247,11 +5385,14 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                   borderRadius: AppRadii.radiusMd,
                   border: Border.all(color: colors.hairline),
                 ),
-                child: MarkdownView(
-                  source: parsed.fallbackBody!,
+                child: _buildDiffAwareContent(
+                  colors,
+                  parsed.fallbackBody!,
+                  keyPrefix: 'prompt-${st.id}',
+                  allowCollapseProse: false,
                   textStyle: TextStyle(
-                    fontSize: 13.5,
-                    height: 1.52,
+                    fontSize: 14.0,
+                    height: 1.55,
                     color: colors.foreground,
                   ),
                 ),
@@ -5354,1072 +5495,1015 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return ValueListenableBuilder<_CrDetailSnapshot>(
-      valueListenable: widget.detailListenable,
-      builder: (context, snap, _) {
-        final index = snap.subtasks.indexWhere((s) => s.id == widget.subtaskId);
-        if (index < 0) {
-          return Dialog(
-            key: Key('studio-subtask-detail-dialog-${widget.subtaskId}'),
-            insetPadding: const EdgeInsets.all(24),
-            backgroundColor: colors.background,
-            shape: RoundedRectangleBorder(
-              borderRadius: AppRadii.radiusXl,
-              side: BorderSide(color: colors.modalEdge),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Subtask removed',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: colors.foregroundStrong,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Close',
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.close, size: 17),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'This subtask is no longer part of the ticket.',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                  ],
+    final snap = widget.snap;
+    final index = snap.subtasks.indexWhere((s) => s.id == widget.subtaskId);
+    if (index < 0) {
+      return Center(
+        key: Key('studio-subtask-detail-pane-${widget.subtaskId}'),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Subtask removed',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: colors.foregroundStrong,
                 ),
               ),
+              const SizedBox(height: 6),
+              Text(
+                'This subtask is no longer part of the ticket.',
+                style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final st = snap.subtasks[index];
+    final isFailed = st.status == 'failed';
+    final canRetry = st.status == 'failed' || st.status == 'cancelled';
+    final completedIds = snap.subtasks
+        .where((s) => s.status == 'completed')
+        .map((s) => s.id)
+        .toSet();
+    final blockedDeps = st.dependsOn
+        .where((dep) => !completedIds.contains(dep))
+        .toList(growable: false);
+    final anyRunning = snap.subtasks.any((s) => s.status == 'running');
+    final canRunPending =
+        st.status == 'pending' &&
+        blockedDeps.isEmpty &&
+        !anyRunning &&
+        snap.cr.status != 'applied';
+    final subtaskChannel = snap.logData.channels
+        .where((c) => c.id == 'subtask-${st.id}')
+        .firstOrNull;
+    final subtaskLogs = subtaskChannel?.entries ?? const [];
+    final subtaskErrors = subtaskChannel?.errorCount ?? 0;
+    final hasHandoffNote =
+        st.handoffNote != null && st.handoffNote!.trim().isNotEmpty;
+    final hasPrompt = st.promptText.trim().isNotEmpty;
+    final effectiveTab = (widget.tab == _SubtaskModalTab.prompt && !hasPrompt)
+        ? _SubtaskModalTab.notes
+        : widget.tab;
+    final runningJob = snap.jobs
+        .where((j) => j.status == 'running' && j.subtaskId == st.id)
+        .firstOrNull;
+    final parsedPrompt = hasPrompt
+        ? _ParsedSubtaskPrompt.parse(st.promptText)
+        : const _ParsedSubtaskPrompt();
+    final briefPreview = parsedPrompt.brief ?? parsedPrompt.fallbackBody ?? '';
+
+    final subtaskById = <String, StudioCrSubtaskInfo>{
+      for (final item in snap.subtasks) item.id: item,
+    };
+    final subtaskNumberById = <String, int>{
+      for (var idx = 0; idx < snap.subtasks.length; idx++)
+        snap.subtasks[idx].id: idx + 1,
+    };
+
+    Widget sectionLabel(IconData icon, String label, {Widget? trailing}) => Row(
+      children: [
+        Icon(icon, size: 14, color: colors.mutedForeground),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: colors.foregroundStrong,
             ),
-          );
-        }
+          ),
+        ),
+        ?trailing,
+      ],
+    );
 
-        final st = snap.subtasks[index];
-        final isFailed = st.status == 'failed';
-        final canRetry = st.status == 'failed' || st.status == 'cancelled';
-        final completedIds = snap.subtasks
-            .where((s) => s.status == 'completed')
-            .map((s) => s.id)
-            .toSet();
-        final blockedDeps = st.dependsOn
-            .where((dep) => !completedIds.contains(dep))
-            .toList(growable: false);
-        final anyRunning = snap.subtasks.any((s) => s.status == 'running');
-        final canRunPending =
-            st.status == 'pending' &&
-            blockedDeps.isEmpty &&
-            !anyRunning &&
-            snap.cr.status != 'applied';
-        final subtaskChannel = snap.logData.channels
-            .where((c) => c.id == 'subtask-${st.id}')
-            .firstOrNull;
-        final subtaskLogs = subtaskChannel?.entries ?? const [];
-        final subtaskErrors = subtaskChannel?.errorCount ?? 0;
-        final hasHandoffNote =
-            st.handoffNote != null && st.handoffNote!.trim().isNotEmpty;
-        final hasPrompt = st.promptText.trim().isNotEmpty;
-        final parsedPrompt = hasPrompt
-            ? _ParsedSubtaskPrompt.parse(st.promptText)
-            : const _ParsedSubtaskPrompt();
-        final briefPreview =
-            parsedPrompt.brief ?? parsedPrompt.fallbackBody ?? '';
-
-        final subtaskById = <String, StudioCrSubtaskInfo>{
-          for (final item in snap.subtasks) item.id: item,
-        };
-        final subtaskNumberById = <String, int>{
-          for (var idx = 0; idx < snap.subtasks.length; idx++)
-            snap.subtasks[idx].id: idx + 1,
-        };
-
-        Widget sectionLabel(IconData icon, String label, {Widget? trailing}) =>
-            Row(
-              children: [
-                Icon(icon, size: 14, color: colors.mutedForeground),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: colors.foregroundStrong,
-                    ),
-                  ),
-                ),
-                ?trailing,
-              ],
-            );
-
-        Widget tabButton({
-          required Key key,
-          required _SubtaskModalTab tab,
-          required String label,
-          required IconData icon,
-          int? badgeCount,
-          bool errorBadge = false,
-        }) {
-          final selected = _tab == tab;
-          return TapSurface(
-            key: key,
+    Widget tabButton({
+      required Key key,
+      required _SubtaskModalTab tab,
+      required String label,
+      required IconData icon,
+      int? badgeCount,
+      bool errorBadge = false,
+    }) {
+      final selected = effectiveTab == tab;
+      return TapSurface(
+        key: key,
+        borderRadius: AppRadii.radiusSm,
+        color: selected ? colors.surfaceElevated : Colors.transparent,
+        onTap: () => widget.onTabChanged(tab),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
             borderRadius: AppRadii.radiusSm,
-            color: selected ? colors.surfaceElevated : Colors.transparent,
-            onTap: () => setState(() => _tab = tab),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: AppRadii.radiusSm,
-                border: Border.all(
-                  color: selected ? colors.border : Colors.transparent,
+            border: Border.all(
+              color: selected ? colors.border : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected
+                    ? colors.foregroundStrong
+                    : colors.mutedForeground,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.0,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected
+                      ? colors.foregroundStrong
+                      : colors.mutedForeground,
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 14,
-                    color: selected
-                        ? colors.foregroundStrong
-                        : colors.mutedForeground,
+              if (badgeCount != null) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 13.0,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                      color: selected
-                          ? colors.foregroundStrong
+                  decoration: BoxDecoration(
+                    color: errorBadge
+                        ? colors.tintFill(colors.destructive)
+                        : colors.secondary,
+                    borderRadius: AppRadii.radiusXs,
+                  ),
+                  child: Text(
+                    '$badgeCount',
+                    style: AppTypography.monoStyle(
+                      12.0,
+                      height: 1.2,
+                      color: errorBadge
+                          ? colors.toneTextColor(AppTone.destructive)
                           : colors.mutedForeground,
                     ),
                   ),
-                  if (badgeCount != null) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: errorBadge
-                            ? colors.tintFill(colors.destructive)
-                            : colors.secondary,
-                        borderRadius: AppRadii.radiusXs,
-                      ),
-                      child: Text(
-                        '$badgeCount',
-                        style: AppTypography.monoStyle(
-                          12.0,
-                          height: 1.2,
-                          color: errorBadge
-                              ? colors.toneTextColor(AppTone.destructive)
-                              : colors.mutedForeground,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          );
-        }
-
-        return Dialog(
-          key: Key('studio-subtask-detail-dialog-${widget.subtaskId}'),
-          insetPadding: const EdgeInsets.all(24),
-          backgroundColor: colors.background,
-          clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: AppRadii.radiusXl,
-            side: BorderSide(color: colors.modalEdge),
+                ),
+              ],
+            ],
           ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 780, maxHeight: 720),
-            child: SizedBox(
-              width: 780,
-              height: 620,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+        ),
+      );
+    }
+
+    return Column(
+      key: Key('studio-subtask-detail-pane-${widget.subtaskId}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: BoxDecoration(
+            color: colors.background.withValues(alpha: 0.4),
+            border: Border(bottom: BorderSide(color: colors.hairline)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Container(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
-                      color: colors.card,
-                      border: Border(
-                        bottom: BorderSide(color: colors.hairline),
+                      color: colors.secondary,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: colors.hairline),
+                    ),
+                    child: Text(
+                      '#${index + 1}',
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.foregroundStrong,
                       ),
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: colors.secondary,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Text(
-                                      '#${index + 1}',
-                                      style: AppTypography.monoStyle(
-                                        12.5,
-                                        color: colors.foregroundStrong,
-                                      ),
-                                    ),
-                                  ),
-                                  subtaskStatusIcon(
-                                    colors,
-                                    st.status,
-                                    size: 15,
-                                  ),
-                                  StatusBadge(
-                                    label: subtaskMiniStatusLabel(st.status),
-                                    tone: switch (st.status) {
-                                      'completed' => AppTone.success,
-                                      'running' => AppTone.info,
-                                      'failed' => AppTone.destructive,
-                                      'cancelled' => AppTone.warning,
-                                      _ => AppTone.neutral,
-                                    },
-                                  ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: colors.secondary,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(
-                                          Icons.smart_toy_outlined,
-                                          size: 11,
-                                          color: colors.mutedForeground,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Text(
-                                          st.roleId,
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w500,
-                                            color: colors.mutedForeground,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (st.context != null &&
-                                      st.context!.contextWindowTokens > 0)
-                                    Builder(
-                                      builder: (context) {
-                                        final ctx = st.context!;
-                                        final pct = (ctx.usedRatio * 100)
-                                            .round();
-                                        final tone = ctx.overHighWatermark
-                                            ? AppTone.destructive
-                                            : (ctx.usedRatio >= 0.6
-                                                  ? AppTone.warning
-                                                  : AppTone.success);
-                                        final accent = colors
-                                            .toneColors(tone)
-                                            .$1;
-                                        final usedShort =
-                                            formatContextWindowShort(
-                                              ctx.estimatedTotalTokens,
-                                            );
-                                        final maxShort =
-                                            formatContextWindowShort(
-                                              ctx.contextWindowTokens,
-                                            );
-                                        final availShort =
-                                            formatContextWindowShort(
-                                              ctx.availableTokens,
-                                            );
-                                        return Tooltip(
-                                          message:
-                                              'Context used: $usedShort of $maxShort ($pct%) · Available: $availShort'
-                                              '${ctx.highWatermarkTokens > 0 ? ' · Auto-compact at ${formatContextWindowShort(ctx.highWatermarkTokens)}' : ''}',
-                                          child: Container(
-                                            key: Key(
-                                              'studio-subtask-context-${st.id}',
-                                            ),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: colors.tintFill(accent),
-                                              borderRadius: AppRadii.radiusXs,
-                                              border: Border.all(
-                                                color: colors.tintBorder(
-                                                  accent,
-                                                ),
-                                              ),
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                SizedBox(
-                                                  width: 24,
-                                                  height: 4,
-                                                  child: ClipRRect(
-                                                    borderRadius:
-                                                        AppRadii.radiusFull,
-                                                    child: LinearProgressIndicator(
-                                                      value: ctx.usedRatio,
-                                                      backgroundColor:
-                                                          colors.secondary,
-                                                      valueColor:
-                                                          AlwaysStoppedAnimation<
-                                                            Color
-                                                          >(accent),
-                                                    ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 5),
-                                                Text(
-                                                  '$usedShort / $maxShort ($availShort free)',
-                                                  style:
-                                                      AppTypography.monoStyle(
-                                                        12.0,
-                                                        height: 1.2,
-                                                        color: colors
-                                                            .toneTextColor(
-                                                              tone,
-                                                            ),
-                                                      ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  if (st.costUsd > 0)
-                                    StatusBadge(
-                                      label:
-                                          '\$${st.costUsd.toStringAsFixed(2)}',
-                                    ),
-                                  if (st.completedAtMs != null &&
-                                      st.completedAtMs! > 0)
-                                    Text(
-                                      'Completed ${_formatBoardDateTimeShort(st.completedAtMs!)}',
-                                      style: TextStyle(
-                                        fontSize: 13.0,
-                                        color: colors.mutedForeground,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Close',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => Navigator.of(context).pop(),
-                              icon: const Icon(Icons.close, size: 17),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          st.title,
-                          style: TextStyle(
-                            fontSize: 16.0,
-                            fontWeight: FontWeight.w600,
-                            height: 1.3,
-                            color: colors.foregroundStrong,
-                          ),
-                        ),
-                      ],
-                    ),
+                  ),
+                  subtaskStatusIcon(colors, st.status, size: 15),
+                  StatusBadge(
+                    label: subtaskMiniStatusLabel(st.status),
+                    tone: switch (st.status) {
+                      'completed' => AppTone.success,
+                      'running' => AppTone.info,
+                      'failed' => AppTone.destructive,
+                      'cancelled' => AppTone.warning,
+                      _ => AppTone.neutral,
+                    },
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 6,
+                      horizontal: 6,
+                      vertical: 2,
                     ),
                     decoration: BoxDecoration(
-                      color: colors.card,
-                      border: Border(
-                        bottom: BorderSide(color: colors.hairline),
-                      ),
+                      color: colors.secondary,
+                      borderRadius: BorderRadius.circular(4),
                     ),
                     child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        tabButton(
-                          key: const Key('studio-subtask-modal-tab-summary'),
-                          tab: _SubtaskModalTab.notes,
-                          label: 'Summary',
-                          icon: Icons.article_outlined,
+                        Icon(
+                          Icons.smart_toy_outlined,
+                          size: 11,
+                          color: colors.mutedForeground,
                         ),
-                        if (hasPrompt) ...[
-                          const SizedBox(width: 4),
-                          tabButton(
-                            key: const Key('studio-subtask-modal-tab-prompt'),
-                            tab: _SubtaskModalTab.prompt,
-                            label: 'Instructions',
-                            icon: Icons.description_outlined,
-                          ),
-                        ],
                         const SizedBox(width: 4),
-                        tabButton(
-                          key: const Key('studio-subtask-modal-tab-logs'),
-                          tab: _SubtaskModalTab.logs,
-                          label: 'Run Log',
-                          icon: Icons.receipt_long_outlined,
-                          badgeCount: subtaskLogs.length,
-                          errorBadge: subtaskErrors > 0,
+                        Text(
+                          st.roleId,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: colors.mutedForeground,
+                          ),
                         ),
-                        const Spacer(),
-                        if (st.status == 'running' &&
-                            snap.cr.status != 'applied' &&
-                            widget.onStopSubtask != null) ...[
-                          TextButton.icon(
-                            key: Key('studio-subtask-modal-pause-${st.id}'),
-                            style: AppButtonStyles.compactText(context),
-                            onPressed: snap.busy
-                                ? null
-                                : () => unawaited(
-                                    widget.onStopSubtask!(
-                                      snap.cr,
-                                      st,
-                                      pause: true,
-                                    ),
-                                  ),
-                            icon: const Icon(Icons.pause_outlined, size: 14),
-                            label: const Text('Pause'),
-                          ),
-                          const SizedBox(width: 4),
-                          TextButton.icon(
-                            key: Key('studio-subtask-modal-stop-${st.id}'),
-                            style: AppButtonStyles.compactText(context),
-                            onPressed: snap.busy
-                                ? null
-                                : () => unawaited(
-                                    widget.onStopSubtask!(
-                                      snap.cr,
-                                      st,
-                                      pause: false,
-                                    ),
-                                  ),
-                            icon: const Icon(Icons.stop_outlined, size: 14),
-                            label: const Text('Stop'),
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        if (snap.cr.status != 'applied' &&
-                            widget.onResetSubtask != null &&
-                            (st.status != 'pending' ||
-                                st.handoffNote != null ||
-                                st.jobId != null ||
-                                st.outputPaths.isNotEmpty)) ...[
-                          OutlinedButton.icon(
-                            key: Key('studio-subtask-modal-reset-${st.id}'),
-                            style: AppButtonStyles.compactDestructive(context),
-                            onPressed: snap.busy
-                                ? null
-                                : () => unawaited(
-                                    widget.onResetSubtask!(snap.cr, st),
-                                  ),
-                            icon: const Icon(Icons.restart_alt, size: 14),
-                            label: const Text('Clear & Reset'),
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        if (st.status != 'running')
-                          TextButton.icon(
-                            style: AppButtonStyles.compactText(context),
-                            onPressed: snap.busy
-                                ? null
-                                : () => unawaited(
-                                    widget.onUpdateSubtask(
-                                      st,
-                                      status: st.status == 'completed'
-                                          ? 'pending'
-                                          : 'completed',
-                                    ),
-                                  ),
-                            icon: Icon(
-                              st.status == 'completed'
-                                  ? Icons.undo
-                                  : Icons.check_circle_outline,
-                              size: 14,
-                            ),
-                            label: Text(
-                              st.status == 'completed' ? 'Reopen' : 'Mark Done',
-                            ),
-                          ),
                       ],
                     ),
                   ),
-                  Expanded(
-                    child: _tab == _SubtaskModalTab.logs
-                        ? _CrLogEntriesPane(
-                            key: ValueKey('subtask-logs-pane-${st.id}'),
-                            entries: subtaskLogs,
-                            loading: snap.loading,
-                            emptyMessage: 'No logs recorded for this subtask.',
-                          )
-                        : (_tab == _SubtaskModalTab.prompt && hasPrompt)
-                        ? _buildPromptTab(colors, st)
-                        : SingleChildScrollView(
-                            padding: const EdgeInsets.all(18),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                  if (st.context != null && st.context!.contextWindowTokens > 0)
+                    Builder(
+                      builder: (context) {
+                        final ctx = st.context!;
+                        final pct = (ctx.usedRatio * 100).round();
+                        final tone = ctx.overHighWatermark
+                            ? AppTone.destructive
+                            : (ctx.usedRatio >= 0.6
+                                  ? AppTone.warning
+                                  : AppTone.success);
+                        final accent = colors.toneColors(tone).$1;
+                        final usedShort = formatContextWindowShort(
+                          ctx.estimatedTotalTokens,
+                        );
+                        final maxShort = formatContextWindowShort(
+                          ctx.contextWindowTokens,
+                        );
+                        final availShort = formatContextWindowShort(
+                          ctx.availableTokens,
+                        );
+                        return Tooltip(
+                          message:
+                              'Context used: $usedShort of $maxShort ($pct%) · Available: $availShort'
+                              '${ctx.highWatermarkTokens > 0 ? ' · Auto-compact at ${formatContextWindowShort(ctx.highWatermarkTokens)}' : ''}',
+                          child: Container(
+                            key: Key('studio-subtask-context-${st.id}'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.tintFill(accent),
+                              borderRadius: AppRadii.radiusXs,
+                              border: Border.all(
+                                color: colors.tintBorder(accent),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (canRetry) ...[
-                                  Container(
-                                    padding: const EdgeInsets.all(12),
-                                    margin: const EdgeInsets.only(bottom: 18),
-                                    decoration: BoxDecoration(
-                                      color: colors.tintFill(
-                                        colors.destructive,
-                                      ),
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: colors.tintBorder(
-                                          colors.destructive,
-                                        ),
-                                      ),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        TextField(
-                                          controller: _guidanceCtrl,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            color: colors.foreground,
-                                          ),
-                                          decoration: boardInputDecoration(
-                                            colors,
-                                            height: 34,
-                                            fillColor: colors.background,
-                                            hintText: 'Optional guidance before retrying…',
-                                            contentPadding:
-                                                const EdgeInsets.symmetric(
-                                                  horizontal: 10,
-                                                  vertical: 8,
-                                                ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Wrap(
-                                          spacing: 8,
-                                          runSpacing: 6,
-                                          children: [
-                                            FilledButton.tonalIcon(
-                                              style: FilledButton.styleFrom(
-                                                visualDensity:
-                                                    VisualDensity.compact,
-                                              ),
-                                              onPressed: snap.busy
-                                                  ? null
-                                                  : () {
-                                                      final note = _guidanceCtrl
-                                                          .text
-                                                          .trim();
-                                                      unawaited(
-                                                        widget.onRetrySubtask(
-                                                          snap.cr,
-                                                          st,
-                                                          prompt: note.isEmpty
-                                                              ? null
-                                                              : note,
-                                                        ),
-                                                      );
-                                                      _guidanceCtrl.clear();
-                                                    },
-                                              icon: const Icon(
-                                                Icons.refresh,
-                                                size: 14,
-                                              ),
-                                              label: const Text(
-                                                'Retry',
-                                                style: TextStyle(
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                            ),
-                                            OutlinedButton.icon(
-                                              style:
-                                                  AppButtonStyles.compactOutlined(
-                                                    context,
-                                                  ),
-                                              onPressed: snap.busy
-                                                  ? null
-                                                  : () {
-                                                      final note = _guidanceCtrl
-                                                          .text
-                                                          .trim();
-                                                      unawaited(
-                                                        widget.onRetrySubtask(
-                                                          snap.cr,
-                                                          st,
-                                                          prompt: note.isEmpty
-                                                              ? null
-                                                              : note,
-                                                          freshSession: true,
-                                                        ),
-                                                      );
-                                                      _guidanceCtrl.clear();
-                                                    },
-                                              icon: const Icon(
-                                                Icons.restart_alt,
-                                                size: 14,
-                                              ),
-                                              label: const Text(
-                                                'Retry Fresh',
-                                                style: TextStyle(
-                                                  fontSize: 13.5,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ] else if (canRunPending) ...[
-                                  Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 16,
-                                      ),
-                                      child: FilledButton.tonalIcon(
-                                        onPressed: snap.busy
-                                            ? null
-                                            : () => unawaited(
-                                                widget.onRetrySubtask(
-                                                  snap.cr,
-                                                  st,
-                                                ),
-                                              ),
-                                        icon: const Icon(
-                                          Icons.play_arrow,
-                                          size: 15,
-                                        ),
-                                        label: const Text(
-                                          'Run Subtask',
-                                          style: TextStyle(fontSize: 13.5),
-                                        ),
+                                SizedBox(
+                                  width: 24,
+                                  height: 4,
+                                  child: ClipRRect(
+                                    borderRadius: AppRadii.radiusFull,
+                                    child: LinearProgressIndicator(
+                                      value: ctx.usedRatio,
+                                      backgroundColor: colors.secondary,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        accent,
                                       ),
                                     ),
                                   ),
-                                ],
-                                if (hasHandoffNote) ...[
-                                  _buildNotesCard(colors, st, isFailed),
-                                  const SizedBox(height: 18),
-                                ] else ...[
-                                  Container(
-                                    padding: const EdgeInsets.all(14),
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceElevated,
-                                      borderRadius: AppRadii.radiusMd,
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Icon(
-                                          st.status == 'running'
-                                              ? Icons.timelapse
-                                              : Icons.notes_outlined,
-                                          size: 16,
-                                          color: st.status == 'running'
-                                              ? colors.info
-                                              : colors.mutedForeground,
-                                        ),
-                                        const SizedBox(width: 10),
-                                        Expanded(
-                                          child: st.status == 'running'
-                                              ? Builder(
-                                                  builder: (_) {
-                                                    final runningJob = snap.jobs
-                                                        .where(
-                                                          (j) =>
-                                                              j.status ==
-                                                                  'running' &&
-                                                              j.subtaskId ==
-                                                                  st.id,
-                                                        )
-                                                        .firstOrNull;
-                                                    final act =
-                                                        runningJob?.activity;
-                                                    final label = act != null
-                                                        ? (act.detail != null &&
-                                                                  act.detail!
-                                                                      .trim()
-                                                                      .isNotEmpty
-                                                              ? '${act.label}: ${act.detail!.trim()}'
-                                                              : act.label)
-                                                        : 'Worker ${st.roleId} is running…';
-                                                    return LiveActivityLine(
-                                                      label: label,
-                                                      step: act?.step ?? 0,
-                                                      retries:
-                                                          act?.llmRetries ?? 0,
-                                                      startedAtMs:
-                                                          act != null &&
-                                                              act.phaseStartedAtMs >
-                                                                  0
-                                                          ? act.phaseStartedAtMs
-                                                          : runningJob
-                                                                ?.createdAtMs,
-                                                      dotColor:
-                                                          act?.phase ==
-                                                              'llm_retrying'
-                                                          ? colors.warning
-                                                          : colors.info,
-                                                      textColor: colors.info,
-                                                      fontSize: 13.0,
-                                                    );
-                                                  },
-                                                )
-                                              : Text(
-                                                  'No result notes recorded yet.',
-                                                  style: TextStyle(
-                                                    fontSize: 13.5,
-                                                    color:
-                                                        colors.mutedForeground,
-                                                  ),
-                                                ),
-                                        ),
-                                        if (subtaskLogs.isNotEmpty)
-                                          TextButton(
-                                            style: AppButtonStyles.compactText(
-                                              context,
-                                            ),
-                                            onPressed: () => setState(
-                                              () =>
-                                                  _tab = _SubtaskModalTab.logs,
-                                            ),
-                                            child: Text(
-                                              'Logs (${subtaskLogs.length})',
-                                            ),
-                                          ),
-                                      ],
-                                    ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '$usedShort / $maxShort ($availShort free)',
+                                  style: AppTypography.monoStyle(
+                                    12.0,
+                                    height: 1.2,
+                                    color: colors.toneTextColor(tone),
                                   ),
-                                  const SizedBox(height: 16),
-                                ],
-                                if (!hasHandoffNote &&
-                                    briefPreview.trim().isNotEmpty) ...[
-                                  Container(
-                                    padding: const EdgeInsets.all(14),
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceElevated,
-                                      borderRadius: AppRadii.radiusMd,
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Icon(
-                                              Icons.subject,
-                                              size: 14,
-                                              color: colors.mutedForeground,
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Expanded(
-                                              child: Text(
-                                                'Task Brief',
-                                                style: TextStyle(
-                                                  fontSize: 13.0,
-                                                  fontWeight: FontWeight.w600,
-                                                  color:
-                                                      colors.foregroundStrong,
-                                                ),
-                                              ),
-                                            ),
-                                            TextButton.icon(
-                                              style:
-                                                  AppButtonStyles.compactText(
-                                                    context,
-                                                  ),
-                                              onPressed: () => setState(
-                                                () => _tab =
-                                                    _SubtaskModalTab.prompt,
-                                              ),
-                                              icon: const Icon(
-                                                Icons.arrow_forward,
-                                                size: 13,
-                                              ),
-                                              label: const Text(
-                                                'View full prompt',
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          _plainNotePreview(briefPreview),
-                                          maxLines: 5,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            height: 1.5,
-                                            color: colors.foreground,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 18),
-                                ],
-                                if (st.outputPaths.isNotEmpty) ...[
-                                  sectionLabel(
-                                    Icons.insert_drive_file_outlined,
-                                    'Output Files (${st.outputPaths.length})',
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Container(
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceElevated,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Column(
-                                      children: [
-                                        for (
-                                          var i = 0;
-                                          i < st.outputPaths.length;
-                                          i++
-                                        ) ...[
-                                          if (i > 0)
-                                            Divider(
-                                              height: 1,
-                                              color: colors.hairline,
-                                            ),
-                                          Padding(
-                                            padding: const EdgeInsets.fromLTRB(
-                                              12,
-                                              6,
-                                              6,
-                                              6,
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                Expanded(
-                                                  child: SelectableText(
-                                                    st.outputPaths[i],
-                                                    style:
-                                                        AppTypography.monoStyle(
-                                                          13.5,
-                                                          color:
-                                                              colors.foreground,
-                                                        ),
-                                                  ),
-                                                ),
-                                                IconButton(
-                                                  tooltip:
-                                                      _copiedPath ==
-                                                          st.outputPaths[i]
-                                                      ? 'Copied'
-                                                      : 'Copy path',
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  constraints:
-                                                      const BoxConstraints.tightFor(
-                                                        width: 26,
-                                                        height: 26,
-                                                      ),
-                                                  padding: EdgeInsets.zero,
-                                                  icon: Icon(
-                                                    _copiedPath ==
-                                                            st.outputPaths[i]
-                                                        ? Icons.check
-                                                        : Icons.copy_outlined,
-                                                    size: 13.5,
-                                                    color:
-                                                        _copiedPath ==
-                                                            st.outputPaths[i]
-                                                        ? colors.success
-                                                        : colors
-                                                              .mutedForeground,
-                                                  ),
-                                                  onPressed: () {
-                                                    final p = st.outputPaths[i];
-                                                    _copyValue(
-                                                      p,
-                                                      () => _copiedPath = p,
-                                                      () {
-                                                        if (_copiedPath == p) {
-                                                          _copiedPath = null;
-                                                        }
-                                                      },
-                                                    );
-                                                  },
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 18),
-                                ],
-                                if (st.dependsOn.isNotEmpty) ...[
-                                  sectionLabel(
-                                    Icons.link,
-                                    'Dependencies (${st.dependsOn.length})',
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Container(
-                                    padding: const EdgeInsets.all(10),
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceElevated,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Column(
-                                      children: [
-                                        for (final depId in st.dependsOn)
-                                          Builder(
-                                            builder: (context) {
-                                              final dep = subtaskById[depId];
-                                              final depNum =
-                                                  subtaskNumberById[depId];
-                                              final done = completedIds
-                                                  .contains(depId);
-                                              final isDepFailed =
-                                                  dep?.status == 'failed';
-                                              return Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      vertical: 4,
-                                                    ),
-                                                child: Row(
-                                                  children: [
-                                                    subtaskStatusIcon(
-                                                      colors,
-                                                      dep?.status ??
-                                                          (done
-                                                              ? 'completed'
-                                                              : 'pending'),
-                                                      size: 14,
-                                                    ),
-                                                    const SizedBox(width: 8),
-                                                    Expanded(
-                                                      child: Text(
-                                                        dep != null
-                                                            ? '${depNum != null ? '#$depNum · ' : ''}${dep.title}'
-                                                            : 'Missing dependency: $depId',
-                                                        style: TextStyle(
-                                                          fontSize: 13.5,
-                                                          color: dep == null
-                                                              ? colors.toneTextColor(
-                                                                  AppTone
-                                                                      .destructive,
-                                                                )
-                                                              : done
-                                                              ? colors
-                                                                    .mutedForeground
-                                                              : colors
-                                                                    .foreground,
-                                                        ),
-                                                      ),
-                                                    ),
-                                                    if (dep != null) ...[
-                                                      const SizedBox(width: 8),
-                                                      Text(
-                                                        '${dep.roleId} · ${dep.status}',
-                                                        style: TextStyle(
-                                                          fontSize: 12.0,
-                                                          color: isDepFailed
-                                                              ? colors.toneTextColor(
-                                                                  AppTone
-                                                                      .destructive,
-                                                                )
-                                                              : colors
-                                                                    .mutedForeground,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ],
-                                                ),
-                                              );
-                                            },
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 18),
-                                ],
-                                if (hasHandoffNote && hasPrompt)
-                                  Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: OutlinedButton.icon(
-                                      style: AppButtonStyles.compactOutlined(
-                                        context,
-                                      ),
-                                      onPressed: () => setState(
-                                        () => _tab = _SubtaskModalTab.prompt,
-                                      ),
-                                      icon: const Icon(
-                                        Icons.assignment_outlined,
-                                        size: 14,
-                                      ),
-                                      label: const Text('Inspect Prompt'),
-                                    ),
-                                  ),
+                                ),
                               ],
                             ),
                           ),
+                        );
+                      },
+                    ),
+                  if (st.costUsd > 0)
+                    StatusBadge(label: '\$${st.costUsd.toStringAsFixed(2)}'),
+                  if (st.completedAtMs != null && st.completedAtMs! > 0)
+                    Text(
+                      'Completed ${_formatBoardDateTimeShort(st.completedAtMs!)}',
+                      style: TextStyle(
+                        fontSize: 13.0,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                st.title,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.3,
+                  color: colors.foregroundStrong,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: colors.card,
+            border: Border(bottom: BorderSide(color: colors.hairline)),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  tabButton(
+                    key: const Key('studio-subtask-modal-tab-summary'),
+                    tab: _SubtaskModalTab.notes,
+                    label: 'Summary',
+                    icon: Icons.article_outlined,
+                  ),
+                  if (hasPrompt)
+                    tabButton(
+                      key: const Key('studio-subtask-modal-tab-prompt'),
+                      tab: _SubtaskModalTab.prompt,
+                      label: 'Instructions',
+                      icon: Icons.description_outlined,
+                    ),
+                  tabButton(
+                    key: const Key('studio-subtask-modal-tab-logs'),
+                    tab: _SubtaskModalTab.logs,
+                    label: 'Run Log',
+                    icon: Icons.receipt_long_outlined,
+                    badgeCount: subtaskLogs.length,
+                    errorBadge: subtaskErrors > 0,
                   ),
                 ],
               ),
-            ),
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (st.status == 'running' &&
+                      snap.cr.status != 'applied' &&
+                      widget.onStopSubtask != null) ...[
+                    TextButton.icon(
+                      key: Key('studio-subtask-modal-pause-${st.id}'),
+                      style: AppButtonStyles.compactText(context),
+                      onPressed: snap.busy
+                          ? null
+                          : () => unawaited(
+                              widget.onStopSubtask!(snap.cr, st, pause: true),
+                            ),
+                      icon: const Icon(Icons.pause_outlined, size: 14),
+                      label: const Text('Pause'),
+                    ),
+                    TextButton.icon(
+                      key: Key('studio-subtask-modal-stop-${st.id}'),
+                      style: AppButtonStyles.compactText(context),
+                      onPressed: snap.busy
+                          ? null
+                          : () => unawaited(
+                              widget.onStopSubtask!(snap.cr, st, pause: false),
+                            ),
+                      icon: const Icon(Icons.stop_outlined, size: 14),
+                      label: const Text('Stop'),
+                    ),
+                  ],
+                  if (snap.cr.status != 'applied' &&
+                      widget.onResetSubtask != null &&
+                      (st.status != 'pending' ||
+                          st.handoffNote != null ||
+                          st.jobId != null ||
+                          st.outputPaths.isNotEmpty))
+                    OutlinedButton.icon(
+                      key: Key('studio-subtask-modal-reset-${st.id}'),
+                      style: AppButtonStyles.compactDestructive(context),
+                      onPressed: snap.busy
+                          ? null
+                          : () => unawaited(
+                              widget.onResetSubtask!(snap.cr, st),
+                            ),
+                      icon: const Icon(Icons.restart_alt, size: 14),
+                      label: const Text('Clear & Reset'),
+                    ),
+                  if (st.status != 'running')
+                    TextButton.icon(
+                      style: AppButtonStyles.compactText(context),
+                      onPressed: snap.busy
+                          ? null
+                          : () => unawaited(
+                              widget.onUpdateSubtask(
+                                st,
+                                status: st.status == 'completed'
+                                    ? 'pending'
+                                    : 'completed',
+                              ),
+                            ),
+                      icon: Icon(
+                        st.status == 'completed'
+                            ? Icons.undo
+                            : Icons.check_circle_outline,
+                        size: 14,
+                      ),
+                      label: Text(
+                        st.status == 'completed' ? 'Reopen' : 'Mark Done',
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ),
-        );
-      },
+        ),
+        Expanded(
+          child: effectiveTab == _SubtaskModalTab.logs
+              ? _CrLogEntriesPane(
+                  key: ValueKey('logs-pane-subtask-${st.id}'),
+                  entries: subtaskLogs,
+                  loading: snap.loading,
+                  emptyMessage: 'No logs recorded for this subtask.',
+                  activeJob: runningJob,
+                  trailingMeta: (canRetry || subtaskChannel?.durationMs != null)
+                      ? Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (subtaskChannel?.durationMs != null)
+                              Text(
+                                _formatBoardDuration(
+                                  subtaskChannel!.durationMs!,
+                                ),
+                                style: AppTypography.monoStyle(
+                                  12.5,
+                                  color: colors.mutedForeground,
+                                ),
+                              ),
+                            if (canRetry)
+                              SizedBox(
+                                height: 24,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                    ),
+                                    foregroundColor: colors.foreground,
+                                    side: BorderSide(color: colors.hairline),
+                                  ),
+                                  onPressed: snap.busy
+                                      ? null
+                                      : () => unawaited(
+                                          widget.onRetrySubtask(snap.cr, st),
+                                        ),
+                                  icon: const Icon(Icons.refresh, size: 12),
+                                  label: const Text(
+                                    'Retry',
+                                    style: TextStyle(fontSize: 12.5),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        )
+                      : null,
+                )
+              : AppSelectionArea(
+                  child: effectiveTab == _SubtaskModalTab.prompt && hasPrompt
+                      ? _buildPromptTab(colors, st)
+                      : SingleChildScrollView(
+                          padding: const EdgeInsets.all(18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (canRetry) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  margin: const EdgeInsets.only(bottom: 18),
+                                  decoration: BoxDecoration(
+                                    color: colors.tintFill(colors.destructive),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: colors.tintBorder(
+                                        colors.destructive,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      TextField(
+                                        controller: _guidanceCtrl,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          color: colors.foreground,
+                                        ),
+                                        decoration: boardInputDecoration(
+                                          colors,
+                                          height: 34,
+                                          fillColor: colors.background,
+                                          hintText: 'Optional guidance before retrying…',
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 8,
+                                              ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 6,
+                                        children: [
+                                          FilledButton.tonalIcon(
+                                            style: FilledButton.styleFrom(
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                            onPressed: snap.busy
+                                                ? null
+                                                : () {
+                                                    final note = _guidanceCtrl
+                                                        .text
+                                                        .trim();
+                                                    unawaited(
+                                                      widget.onRetrySubtask(
+                                                        snap.cr,
+                                                        st,
+                                                        prompt: note.isEmpty
+                                                            ? null
+                                                            : note,
+                                                      ),
+                                                    );
+                                                    _guidanceCtrl.clear();
+                                                  },
+                                            icon: const Icon(
+                                              Icons.refresh,
+                                              size: 14,
+                                            ),
+                                            label: const Text(
+                                              'Retry',
+                                              style: TextStyle(fontSize: 13.5),
+                                            ),
+                                          ),
+                                          OutlinedButton.icon(
+                                            style:
+                                                AppButtonStyles.compactOutlined(
+                                                  context,
+                                                ),
+                                            onPressed: snap.busy
+                                                ? null
+                                                : () {
+                                                    final note = _guidanceCtrl
+                                                        .text
+                                                        .trim();
+                                                    unawaited(
+                                                      widget.onRetrySubtask(
+                                                        snap.cr,
+                                                        st,
+                                                        prompt: note.isEmpty
+                                                            ? null
+                                                            : note,
+                                                        freshSession: true,
+                                                      ),
+                                                    );
+                                                    _guidanceCtrl.clear();
+                                                  },
+                                            icon: const Icon(
+                                              Icons.restart_alt,
+                                              size: 14,
+                                            ),
+                                            label: const Text(
+                                              'Retry Fresh',
+                                              style: TextStyle(fontSize: 13.5),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ] else if (canRunPending) ...[
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 16),
+                                    child: FilledButton.tonalIcon(
+                                      onPressed: snap.busy
+                                          ? null
+                                          : () => unawaited(
+                                              widget.onRetrySubtask(
+                                                snap.cr,
+                                                st,
+                                              ),
+                                            ),
+                                      icon: const Icon(
+                                        Icons.play_arrow,
+                                        size: 15,
+                                      ),
+                                      label: const Text(
+                                        'Run Subtask',
+                                        style: TextStyle(fontSize: 13.5),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (hasHandoffNote) ...[
+                                _buildNotesCard(colors, st, isFailed),
+                                const SizedBox(height: 18),
+                              ] else ...[
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceElevated,
+                                    borderRadius: AppRadii.radiusMd,
+                                    border: Border.all(color: colors.hairline),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        st.status == 'running'
+                                            ? Icons.timelapse
+                                            : Icons.notes_outlined,
+                                        size: 16,
+                                        color: st.status == 'running'
+                                            ? colors.info
+                                            : colors.mutedForeground,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: st.status == 'running'
+                                            ? Builder(
+                                                builder: (_) {
+                                                  final act =
+                                                      runningJob?.activity;
+                                                  final label = act != null
+                                                      ? (act.detail != null &&
+                                                                act.detail!
+                                                                    .trim()
+                                                                    .isNotEmpty
+                                                            ? '${act.label}: ${act.detail!.trim()}'
+                                                            : act.label)
+                                                      : 'Worker ${st.roleId} is running…';
+                                                  return LiveActivityLine(
+                                                    label: label,
+                                                    step: act?.step ?? 0,
+                                                    retries:
+                                                        act?.llmRetries ?? 0,
+                                                    startedAtMs:
+                                                        act != null &&
+                                                            act.phaseStartedAtMs >
+                                                                0
+                                                        ? act.phaseStartedAtMs
+                                                        : runningJob
+                                                              ?.createdAtMs,
+                                                    dotColor:
+                                                        act?.phase ==
+                                                            'llm_retrying'
+                                                        ? colors.warning
+                                                        : colors.info,
+                                                    textColor: colors.info,
+                                                    fontSize: 13.0,
+                                                  );
+                                                },
+                                              )
+                                            : Text(
+                                                'No result notes recorded yet.',
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  color: colors.mutedForeground,
+                                                ),
+                                              ),
+                                      ),
+                                      if (subtaskLogs.isNotEmpty)
+                                        TextButton(
+                                          style: AppButtonStyles.compactText(
+                                            context,
+                                          ),
+                                          onPressed: () => widget.onTabChanged(
+                                            _SubtaskModalTab.logs,
+                                          ),
+                                          child: Text(
+                                            'Logs (${subtaskLogs.length})',
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                              ],
+                              if (!hasHandoffNote &&
+                                  briefPreview.trim().isNotEmpty) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceElevated,
+                                    borderRadius: AppRadii.radiusMd,
+                                    border: Border.all(color: colors.hairline),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            Icons.subject,
+                                            size: 14,
+                                            color: colors.mutedForeground,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              'Task Brief',
+                                              style: TextStyle(
+                                                fontSize: 13.0,
+                                                fontWeight: FontWeight.w600,
+                                                color: colors.foregroundStrong,
+                                              ),
+                                            ),
+                                          ),
+                                          TextButton.icon(
+                                            style: AppButtonStyles.compactText(
+                                              context,
+                                            ),
+                                            onPressed: () =>
+                                                widget.onTabChanged(
+                                                  _SubtaskModalTab.prompt,
+                                                ),
+                                            icon: const Icon(
+                                              Icons.arrow_forward,
+                                              size: 13,
+                                            ),
+                                            label: const Text(
+                                              'View full prompt',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        _plainNotePreview(briefPreview),
+                                        maxLines: 5,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          height: 1.5,
+                                          color: colors.foreground,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                              ],
+                              if (st.outputPaths.isNotEmpty) ...[
+                                sectionLabel(
+                                  Icons.insert_drive_file_outlined,
+                                  'Output Files (${st.outputPaths.length})',
+                                ),
+                                const SizedBox(height: 8),
+                                Container(
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: colors.hairline),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      for (
+                                        var i = 0;
+                                        i < st.outputPaths.length;
+                                        i++
+                                      ) ...[
+                                        if (i > 0)
+                                          Divider(
+                                            height: 1,
+                                            color: colors.hairline,
+                                          ),
+                                        Padding(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            12,
+                                            6,
+                                            6,
+                                            6,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: SelectableText(
+                                                  st.outputPaths[i],
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        13.5,
+                                                        color:
+                                                            colors.foreground,
+                                                      ),
+                                                ),
+                                              ),
+                                              IconButton(
+                                                tooltip:
+                                                    _copiedPath ==
+                                                        st.outputPaths[i]
+                                                    ? 'Copied'
+                                                    : 'Copy path',
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                constraints:
+                                                    const BoxConstraints.tightFor(
+                                                      width: 26,
+                                                      height: 26,
+                                                    ),
+                                                padding: EdgeInsets.zero,
+                                                icon: Icon(
+                                                  _copiedPath ==
+                                                          st.outputPaths[i]
+                                                      ? Icons.check
+                                                      : Icons.copy_outlined,
+                                                  size: 13.5,
+                                                  color:
+                                                      _copiedPath ==
+                                                          st.outputPaths[i]
+                                                      ? colors.success
+                                                      : colors.mutedForeground,
+                                                ),
+                                                onPressed: () {
+                                                  final p = st.outputPaths[i];
+                                                  _copyValue(
+                                                    p,
+                                                    () => _copiedPath = p,
+                                                    () {
+                                                      if (_copiedPath == p) {
+                                                        _copiedPath = null;
+                                                      }
+                                                    },
+                                                  );
+                                                },
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                              ],
+                              if (st.dependsOn.isNotEmpty) ...[
+                                sectionLabel(
+                                  Icons.link,
+                                  'Dependencies (${st.dependsOn.length})',
+                                ),
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceElevated,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: colors.hairline),
+                                  ),
+                                  child: Column(
+                                    children: [
+                                      for (final depId in st.dependsOn)
+                                        Builder(
+                                          builder: (context) {
+                                            final dep = subtaskById[depId];
+                                            final depNum =
+                                                subtaskNumberById[depId];
+                                            final done = completedIds.contains(
+                                              depId,
+                                            );
+                                            final isDepFailed =
+                                                dep?.status == 'failed';
+                                            final row = Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 5,
+                                                  ),
+                                              child: Row(
+                                                children: [
+                                                  subtaskStatusIcon(
+                                                    colors,
+                                                    dep?.status ??
+                                                        (done
+                                                            ? 'completed'
+                                                            : 'pending'),
+                                                    size: 14,
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Expanded(
+                                                    child: Text(
+                                                      dep != null
+                                                          ? '${depNum != null ? '#$depNum · ' : ''}${dep.title}'
+                                                          : 'Missing dependency: $depId',
+                                                      style: TextStyle(
+                                                        fontSize: 13.5,
+                                                        color: dep == null
+                                                            ? colors.toneTextColor(
+                                                                AppTone
+                                                                    .destructive,
+                                                              )
+                                                            : done
+                                                            ? colors
+                                                                  .mutedForeground
+                                                            : colors.foreground,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  if (dep != null) ...[
+                                                    const SizedBox(width: 8),
+                                                    Text(
+                                                      '${dep.roleId} · ${dep.status}',
+                                                      style: TextStyle(
+                                                        fontSize: 12.0,
+                                                        color: isDepFailed
+                                                            ? colors.toneTextColor(
+                                                                AppTone
+                                                                    .destructive,
+                                                              )
+                                                            : colors
+                                                                  .mutedForeground,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            );
+                                            if (dep != null &&
+                                                widget.onSelectSubtask !=
+                                                    null) {
+                                              return TapSurface(
+                                                borderRadius: AppRadii.radiusSm,
+                                                onTap: () =>
+                                                    widget.onSelectSubtask!(
+                                                      dep.id,
+                                                    ),
+                                                child: row,
+                                              );
+                                            }
+                                            return row;
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(height: 18),
+                              ],
+                              if (hasHandoffNote && hasPrompt)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    style: AppButtonStyles.compactOutlined(
+                                      context,
+                                    ),
+                                    onPressed: () => widget.onTabChanged(
+                                      _SubtaskModalTab.prompt,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.assignment_outlined,
+                                      size: 14,
+                                    ),
+                                    label: const Text('Inspect Prompt'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                ),
+        ),
+      ],
     );
   }
 }
@@ -6561,23 +6645,25 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
                     Icon(icon, size: 18, color: accent),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            heading,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: colors.foregroundStrong,
+                      child: AppSelectionArea(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              heading,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: colors.foregroundStrong,
+                              ),
                             ),
-                          ),
-                          StatusBadge(label: badgeLabel, tone: tone),
-                          if (cr.reviewRound > 0)
-                            StatusBadge(label: 'Round ${cr.reviewRound}'),
-                        ],
+                            StatusBadge(label: badgeLabel, tone: tone),
+                            if (cr.reviewRound > 0)
+                              StatusBadge(label: 'Round ${cr.reviewRound}'),
+                          ],
+                        ),
                       ),
                     ),
                     if (summary.isNotEmpty)
@@ -6850,8 +6936,6 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   String? _copiedCommitSha;
   String? _editingSubtaskId;
   String? _error;
-  bool _suggestingBlockers = false;
-  String? _blockerReviewNote;
   Timer? _pollTimer;
   Timer? _liveRefreshDebounce;
 
@@ -6915,7 +6999,12 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         _ => _SubtaskModalTab.notes,
       };
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _openSubtaskModal(targetId, initialTab: targetTab);
+        if (mounted) {
+          _openActivityLogsDialog(
+            initialChannelId: 'subtask-$targetId',
+            initialSubtaskTab: targetTab,
+          );
+        }
       });
     }
   }
@@ -7502,26 +7591,6 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     });
   }
 
-  void _openSubtaskModal(
-    String subtaskId, {
-    _SubtaskModalTab initialTab = _SubtaskModalTab.notes,
-  }) {
-    unawaited(
-      showDialog<void>(
-        context: context,
-        builder: (_) => _SubtaskDetailDialog(
-          subtaskId: subtaskId,
-          initialTab: initialTab,
-          detailListenable: _detailNotifier,
-          onRetrySubtask: _retryOne,
-          onUpdateSubtask: _updateSubtask,
-          onStopSubtask: widget.onStopSubtask != null ? _stopOne : null,
-          onResetSubtask: widget.onResetSubtask != null ? _resetOne : null,
-        ),
-      ),
-    );
-  }
-
   Future<void> _loadOlderLogs() async {
     if (_loadingOlderLogs || !_hasMoreLogs) return;
     final current = _mergedLogs(_detail?.logs ?? const []);
@@ -7554,15 +7623,21 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     }
   }
 
-  void _openLogsModal({String initialChannelId = 'all'}) {
+  void _openActivityLogsDialog({
+    String initialChannelId = 'all',
+    _SubtaskModalTab initialSubtaskTab = _SubtaskModalTab.logs,
+  }) {
     unawaited(
       showDialog<void>(
         context: context,
         builder: (_) => _CrLogsDialog(
           detailListenable: _detailNotifier,
           initialChannelId: initialChannelId,
-          onRetrySubtask: (cr, st, {bool freshSession = false}) =>
-              _retryOne(cr, st, freshSession: freshSession),
+          initialSubtaskTab: initialSubtaskTab,
+          onRetrySubtask: _retryOne,
+          onUpdateSubtask: _updateSubtask,
+          onStopSubtask: widget.onStopSubtask != null ? _stopOne : null,
+          onResetSubtask: widget.onResetSubtask != null ? _resetOne : null,
           onLoadOlderLogs: _loadOlderLogs,
           onSearchAllLogs: (query) => widget.client.searchHistory(
             widget.projectId,
@@ -7772,44 +7847,6 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     }
   }
 
-  Future<StudioBlockerReviewInfo> _runBlockerReview() async {
-    setState(() {
-      _suggestingBlockers = true;
-      _error = null;
-      _blockerReviewNote = null;
-    });
-    try {
-      final result = await widget.client.reviewChangeRequestBlockers(
-        widget.projectId,
-        widget.initialCr.id,
-      );
-      if (mounted) {
-        setState(() {
-          final prev = _detail;
-          _detail = StudioChangeRequestDetailInfo(
-            changeRequest: result.changeRequest,
-            subtasks: prev?.subtasks ?? result.changeRequest.subtasks,
-            jobs: prev?.jobs ?? const [],
-            logs: prev?.logs ?? const [],
-            history: prev?.history ?? const [],
-          );
-          _blockerReviewNote = result.reason.isNotEmpty
-              ? '${result.reviewedBy}: ${result.reason}'
-              : 'Reviewed by ${result.reviewedBy}.';
-        });
-        _syncDetailNotifier();
-        widget.onChanged();
-        await _loadDetail(silent: true);
-      }
-      return result;
-    } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
-      rethrow;
-    } finally {
-      if (mounted) setState(() => _suggestingBlockers = false);
-    }
-  }
-
   void _openScopeModal(StudioChangeRequestInfo cr) {
     unawaited(
       showDialog<void>(
@@ -7819,7 +7856,6 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           projectId: widget.projectId,
           cr: cr,
           allChangeRequests: widget.allChangeRequests,
-          onSuggestBlockers: _runBlockerReview,
           onSave: (dependsOn, ownedPaths) async {
             final updated = await widget.client.updateChangeRequest(
               widget.projectId,
@@ -8767,43 +8803,45 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              if (showLiveDot) ...[
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: tint,
-                                    shape: BoxShape.circle,
+                      child: AppSelectionArea(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (showLiveDot) ...[
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: tint,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    heading,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.foregroundStrong,
+                                    ),
                                   ),
                                 ),
-                                const SizedBox(width: 6),
                               ],
-                              Expanded(
-                                child: Text(
-                                  heading,
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.foregroundStrong,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: colors.mutedForeground,
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -8842,14 +8880,16 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                reviewSummaryPreview,
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.48,
-                                  color: colors.foreground,
+                              AppSelectionArea(
+                                child: Text(
+                                  reviewSummaryPreview,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.48,
+                                    color: colors.foreground,
+                                  ),
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -9606,14 +9646,16 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    cr.brief,
-                    maxLines: 6,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      height: 1.55,
-                      color: colors.foreground,
+                  AppSelectionArea(
+                    child: Text(
+                      cr.brief,
+                      maxLines: 6,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.55,
+                        color: colors.foreground,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -9703,146 +9745,129 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             : colors.mutedForeground,
                       ),
                     ),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          key: const Key('studio-cr-pm-assess-btn'),
-                          onPressed: _suggestingBlockers
-                              ? null
-                              : () => unawaited(_runBlockerReview()),
-                          icon: Icon(
-                            _suggestingBlockers
-                                ? Icons.hourglass_top
-                                : Icons.auto_awesome,
-                            size: 14,
-                          ),
-                          label: Text(
-                            _suggestingBlockers
-                                ? 'Checking…'
-                                : 'Run PM Feasibility Check',
-                          ),
-                        ),
-                        TextButton.icon(
-                          key: const Key('studio-cr-add-req-blocker-btn'),
-                          onPressed: _busy
-                              ? null
-                              : () => unawaited(
-                                  _showAddRequirementBlockerDialog(),
-                                ),
-                          icon: const Icon(Icons.add, size: 14),
-                          label: const Text('Add Blocker'),
-                        ),
-                      ],
+                    TextButton.icon(
+                      key: const Key('studio-cr-add-req-blocker-btn'),
+                      onPressed: _busy
+                          ? null
+                          : () => unawaited(_showAddRequirementBlockerDialog()),
+                      icon: const Icon(Icons.add, size: 14),
+                      label: const Text('Add Blocker'),
                     ),
                   ],
                 ),
                 if (cr.requirementBlockers.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  for (final b in cr.requirementBlockers)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: colors.card,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: b.isOpen
-                              ? colors.tintBorder(colors.destructive)
-                              : colors.hairline,
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.secondary,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  b.kind,
-                                  style: AppTypography.monoStyle(
-                                    11,
-                                    color: colors.mutedForeground,
-                                  ),
-                                ),
+                  AppSelectionArea(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final b in cr.requirementBlockers)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: colors.card,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: b.isOpen
+                                    ? colors.tintBorder(colors.destructive)
+                                    : colors.hairline,
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  b.title,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.foregroundStrong,
-                                  ),
-                                ),
-                              ),
-                              if (b.isOpen)
-                                FilledButton.tonal(
-                                  key: Key('studio-req-resolve-${b.id}'),
-                                  onPressed: _busy
-                                      ? null
-                                      : () => unawaited(
-                                          _showResolveRequirementBlockerDialog(
-                                            b,
-                                          ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colors.secondary,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        b.kind,
+                                        style: AppTypography.monoStyle(
+                                          11,
+                                          color: colors.mutedForeground,
                                         ),
-                                  child: const Text('Resolve'),
-                                )
-                              else
-                                Text(
-                                  'Resolved',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.success,
-                                  ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        b.title,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.foregroundStrong,
+                                        ),
+                                      ),
+                                    ),
+                                    if (b.isOpen)
+                                      FilledButton.tonal(
+                                        key: Key('studio-req-resolve-${b.id}'),
+                                        onPressed: _busy
+                                            ? null
+                                            : () => unawaited(
+                                                _showResolveRequirementBlockerDialog(
+                                                  b,
+                                                ),
+                                              ),
+                                        child: const Text('Resolve'),
+                                      )
+                                    else
+                                      Text(
+                                        'Resolved',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.success,
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                            ],
+                                if (b.detail.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    b.detail,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: colors.foreground,
+                                    ),
+                                  ),
+                                ],
+                                if (b.suggestedAction != null &&
+                                    b.suggestedAction!.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Suggested: ${b.suggestedAction}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: colors.mutedForeground,
+                                    ),
+                                  ),
+                                ],
+                                if (b.resolutionNote != null &&
+                                    b.resolutionNote!.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Resolution: ${b.resolutionNote}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: colors.success,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
-                          if (b.detail.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              b.detail,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: colors.foreground,
-                              ),
-                            ),
-                          ],
-                          if (b.suggestedAction != null &&
-                              b.suggestedAction!.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'Suggested: ${b.suggestedAction}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ],
-                          if (b.resolutionNote != null &&
-                              b.resolutionNote!.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              'Resolution: ${b.resolutionNote}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colors.success,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                      ],
                     ),
+                  ),
                 ],
               ],
             ),
@@ -10129,14 +10154,16 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                     ],
                                   ),
                                   const SizedBox(height: 3),
-                                  Text(
-                                    _plainNotePreview(cr.lastReviewSummary!),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.0,
-                                      height: 1.42,
-                                      color: colors.mutedForeground,
+                                  AppSelectionArea(
+                                    child: Text(
+                                      _plainNotePreview(cr.lastReviewSummary!),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.0,
+                                        height: 1.42,
+                                        color: colors.mutedForeground,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -10169,9 +10196,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 ? const Radius.circular(8)
                                 : Radius.zero,
                           ),
-                          onTap: () => _openSubtaskModal(
-                            st.id,
-                            initialTab: _SubtaskModalTab.notes,
+                          onTap: () => _openActivityLogsDialog(
+                            initialChannelId: 'subtask-${st.id}',
+                            initialSubtaskTab: _SubtaskModalTab.notes,
                           ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -10222,18 +10249,20 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                         ],
                                       ),
                                       const SizedBox(height: 2),
-                                      Text(
-                                        _plainNotePreview(st.handoffNote!),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 13.0,
-                                          height: 1.4,
-                                          color: st.status == 'failed'
-                                              ? colors.toneTextColor(
-                                                  AppTone.destructive,
-                                                )
-                                              : colors.mutedForeground,
+                                      AppSelectionArea(
+                                        child: Text(
+                                          _plainNotePreview(st.handoffNote!),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.0,
+                                            height: 1.4,
+                                            color: st.status == 'failed'
+                                                ? colors.toneTextColor(
+                                                    AppTone.destructive,
+                                                  )
+                                                : colors.mutedForeground,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -10261,41 +10290,15 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             colors,
             Icons.account_tree_outlined,
             'Dependencies & File Scope',
-            trailing: Wrap(
-              spacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: _suggestingBlockers
-                      ? null
-                      : () => unawaited(_runBlockerReview()),
-                  icon: _suggestingBlockers
-                      ? const SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(strokeWidth: 1.5),
-                        )
-                      : const Icon(Icons.auto_awesome_outlined, size: 13.5),
-                  label: Text(
-                    _suggestingBlockers ? 'Reviewing…' : 'Suggest blockers',
-                  ),
-                ),
-                OutlinedButton.icon(
-                  key: Key('studio-cr-open-scope-${cr.id}'),
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => _openScopeModal(cr),
-                  icon: const Icon(Icons.edit_outlined, size: 13.5),
-                  label: const Text('Edit'),
-                ),
-              ],
+            trailing: OutlinedButton.icon(
+              key: Key('studio-cr-open-scope-${cr.id}'),
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: () => _openScopeModal(cr),
+              icon: const Icon(Icons.edit_outlined, size: 13.5),
+              label: const Text('Edit'),
             ),
           ),
           const SizedBox(height: 8),
-          if (_blockerReviewNote != null) ...[
-            AppBanner(tone: AppTone.info, message: _blockerReviewNote!),
-            const SizedBox(height: 8),
-          ],
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -10310,7 +10313,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     blocksTickets.isEmpty &&
                     cr.ownedPaths.isEmpty)
                   Text(
-                    'No blockers or file scope configured yet. Use Suggest blockers or Edit to link tickets and paths.',
+                    'No blockers or file scope configured yet. Use Edit to link tickets and paths.',
                     style: TextStyle(
                       fontSize: 13.0,
                       color: colors.mutedForeground,
@@ -10629,7 +10632,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               ],
             ),
             preview: latestLogPreview,
-            onTap: () => _openLogsModal(initialChannelId: 'all'),
+            onTap: () => _openActivityLogsDialog(initialChannelId: 'all'),
           ),
           const SizedBox(height: 6),
           _buildLauncherRow(
@@ -10852,7 +10855,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       : TapSurface(
                           key: Key('studio-detail-subtask-open-${st.id}'),
                           borderRadius: AppRadii.radiusSm,
-                          onTap: () => _openSubtaskModal(st.id),
+                          onTap: () => _openActivityLogsDialog(
+                            initialChannelId: 'subtask-${st.id}',
+                            initialSubtaskTab: _SubtaskModalTab.notes,
+                          ),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 4,
@@ -11065,7 +11071,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     message: 'Inspect subtask details',
                     child: TapSurface(
                       borderRadius: AppRadii.radiusSm,
-                      onTap: () => _openSubtaskModal(st.id),
+                      onTap: () => _openActivityLogsDialog(
+                        initialChannelId: 'subtask-${st.id}',
+                        initialSubtaskTab: _SubtaskModalTab.notes,
+                      ),
                       child: SizedBox(
                         width: 22,
                         height: 24,
@@ -11144,7 +11153,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             message: tooltip,
                             child: TapSurface(
                               borderRadius: AppRadii.radiusSm,
-                              onTap: () => _openSubtaskModal(dep.id),
+                              onTap: () => _openActivityLogsDialog(
+                                initialChannelId: 'subtask-${dep.id}',
+                                initialSubtaskTab: _SubtaskModalTab.notes,
+                              ),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -11241,9 +11253,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                   ? colors.success
                                   : colors.info,
                             ),
-                      onTap: () => _openSubtaskModal(
-                        st.id,
-                        initialTab: _SubtaskModalTab.notes,
+                      onTap: () => _openActivityLogsDialog(
+                        initialChannelId: 'subtask-${st.id}',
+                        initialSubtaskTab: _SubtaskModalTab.notes,
                       ),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -11299,9 +11311,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     TapSurface(
                       borderRadius: AppRadii.radiusSm,
                       color: colors.background,
-                      onTap: () => _openSubtaskModal(
-                        st.id,
-                        initialTab: _SubtaskModalTab.prompt,
+                      onTap: () => _openActivityLogsDialog(
+                        initialChannelId: 'subtask-${st.id}',
+                        initialSubtaskTab: _SubtaskModalTab.prompt,
                       ),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
@@ -11337,7 +11349,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     TapSurface(
                       borderRadius: AppRadii.radiusSm,
                       color: colors.background,
-                      onTap: () => _openSubtaskModal(st.id),
+                      onTap: () => _openActivityLogsDialog(
+                        initialChannelId: 'subtask-${st.id}',
+                        initialSubtaskTab: _SubtaskModalTab.notes,
+                      ),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -11376,8 +11391,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       color: errorCount > 0
                           ? colors.tintFill(colors.destructive)
                           : colors.background,
-                      onTap: () =>
-                          _openLogsModal(initialChannelId: 'subtask-${st.id}'),
+                      onTap: () => _openActivityLogsDialog(
+                        initialChannelId: 'subtask-${st.id}',
+                        initialSubtaskTab: _SubtaskModalTab.logs,
+                      ),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -11432,9 +11449,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   color: isFailed
                       ? colors.tintFill(colors.destructive)
                       : colors.background,
-                  onTap: () => _openSubtaskModal(
-                    st.id,
-                    initialTab: _SubtaskModalTab.notes,
+                  onTap: () => _openActivityLogsDialog(
+                    initialChannelId: 'subtask-${st.id}',
+                    initialSubtaskTab: _SubtaskModalTab.notes,
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(6),
@@ -11852,13 +11869,15 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             child: Row(
                               children: [
                                 Expanded(
-                                  child: Text(
-                                    cr.title,
-                                    style: TextStyle(
-                                      fontSize: 18.0,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.25,
-                                      color: colors.foregroundStrong,
+                                  child: AppSelectionArea(
+                                    child: Text(
+                                      cr.title,
+                                      style: TextStyle(
+                                        fontSize: 18.0,
+                                        fontWeight: FontWeight.w600,
+                                        height: 1.25,
+                                        color: colors.foregroundStrong,
+                                      ),
                                     ),
                                   ),
                                 ),

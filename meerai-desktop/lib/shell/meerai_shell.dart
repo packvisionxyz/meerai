@@ -91,10 +91,24 @@ class MeeraiShell extends StatefulWidget {
   static VoidCallback? onWillExit;
   static _MeeraiShellState? _activeState;
 
+  static bool requestAgentAttention() {
+    final state = _activeState;
+    if (state == null || !state.mounted) return false;
+    state._openAgentAttention();
+    return true;
+  }
+
   static bool requestHubInbox() {
     final state = _activeState;
     if (state == null || !state.mounted) return false;
     state._openHubInbox();
+    return true;
+  }
+
+  static bool requestStudioReview() {
+    final state = _activeState;
+    if (state == null || !state.mounted) return false;
+    state._openStudioReview();
     return true;
   }
 
@@ -187,9 +201,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
     _lifecycleListener = AppLifecycleListener(
       onExitRequested: _handleExitRequested,
     );
-    widget.attentionNotifier?.updatePendingCount(
-      widget.controller.pendingHubCount,
-    );
+    _syncAttentionNotifications();
   }
 
   @override
@@ -268,9 +280,48 @@ class _MeeraiShellState extends State<MeeraiShell> {
     if (mounted) setState(() {});
   }
 
+  void _openAgentAttention() {
+    _setMode(DesktopAppMode.agent);
+    final hasActivePending =
+        _chrome.agentPendingApprovals.isNotEmpty ||
+        _chrome.agentPendingQuestions.isNotEmpty;
+    if (!hasActivePending && _chrome.agentWaitingSessions.isNotEmpty) {
+      unawaited(
+        _chrome.onAgentNavigateTo?.call(
+              _chrome.agentWaitingSessions.first.id,
+            ) ??
+            Future<void>.value(),
+      );
+    }
+  }
+
   void _openHubInbox() {
     _setMode(DesktopAppMode.hub);
     _hubAttentionOpenSignal.value++;
+  }
+
+  void _openStudioReview() {
+    _setMode(DesktopAppMode.studio);
+    _chrome.onStudioOpenReview?.call();
+  }
+
+  void _syncAttentionNotifications() {
+    final notifier = widget.attentionNotifier;
+    if (notifier == null) return;
+    final counts = <(DesktopAppMode, int)>[
+      (DesktopAppMode.agent, _chrome.agentPendingRequestCount),
+      (DesktopAppMode.hub, widget.controller.pendingHubCount),
+      (DesktopAppMode.studio, _chrome.studioNeedsReviewCount),
+    ];
+    for (final (mode, count) in counts) {
+      notifier.updateModePending(
+        mode,
+        count,
+        detail: count > 0
+            ? _chrome.attentionDetailFor(mode, expectedCount: count)
+            : null,
+      );
+    }
   }
 
   Future<void> _confirmStopServer() async {
@@ -340,6 +391,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
 
   void _onChromeUpdated() {
     _navHistory.record(_currentNavEntry(_modeNotifier.value));
+    _syncAttentionNotifications();
   }
 
   void _onNavHistoryChanged() {
@@ -354,9 +406,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
       _hfDownloads.stop();
     }
     _lastDaemonRunning = running;
-    widget.attentionNotifier?.updatePendingCount(
-      widget.controller.pendingHubCount,
-    );
+    _syncAttentionNotifications();
     if (mounted) setState(() {});
   }
 
@@ -456,24 +506,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
       builder: (_) => NotificationsCenterDialog(
         chrome: _chrome,
         daemonController: widget.controller,
-        onOpenAgent: () {
-          _setMode(DesktopAppMode.agent);
-          final hasActivePending =
-              _chrome.agentPendingApprovals.isNotEmpty ||
-              _chrome.agentPendingQuestions.isNotEmpty;
-          if (!hasActivePending && _chrome.agentWaitingSessions.isNotEmpty) {
-            unawaited(
-              _chrome.onAgentNavigateTo?.call(
-                    _chrome.agentWaitingSessions.first.id,
-                  ) ??
-                  Future<void>.value(),
-            );
-          }
-        },
-        onOpenStudioReview: () {
-          _setMode(DesktopAppMode.studio);
-          _chrome.onStudioOpenReview?.call();
-        },
+        onOpenAgent: _openAgentAttention,
+        onOpenStudioReview: _openStudioReview,
         onOpenHubAttention: _openHubInbox,
         onOpenHubNotification: (notif) {
           _setMode(DesktopAppMode.hub);
@@ -598,7 +632,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
     return showDialog<void>(
       context: context,
       builder: (_) => HfModelsDialog(
-        adapter: HfModelsAdapter.shared(agentClient, hub: hubClient),
+        adapter: HfModelsAdapter.shared(agentClient),
         daemonRunning: widget.controller.isRunning,
         pickDirectory: widget.pickDirectory,
       ),

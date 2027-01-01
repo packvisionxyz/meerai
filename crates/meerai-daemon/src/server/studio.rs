@@ -3837,29 +3837,6 @@ async fn dispatch_post(
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some((project_id, cr_id)) =
-                extract_project_pair(path, "/change-requests/", "/review-blockers")
-            {
-                return match mount.engine.review_ticket_blockers(project_id, cr_id).await {
-                    Ok(res) => json_response(
-                        StatusCode::OK,
-                        &meerai_protocol::studio::StudioBlockerReviewResponse {
-                            change_request: map_change_request_for_mount(mount, res.change_request),
-                            feasible: res.feasible,
-                            linked_blockers: res.linked_blockers,
-                            suggested_paths: res.suggested_paths,
-                            added_requirement_blockers: res
-                                .added_requirement_blockers
-                                .into_iter()
-                                .map(map_requirement_blocker)
-                                .collect(),
-                            reviewed_by: res.reviewed_by,
-                            reason: res.reason,
-                        },
-                    ),
-                    Err(err) => studio_err_response(err),
-                };
-            }
             if let Some((project_id, cr_id, blocker_id)) = extract_cr_blocker_resolve(path) {
                 let body: meerai_protocol::studio::ResolveStudioRequirementBlockerRequest =
                     match parse_optional_json(req).await {
@@ -4048,9 +4025,6 @@ async fn dispatch_post(
                         } else {
                             cr
                         };
-                        mount
-                            .engine
-                            .spawn_ticket_blocker_review(project_id.to_string(), cr.id.clone());
                         json_response(
                             StatusCode::CREATED,
                             &map_change_request_for_mount(mount, cr),

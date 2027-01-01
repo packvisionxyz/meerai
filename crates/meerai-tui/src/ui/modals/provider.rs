@@ -331,6 +331,200 @@ pub(super) fn render_provider_modal(
                 rows[2],
             );
         }
+        ActiveModal::LocalServers { selected, .. } => {
+            let popup = cap_width(centered_rect_fixed(area, 86, 18), 86);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Local Servers (shared)", true);
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Min(0),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "Shared across Agent, Hub, and Studio on this machine.",
+                    Style::default().fg(theme::p().muted),
+                )),
+                rows[0],
+            );
+
+            let llama = app.llama_server_status.as_ref();
+            let llama_state = match llama.map(|s| s.state) {
+                Some(meerai_common::llama_cpp::LlamaServerRunState::RunningManaged) => {
+                    match llama.and_then(|s| s.pid) {
+                        Some(pid) => format!("running (managed, pid {pid})"),
+                        None => "running (managed)".to_string(),
+                    }
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::RunningExternal) => {
+                    "running (external)".to_string()
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::Starting) => {
+                    "starting...".to_string()
+                }
+                Some(meerai_common::llama_cpp::LlamaServerRunState::Failed) => "failed".to_string(),
+                _ => {
+                    if llama.is_some_and(|s| !s.binary_found) {
+                        "stopped (llama-server not found in PATH)".to_string()
+                    } else {
+                        "stopped".to_string()
+                    }
+                }
+            };
+            let llama_color = if llama.is_some_and(|s| s.state.is_running()) {
+                theme::p().success
+            } else if llama
+                .is_some_and(|s| s.state == meerai_common::llama_cpp::LlamaServerRunState::Failed)
+            {
+                theme::p().error
+            } else {
+                theme::p().muted
+            };
+            let llama_prefix = if selected == 0 { "> " } else { "  " };
+            let mut llama_lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        format!("{llama_prefix}llama-server (llama.cpp)  "),
+                        Style::default()
+                            .fg(if selected == 0 {
+                                theme::p().text
+                            } else {
+                                theme::p().muted
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(llama_state, Style::default().fg(llama_color)),
+                ]),
+                Line::from(Span::styled(
+                    format!(
+                        "    URL: {}",
+                        llama
+                            .map(|s| s.base_url.as_str())
+                            .unwrap_or(meerai_common::llama_cpp::DEFAULT_LLAMA_CPP_BASE_URL)
+                    ),
+                    Style::default().fg(theme::p().faint),
+                )),
+                Line::from(Span::styled(
+                    format!(
+                        "    models.ini: {}",
+                        llama
+                            .and_then(|s| s.config_path.as_deref())
+                            .unwrap_or("(unavailable)")
+                    ),
+                    Style::default().fg(theme::p().faint),
+                )),
+                Line::from(Span::styled(
+                    format!(
+                        "    Cache: {}",
+                        llama
+                            .and_then(|s| s.cache_dir.as_deref())
+                            .unwrap_or("(default)")
+                    ),
+                    Style::default().fg(theme::p().faint),
+                )),
+            ];
+            if let Some(err) = llama.and_then(|s| s.last_error.as_deref()) {
+                llama_lines.push(Line::from(Span::styled(
+                    format!("    Error: {err}"),
+                    Style::default().fg(theme::p().error),
+                )));
+            }
+            frame.render_widget(
+                Paragraph::new(llama_lines).wrap(Wrap { trim: false }),
+                rows[2],
+            );
+
+            let mlx = app.mlx_server_status.as_ref();
+            let mlx_state = match mlx.map(|s| s.state) {
+                Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
+                    match mlx.and_then(|s| s.pid) {
+                        Some(pid) => format!("running (managed, pid {pid})"),
+                        None => "running (managed)".to_string(),
+                    }
+                }
+                Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
+                    "running (external)".to_string()
+                }
+                Some(meerai_common::mlx::MlxServerRunState::Starting) => "starting...".to_string(),
+                Some(meerai_common::mlx::MlxServerRunState::Failed) => "failed".to_string(),
+                _ => {
+                    if mlx.is_some_and(|s| !s.binary_found) {
+                        format!(
+                            "stopped (not found — {})",
+                            meerai_common::mlx::MLX_INSTALL_HINT
+                        )
+                    } else {
+                        "stopped".to_string()
+                    }
+                }
+            };
+            let mlx_color = if mlx.is_some_and(|s| s.state.is_running()) {
+                theme::p().success
+            } else if mlx.is_some_and(|s| s.state == meerai_common::mlx::MlxServerRunState::Failed)
+            {
+                theme::p().error
+            } else {
+                theme::p().muted
+            };
+            let mlx_prefix = if selected == 1 { "> " } else { "  " };
+            let mut mlx_lines = vec![
+                Line::from(vec![
+                    Span::styled(
+                        format!("{mlx_prefix}mlx_lm.server (MLX)  "),
+                        Style::default()
+                            .fg(if selected == 1 {
+                                theme::p().text
+                            } else {
+                                theme::p().muted
+                            })
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(mlx_state, Style::default().fg(mlx_color)),
+                ]),
+                Line::from(Span::styled(
+                    format!(
+                        "    URL: {}",
+                        mlx.map(|s| s.base_url.as_str())
+                            .unwrap_or(meerai_common::mlx::DEFAULT_MLX_BASE_URL)
+                    ),
+                    Style::default().fg(theme::p().faint),
+                )),
+            ];
+            if let Some(model) = mlx.and_then(|s| s.model.as_deref()) {
+                mlx_lines.push(Line::from(Span::styled(
+                    format!("    Model: {model}"),
+                    Style::default().fg(theme::p().faint),
+                )));
+            }
+            if let Some(err) = mlx.and_then(|s| s.last_error.as_deref()) {
+                mlx_lines.push(Line::from(Span::styled(
+                    format!("    Error: {err}"),
+                    Style::default().fg(theme::p().error),
+                )));
+            }
+            frame.render_widget(
+                Paragraph::new(mlx_lines).wrap(Wrap { trim: false }),
+                rows[3],
+            );
+
+            let mut hints = vec![
+                ("j/k", "select"),
+                ("s/Enter", "start/stop"),
+                ("l", "logs"),
+                ("r", "refresh"),
+                ("f", "hf"),
+            ];
+            if selected == 0 {
+                hints.push(("c", "cache"));
+                hints.push(("d", "clean"));
+            }
+            hints.push(("Esc", "close"));
+            frame.render_widget(Paragraph::new(key_hints_line(&hints)), rows[5]);
+        }
         ActiveModal::LlamaServerStopConfirm => {
             let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
             dim_backdrop(frame, area, popup);
@@ -1991,8 +2185,8 @@ pub(super) fn render_provider_modal(
                 let state_text = match status.state {
                     meerai_common::llama_cpp::LlamaServerRunState::RunningManaged => {
                         match status.pid {
-                            Some(pid) => format!("running (managed, pid {pid})"),
-                            None => "running (managed)".to_string(),
+                            Some(pid) => format!("running (pid {pid})"),
+                            None => "running".to_string(),
                         }
                     }
                     meerai_common::llama_cpp::LlamaServerRunState::RunningExternal => {
@@ -2003,11 +2197,7 @@ pub(super) fn render_provider_modal(
                     }
                     meerai_common::llama_cpp::LlamaServerRunState::Failed => "failed".to_string(),
                     meerai_common::llama_cpp::LlamaServerRunState::Stopped => {
-                        if status.binary_found {
-                            "stopped".to_string()
-                        } else {
-                            "stopped (llama-server not found in PATH)".to_string()
-                        }
+                        "stopped — press ctrl+l or run /servers to manage".to_string()
                     }
                 };
                 let state_color = if status.state.is_running() {
@@ -2017,12 +2207,8 @@ pub(super) fn render_provider_modal(
                 } else {
                     theme::p().muted
                 };
-                let cfg_line = status
-                    .config_path
-                    .as_deref()
-                    .unwrap_or("models.ini (unavailable)");
-                let mut lines = vec![
-                    Line::from(vec![
+                frame.render_widget(
+                    Paragraph::new(vec![Line::from(vec![
                         Span::styled(
                             "llama-server: ",
                             Style::default()
@@ -2030,39 +2216,15 @@ pub(super) fn render_provider_modal(
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(state_text, Style::default().fg(state_color)),
-                    ]),
-                    Line::from(Span::styled(
-                        format!("Config: {cfg_line}"),
-                        Style::default().fg(theme::p().faint),
-                    )),
-                ];
-                if let Some(cache_dir) = status.cache_dir.as_deref() {
-                    let label = status
-                        .cache_source
-                        .map(meerai_common::llama_cpp::LlamaCacheSource::display_label)
-                        .unwrap_or("default");
-                    lines.push(Line::from(Span::styled(
-                        format!("Cache: {cache_dir} ({label})"),
-                        Style::default().fg(theme::p().faint),
-                    )));
-                }
-                if let Some(err) = &status.last_error {
-                    lines.push(Line::from(Span::styled(
-                        err.clone(),
-                        Style::default().fg(theme::p().error),
-                    )));
-                } else if let Some(cmd) = local_hint.as_ref().and_then(|h| h.command.as_ref()) {
-                    lines.push(Line::from(Span::styled(
-                        cmd.clone(),
-                        Style::default().fg(theme::p().interactive),
-                    )));
-                }
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[7]);
+                    ])])
+                    .wrap(Wrap { trim: false }),
+                    rows[7],
+                );
             } else if is_mlx && let Some(status) = &mlx_status {
                 let state_text = match status.state {
                     meerai_common::mlx::MlxServerRunState::RunningManaged => match status.pid {
-                        Some(pid) => format!("running (managed, pid {pid})"),
-                        None => "running (managed)".to_string(),
+                        Some(pid) => format!("running (pid {pid})"),
+                        None => "running".to_string(),
                     },
                     meerai_common::mlx::MlxServerRunState::RunningExternal => {
                         "running (external)".to_string()
@@ -2070,14 +2232,7 @@ pub(super) fn render_provider_modal(
                     meerai_common::mlx::MlxServerRunState::Starting => "starting...".to_string(),
                     meerai_common::mlx::MlxServerRunState::Failed => "failed".to_string(),
                     meerai_common::mlx::MlxServerRunState::Stopped => {
-                        if status.binary_found {
-                            "stopped".to_string()
-                        } else {
-                            format!(
-                                "stopped (not found — {})",
-                                meerai_common::mlx::MLX_INSTALL_HINT
-                            )
-                        }
+                        "stopped — press ctrl+l or run /servers to manage".to_string()
                     }
                 };
                 let state_color = if status.state.is_running() {
@@ -2087,43 +2242,24 @@ pub(super) fn render_provider_modal(
                 } else {
                     theme::p().muted
                 };
-                let mut lines = vec![Line::from(vec![
-                    Span::styled(
-                        "mlx_lm.server: ",
-                        Style::default()
-                            .fg(theme::p().muted)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(state_text, Style::default().fg(state_color)),
-                ])];
-                if let Some(model) = status.model.as_deref() {
-                    lines.push(Line::from(Span::styled(
-                        format!("Model: {model}"),
-                        Style::default().fg(theme::p().faint),
-                    )));
-                }
-                if let Some(err) = &status.last_error {
-                    lines.push(Line::from(Span::styled(
-                        err.clone(),
-                        Style::default().fg(theme::p().error),
-                    )));
-                } else if !status.binary_found {
-                    lines.push(Line::from(Span::styled(
-                        meerai_common::mlx::MLX_INSTALL_HINT,
-                        Style::default().fg(theme::p().interactive),
-                    )));
-                } else if let Some(cmd) = local_hint.as_ref().and_then(|h| h.command.as_ref()) {
-                    lines.push(Line::from(Span::styled(
-                        cmd.clone(),
-                        Style::default().fg(theme::p().interactive),
-                    )));
-                }
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[7]);
+                frame.render_widget(
+                    Paragraph::new(vec![Line::from(vec![
+                        Span::styled(
+                            "mlx_lm.server: ",
+                            Style::default()
+                                .fg(theme::p().muted)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(state_text, Style::default().fg(state_color)),
+                    ])])
+                    .wrap(Wrap { trim: false }),
+                    rows[7],
+                );
             } else if let Some(hint) = &local_hint {
                 let label = match hint.kind {
-                    LocalServerKind::LlamaCpp => "Start llama-server",
+                    LocalServerKind::LlamaCpp => "Start llama-server (/servers)",
                     LocalServerKind::Ollama => "Start Ollama",
-                    LocalServerKind::Mlx => "Start mlx_lm.server",
+                    LocalServerKind::Mlx => "Start mlx_lm.server (/servers)",
                 };
                 let command = hint
                     .command
@@ -2146,34 +2282,13 @@ pub(super) fn render_provider_modal(
                     rows[7],
                 );
             }
-            let hints: Vec<(&str, &str)> = if is_llama_cpp && llama_status.is_some() {
-                let label = match llama_status.as_ref().map(|s| s.state) {
-                    Some(meerai_common::llama_cpp::LlamaServerRunState::RunningManaged) => "stop",
-                    _ => "start",
-                };
+            let hints: Vec<(&str, &str)> = if is_llama_cpp || is_mlx {
                 vec![
                     ("Enter", "apply"),
                     ("s+Tab", "ctx"),
                     ("ctrl+r", "probe"),
-                    ("ctrl+s", label),
-                    ("ctrl+l", "logs"),
-                    ("ctrl+a", "ini"),
-                    ("ctrl+f", "hf"),
+                    ("ctrl+l", "servers"),
                     ("ctrl+d", "del"),
-                    ("Esc", "close"),
-                ]
-            } else if is_mlx && mlx_status.is_some() {
-                let label = match mlx_status.as_ref().map(|s| s.state) {
-                    Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => "stop",
-                    _ => "start",
-                };
-                vec![
-                    ("Enter", "apply"),
-                    ("s+Tab", "ctx"),
-                    ("ctrl+r", "probe"),
-                    ("ctrl+s", label),
-                    ("ctrl+l", "logs"),
-                    ("ctrl+f", "hf"),
                     ("Esc", "close"),
                 ]
             } else {

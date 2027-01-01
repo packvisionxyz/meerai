@@ -258,9 +258,7 @@ pub struct SessionHost {
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
     pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
     pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
-    pub llama_server: Arc<meerai_providers::llama_server::LlamaServerManager>,
-    pub mlx_server: Arc<meerai_providers::mlx_server::MlxServerManager>,
-    pub hf_download: Arc<meerai_providers::hf_download::HfDownloadManager>,
+    pub local_models: Arc<crate::runtime::SharedLocalModels>,
     pub probed_load_states: Mutex<
         std::collections::HashMap<(String, String), meerai_common::providers::ModelLoadState>,
     >,
@@ -2468,9 +2466,9 @@ mod resume_cache_tests {
             hub_env_resolver_factory: None,
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,
-            llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
-            mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
-            hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
+            local_models: Arc::new(crate::runtime::SharedLocalModels::new(Some(
+                config_dir.to_path_buf(),
+            ))),
             probed_load_states: Mutex::new(std::collections::HashMap::new()),
         }
     }

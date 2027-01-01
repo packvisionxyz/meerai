@@ -85,6 +85,7 @@ class AgentApiClient
     );
   }
 
+  @override
   Future<void> setProviderBaseUrl(String providerId, String? baseUrl) async {
     await _request(
       'POST',

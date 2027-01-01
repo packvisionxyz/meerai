@@ -150,17 +150,20 @@ pub(crate) async fn run_daemon_start(
     )?;
 
     let auth_mode = derive_auth_mode(&effective, &resolved.auth);
+    let shared_local_models = Arc::clone(&agent_host.local_models);
     let hub = boot_hub_runtime(HubBootConfig {
         paths: None,
         cli_provider: cli_provider.clone(),
         cli_model: cli_model.clone(),
         runtime: HubRuntimeConfig::default(),
+        local_models: Some(Arc::clone(&shared_local_models)),
     })
     .await?;
     let studio = boot_studio_runtime(StudioBootConfig {
         paths: None,
         cli_provider,
         cli_model,
+        local_models: Some(shared_local_models),
     })
     .await?;
 

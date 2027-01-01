@@ -635,12 +635,15 @@ class _RailActiveActivityBannerState extends State<RailActiveActivityBanner> {
         border: Border.all(color: colors.tintBorder(accent)),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 12,
-            height: 12,
-            child: AppSpinner(size: 12, color: accent),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: SizedBox(
+              width: 12,
+              height: 12,
+              child: AppSpinner(size: 12, color: accent),
+            ),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -676,10 +679,11 @@ class _RailActiveActivityBannerState extends State<RailActiveActivityBanner> {
                   const SizedBox(height: 1),
                   Text(
                     detail,
-                    maxLines: 1,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 11.5,
+                      height: 1.3,
                       color: colors.toneTextColor(
                         widget.isRetrying ? AppTone.warning : AppTone.info,
                       ),

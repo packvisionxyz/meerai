@@ -19,7 +19,9 @@ class TrayBridge {
     this.pluginManager,
     this.attentionNotifier,
     this.onBoundsChanged,
+    this.onRequestOpenAgentAttention,
     this.onRequestOpenHubInbox,
+    this.onRequestOpenStudioReview,
     this.onRequestStopServer,
     this.onRequestStopExternal,
     this.onRequestQuit,
@@ -33,7 +35,9 @@ class TrayBridge {
   final AttentionNotifier? attentionNotifier;
   final void Function(double width, double height, double x, double y)?
   onBoundsChanged;
+  final bool Function()? onRequestOpenAgentAttention;
   final bool Function()? onRequestOpenHubInbox;
+  final bool Function()? onRequestOpenStudioReview;
   final bool Function()? onRequestStopServer;
   final bool Function()? onRequestStopExternal;
   final bool Function(Future<void> Function() onConfirmed)? onRequestQuit;
@@ -156,10 +160,19 @@ class TrayBridge {
     attentionNotifier?.setWindowFocused(true);
   }
 
-  Future<void> showHubInbox() async {
-    await showMainWindow(mode: DesktopAppMode.hub);
-    onRequestOpenHubInbox?.call();
+  Future<void> showAttention(DesktopAppMode mode) async {
+    await showMainWindow(mode: mode);
+    switch (mode) {
+      case DesktopAppMode.agent:
+        onRequestOpenAgentAttention?.call();
+      case DesktopAppMode.hub:
+        onRequestOpenHubInbox?.call();
+      case DesktopAppMode.studio:
+        onRequestOpenStudioReview?.call();
+    }
   }
+
+  Future<void> showHubInbox() => showAttention(DesktopAppMode.hub);
 
   Future<void> showSettingsWindow({int? tabIndex}) async {
     if (tabIndex != null) {

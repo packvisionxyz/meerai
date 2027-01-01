@@ -248,6 +248,7 @@ pub fn ensure_agent_worktree(
         fs::create_dir_all(parent).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
         ensure_worktree_parent_excluded(&repo, parent)?;
     }
+    let _ = crate::git_init::ensure_git_local_excludes(workspace, &[".meerai/cache/"]);
 
     if target.join(".git").exists() {
         return Ok(target);
@@ -764,7 +765,12 @@ fn parse_porcelain_changes(repo_path: &Path) -> VcsResult<Vec<(String, Checkpoin
         let Ok(rel) = entry.path().map(ToOwned::to_owned) else {
             continue;
         };
-        if rel.is_empty() || status == Status::CURRENT || status.contains(Status::IGNORED) {
+        if rel.is_empty()
+            || status == Status::CURRENT
+            || status.contains(Status::IGNORED)
+            || rel == ".meerai/cache"
+            || rel.starts_with(".meerai/cache/")
+        {
             continue;
         }
         let kind = if status.intersects(Status::INDEX_DELETED | Status::WT_DELETED) {

@@ -304,17 +304,6 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
-                "studio_assess_change_request",
-                "Run Product Manager feasibility assessment, requirement check, and blocker review on a change request against CONSTITUTION.md, AGENTS.md, and live project capabilities.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "change_request_id": {"type": "string"}
-                    },
-                    "required": ["change_request_id"]
-                }),
-            ),
-            tool_def(
                 "studio_execute_change_request",
                 "Start or queue a change request. Set schedule to 'parallel' to run immediately alongside ongoing tickets, 'queue' to wait in To Do, or 'auto' to decide.",
                 json!({
@@ -344,6 +333,29 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_cancel_change_request",
+                "Cancel (archive) a change request by ID or issue key. Cancels active jobs and subtasks, writes its history summary, and removes its worktree, sessions, logs, and review pins. Refuses applied change requests.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "reason": {"type": "string"}
+                    },
+                    "required": ["change_request_id"]
+                }),
+            ),
+            tool_def(
+                "studio_delete_change_request",
+                "Permanently delete a change request by ID or issue key. Cancels active jobs and removes its worktree, sessions, logs, jobs, and review pins.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"}
+                    },
+                    "required": ["change_request_id"]
+                }),
+            ),
+            tool_def(
                 "studio_schedule_backlog",
                 "Schedule Backlog change requests in bulk. Set schedule to 'auto' (Director parallel/queue) or 'queue' (wait in To Do).",
                 json!({
@@ -364,7 +376,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_plan_change_request",
-                "Create a change request with subtasks. Inspect board tickets first and set depends_on blockers and owned_paths globs.",
+                "Create a change request with subtasks after checking feasibility via CONSTITUTION.md, AGENTS.md, studio_inspect_environment, studio_list_board, studio_list_repos, and skills or subagents. Set depends_on, owned_paths globs, and any hard requirement_blockers at creation.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -411,6 +423,23 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_create_subtask",
+                "Add a new subtask to an existing change request by change_request_id (ID or issue key). Refuses applied change requests.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "role_id": {"type": "string"},
+                        "prompt_text": {"type": "string"},
+                        "status": {"type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"]},
+                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "kind": {"type": "string", "enum": ["implementation", "review", "fix"]}
+                    },
+                    "required": ["change_request_id", "title"]
+                }),
+            ),
+            tool_def(
                 "studio_update_subtask",
                 "Update a change request subtask, including reassigning it to another worker role_id, editing its title or prompt, or updating its status.",
                 json!({
@@ -428,17 +457,29 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_control_subtask",
-                "Control lifecycle of any subtask by change_request_id (ID or issue key) and subtask_id: start, stop, pause, resume, or reset (cancels running job, clears logs/jobs/notes/cost, returns subtask to pending).",
+                "Control lifecycle of any subtask by change_request_id (ID or issue key) and subtask_id: start, stop, pause, resume, reset (clears logs/jobs/notes/cost, returns subtask to pending), or cancel (cancels active jobs, cleans up sessions, marks non-completed subtask cancelled).",
                 json!({
                     "type": "object",
                     "properties": {
                         "change_request_id": {"type": "string"},
                         "subtask_id": {"type": "string"},
-                        "action": {"type": "string", "enum": ["start", "stop", "pause", "resume", "reset"]},
+                        "action": {"type": "string", "enum": ["start", "stop", "pause", "resume", "reset", "cancel"]},
                         "prompt": {"type": "string"},
                         "fresh_session": {"type": "boolean"}
                     },
                     "required": ["change_request_id", "subtask_id", "action"]
+                }),
+            ),
+            tool_def(
+                "studio_delete_subtask",
+                "Permanently delete a subtask from a change request by change_request_id (ID or issue key) and subtask_id. Cancels active jobs, cleans up logs/sessions, removes it from sibling depends_on lists, and refuses applied change requests.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "subtask_id": {"type": "string"}
+                    },
+                    "required": ["change_request_id", "subtask_id"]
                 }),
             ),
             tool_def(
@@ -652,17 +693,36 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_create_review",
-                "Create an anchored review pin for an asset.",
+                "Create an anchored review pin for an asset. For source-code defects without an asset anchor, report them in studio_submit_cr_review feedback instead of probing anchor_kind.",
                 json!({
                     "type": "object",
                     "properties": {
                         "asset_id": {"type": "string"},
                         "title": {"type": "string"},
-                        "severity": {"type": "string"},
-                        "anchor_kind": {"type": "string"},
+                        "severity": {
+                            "type": "string",
+                            "enum": ["note", "minor", "major", "blocker"]
+                        },
+                        "anchor_kind": {
+                            "type": "string",
+                            "enum": [
+                                "image_2d",
+                                "sprite_frame",
+                                "spine_pose",
+                                "screen_node",
+                                "camera_3d",
+                                "map_coord",
+                                "physics_body",
+                                "video_frame",
+                                "audio_region",
+                                "design_node",
+                                "eval_case"
+                            ]
+                        },
                         "anchor_json": {"type": "string"}
                     },
-                    "required": ["asset_id", "title", "anchor_kind"]
+                    "required": ["asset_id", "title", "anchor_kind"],
+                    "additionalProperties": false
                 }),
             ),
             tool_def(
@@ -1182,8 +1242,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_create_milestone"
         | "studio_update_milestone"
         | "studio_update_change_request"
-        | "studio_assess_change_request"
         | "studio_plan_change_request"
+        | "studio_create_subtask"
         | "studio_update_subtask"
         | "studio_message_worker"
         | "studio_publish_deliverable"
@@ -1200,7 +1260,10 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_verify_change_request"
         | "studio_execute_change_request"
         | "studio_control_change_request"
+        | "studio_cancel_change_request"
+        | "studio_delete_change_request"
         | "studio_control_subtask"
+        | "studio_delete_subtask"
         | "studio_schedule_backlog" => EffectClass::Execute,
         "studio_generate_media" => EffectClass::External,
         _ => EffectClass::Read,
@@ -1820,32 +1883,6 @@ impl Toolset for StudioToolset {
                             .map_err(|e| e.to_string())
                     }
                 }
-                "studio_assess_change_request" => {
-                    let cr_id = parsed
-                        .get("change_request_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim();
-                    if cr_id.is_empty() {
-                        Err("change_request_id is required".to_string())
-                    } else {
-                        self.engine
-                            .review_ticket_blockers(&self.project_id, cr_id)
-                            .await
-                            .map(|res| {
-                                json!({
-                                    "changeRequest": res.change_request,
-                                    "feasible": res.feasible,
-                                    "linkedBlockers": res.linked_blockers,
-                                    "suggestedPaths": res.suggested_paths,
-                                    "addedRequirementBlockers": res.added_requirement_blockers,
-                                    "reviewedBy": res.reviewed_by,
-                                    "reason": res.reason,
-                                })
-                            })
-                            .map_err(|e| e.to_string())
-                    }
-                }
                 "studio_execute_change_request" => {
                     let cr_id = parsed
                         .get("change_request_id")
@@ -1961,6 +1998,41 @@ impl Toolset for StudioToolset {
                         )),
                     }
                 }
+                "studio_cancel_change_request" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let cr_id = self
+                        .engine
+                        .resolve_change_request_id(&self.project_id, raw_cr_id)
+                        .map_err(|e| e.to_string())?;
+                    let reason = parsed
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    self.engine
+                        .cancel_change_request(&self.project_id, &cr_id, reason, Some(&self.role_id))
+                        .map(|cr| json!({ "changeRequest": cr }))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_delete_change_request" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let cr_id = self
+                        .engine
+                        .resolve_change_request_id(&self.project_id, raw_cr_id)
+                        .map_err(|e| e.to_string())?;
+                    self.engine
+                        .delete_change_request(&self.project_id, &cr_id)
+                        .map(|deleted| json!({ "changeRequestId": cr_id, "deleted": deleted }))
+                        .map_err(|e| e.to_string())
+                }
                 "studio_control_subtask" => {
                     let raw_cr_id = parsed
                         .get("change_request_id")
@@ -2021,8 +2093,17 @@ impl Toolset for StudioToolset {
                                 .engine
                                 .reset_cr_subtask(&self.project_id, &cr_id, subtask_id)
                                 .map_err(|e| e.to_string()),
+                            "cancel" => self
+                                .engine
+                                .cancel_cr_subtask(
+                                    &self.project_id,
+                                    &cr_id,
+                                    subtask_id,
+                                    Some(&self.role_id),
+                                )
+                                .map_err(|e| e.to_string()),
                             _ => Err(format!(
-                                "invalid action '{action}'; expected start, stop, pause, resume, or reset"
+                                "invalid action '{action}'; expected start, stop, pause, resume, reset, or cancel"
                             )),
                         };
                         res.map(|(cr, subtask)| {
@@ -2032,6 +2113,36 @@ impl Toolset for StudioToolset {
                                 "subtask": subtask,
                             })
                         })
+                    }
+                }
+                "studio_delete_subtask" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let subtask_id = parsed
+                        .get("subtask_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if subtask_id.is_empty() {
+                        Err("subtask_id is required".to_string())
+                    } else {
+                        let cr_id = self
+                            .engine
+                            .resolve_change_request_id(&self.project_id, raw_cr_id)
+                            .map_err(|e| e.to_string())?;
+                        self.engine
+                            .remove_cr_subtask(&self.project_id, &cr_id, subtask_id)
+                            .map(|deleted| {
+                                json!({
+                                    "changeRequestId": cr_id,
+                                    "subtaskId": subtask_id,
+                                    "deleted": deleted,
+                                })
+                            })
+                            .map_err(|e| e.to_string())
                     }
                 }
                 "studio_schedule_backlog" => {
@@ -2281,11 +2392,74 @@ impl Toolset for StudioToolset {
                                 change_request_id: cr.id.clone(),
                                 status: cr.status.as_str().to_string(),
                             });
-                        if cr.depends_on.is_empty() {
-                            self.engine
-                                .spawn_ticket_blocker_review(self.project_id.clone(), cr.id.clone());
-                        }
                         Ok(json!({ "changeRequest": cr, "subtasks": created_subtasks }))
+                    }
+                }
+                "studio_create_subtask" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let title = parsed
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if title.is_empty() {
+                        Err("title is required".to_string())
+                    } else {
+                        let cr_id = self
+                            .engine
+                            .resolve_change_request_id(&self.project_id, raw_cr_id)
+                            .map_err(|e| e.to_string())?;
+                        let role_id = match parsed.get("role_id").and_then(Value::as_str) {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                Some(validate_tool_role_id(raw)?)
+                            }
+                            _ => None,
+                        };
+                        let prompt_text = parsed.get("prompt_text").and_then(Value::as_str);
+                        let status = match parsed.get("status").and_then(Value::as_str) {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                Some(StudioSubtaskStatus::parse(raw).map_err(|e| e.to_string())?)
+                            }
+                            _ => None,
+                        };
+                        let depends_on = parsed
+                            .get("depends_on")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let kind = match parsed.get("kind").and_then(Value::as_str) {
+                            Some(raw) if !raw.trim().is_empty() => {
+                                StudioSubtaskKind::parse(raw).map_err(|e| e.to_string())?
+                            }
+                            _ => StudioSubtaskKind::Implementation,
+                        };
+                        self.engine
+                            .add_cr_subtask_with_options(
+                                &self.project_id,
+                                &cr_id,
+                                title,
+                                role_id.as_deref(),
+                                prompt_text,
+                                status,
+                                depends_on,
+                                kind,
+                            )
+                            .map(|(cr, subtask)| {
+                                json!({
+                                    "changeRequest": cr,
+                                    "subtask": subtask,
+                                })
+                            })
+                            .map_err(|e| e.to_string())
                     }
                 }
                 "studio_update_subtask" => {
@@ -3290,17 +3464,23 @@ impl Toolset for StudioToolset {
                         .get("title")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let severity = parsed
-                        .get("severity")
-                        .and_then(Value::as_str)
-                        .and_then(|s| StudioReviewSeverity::parse(s).ok())
-                        .unwrap_or(StudioReviewSeverity::Note);
-                    let anchor_kind = parsed
+                    let severity = match parsed.get("severity").and_then(Value::as_str) {
+                        Some(raw) => StudioReviewSeverity::parse(raw).map_err(|_| {
+                            format!(
+                                "invalid severity '{raw}'; expected one of: note, minor, major, blocker"
+                            )
+                        })?,
+                        None => StudioReviewSeverity::Note,
+                    };
+                    let anchor_kind_raw = parsed
                         .get("anchor_kind")
                         .and_then(Value::as_str)
                         .unwrap_or("image_2d");
-                    let anchor_kind =
-                        StudioAnchorKind::parse(anchor_kind).map_err(|e| e.to_string())?;
+                    let anchor_kind = StudioAnchorKind::parse(anchor_kind_raw).map_err(|_| {
+                        format!(
+                            "invalid StudioAnchorKind '{anchor_kind_raw}'; expected one of: image_2d, sprite_frame, spine_pose, screen_node, camera_3d, map_coord, physics_body, video_frame, audio_region, design_node, eval_case"
+                        )
+                    })?;
                     let anchor_json = parsed
                         .get("anchor_json")
                         .and_then(Value::as_str)
@@ -5559,5 +5739,408 @@ mod tests {
         assert!(comments[0].body.starts_with("[dev] "));
         assert!(comments[1].body.starts_with("[product-manager] "));
         assert!(comments[2].body.starts_with("[critic-qa] "));
+    }
+
+    #[tokio::test]
+    async fn cancel_and_delete_change_request_tools_clean_up_and_guard_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "CR Cleanup".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+        let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+        assert!(rw.contain("studio_cancel_change_request"));
+        assert!(rw.contain("studio_delete_change_request"));
+        assert!(!ro.contain("studio_cancel_change_request"));
+        assert!(!ro.contain("studio_delete_change_request"));
+
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Cancel via issue key",
+                "Check cancel cleanup",
+                vec!["Cleaned up".to_string()],
+                None,
+            )
+            .unwrap();
+        let (_, subtask) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Draft",
+                Some("dev"),
+                Some("Do work"),
+                Some(crate::board_store::StudioSubtaskStatus::Pending),
+            )
+            .unwrap();
+        engine.append_cr_log(&proj.id, &cr.id, "decision", "dev", "Decided approach");
+        engine
+            .create_review(
+                &proj.id,
+                &cr.id,
+                None,
+                "CR blocker",
+                StudioReviewSeverity::Major,
+                StudioAnchorKind::ScreenNode,
+                "{}",
+            )
+            .unwrap();
+
+        let cancelled = rw
+            .invoke(
+                "studio_cancel_change_request",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "reason": "Superseded by newer plan"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
+        let (after_cancel, subtasks_after) =
+            engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert_eq!(after_cancel.status, StudioChangeRequestStatus::Cancelled);
+        assert_eq!(
+            subtasks_after
+                .iter()
+                .find(|s| s.id == subtask.id)
+                .unwrap()
+                .status,
+            crate::board_store::StudioSubtaskStatus::Cancelled
+        );
+        assert!(
+            engine
+                .store()
+                .studio()
+                .list_cr_logs(&proj.id, &cr.id, 50, None)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(
+            engine
+                .list_reviews(&proj.id, None)
+                .unwrap()
+                .iter()
+                .all(|r| r.asset_id != cr.id)
+        );
+        let history_path = dir
+            .path()
+            .join(crate::history::history_summary_rel_path(&cr.issue_key).unwrap());
+        let history = std::fs::read_to_string(history_path).unwrap();
+        assert!(history.contains("Superseded by newer plan"));
+        assert!(history.contains("Decided approach"));
+
+        let applied = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Applied CR",
+                "Cannot cancel",
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        engine
+            .update_change_request(
+                &proj.id,
+                &applied.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Applied),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let refused = rw
+            .invoke(
+                "studio_cancel_change_request",
+                &json!({ "change_request_id": applied.id }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(refused, ToolOutput::Fail(ref s) if s.contains("already applied")));
+
+        let deleted = rw
+            .invoke(
+                "studio_delete_change_request",
+                &json!({ "change_request_id": cr.issue_key }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
+        assert!(engine.get_change_request_detail(&proj.id, &cr.id).is_err());
+
+        let tail = engine
+            .create_change_request(&proj.id, None, "Tail CR", "Third key", Vec::new(), None)
+            .unwrap();
+        assert!(tail.issue_key.ends_with("-3"));
+        rw.invoke(
+            "studio_delete_change_request",
+            &json!({ "change_request_id": tail.issue_key }).to_string(),
+        )
+        .await
+        .unwrap();
+        let reused_tail = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Replacement CR",
+                "Follows remaining max + 1",
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(reused_tail.issue_key, tail.issue_key);
+        for id in [&applied.id, &reused_tail.id] {
+            engine.delete_change_request(&proj.id, id).unwrap();
+        }
+        let reset = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Fresh CR",
+                "Resets when empty",
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        assert!(reset.issue_key.ends_with("-1"));
+    }
+
+    #[tokio::test]
+    async fn cancel_and_delete_subtask_tools_clean_up_and_guard_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Subtask Cleanup".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+        let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+        assert!(rw.contain("studio_create_subtask"));
+        assert!(rw.contain("studio_delete_subtask"));
+        assert!(!ro.contain("studio_create_subtask"));
+        assert!(!ro.contain("studio_delete_subtask"));
+
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Subtask lifecycle",
+                "Test cancel and delete subtasks",
+                vec!["Done".to_string()],
+                None,
+            )
+            .unwrap();
+        let created_first = rw
+            .invoke(
+                "studio_create_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "title": "First",
+                    "role_id": "dev",
+                    "prompt_text": "Step 1",
+                    "kind": "implementation"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let created_first_json: Value = match created_first {
+            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("expected text output, got {other:?}"),
+        };
+        let st_first_id = created_first_json["subtask"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let bad_dep = rw
+            .invoke(
+                "studio_create_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "title": "Bad dep",
+                    "depends_on": ["missing_subtask"]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(bad_dep, ToolOutput::Fail(ref s) if s.contains("not found")));
+        let created_second = rw
+            .invoke(
+                "studio_create_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "title": "Second",
+                    "role_id": "dev",
+                    "prompt_text": "Step 2",
+                    "depends_on": [st_first_id]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let created_second_json: Value = match created_second {
+            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("expected text output, got {other:?}"),
+        };
+        let st_second_id = created_second_json["subtask"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (_, st_done) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Completed",
+                Some("dev"),
+                Some("Already done"),
+                Some(crate::board_store::StudioSubtaskStatus::Completed),
+            )
+            .unwrap();
+        let (_, cr_subtasks) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        let st_first = cr_subtasks
+            .iter()
+            .find(|s| s.id == st_first_id)
+            .unwrap()
+            .clone();
+        let st_second = cr_subtasks
+            .iter()
+            .find(|s| s.id == st_second_id)
+            .unwrap()
+            .clone();
+        assert_eq!(st_second.depends_on, vec![st_first.id.clone()]);
+        engine.append_cr_log_for_task(
+            &proj.id,
+            &cr.id,
+            "info",
+            "dev",
+            "Subtask log",
+            None,
+            Some(st_first.id.clone()),
+        );
+
+        let cancelled = rw
+            .invoke(
+                "studio_control_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "subtask_id": st_first.id,
+                    "action": "cancel"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
+
+        let refused_done = rw
+            .invoke(
+                "studio_control_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "subtask_id": st_done.id,
+                    "action": "cancel"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(refused_done, ToolOutput::Fail(ref s) if s.contains("already completed")));
+
+        let deleted = rw
+            .invoke(
+                "studio_delete_subtask",
+                &json!({
+                    "change_request_id": cr.issue_key,
+                    "subtask_id": st_first.id
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
+
+        let (_, remaining) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert!(!remaining.iter().any(|s| s.id == st_first.id));
+        let sibling = remaining.iter().find(|s| s.id == st_second.id).unwrap();
+        assert!(sibling.depends_on.is_empty());
+        assert!(
+            engine
+                .store()
+                .studio()
+                .list_cr_logs(&proj.id, &cr.id, 50, None)
+                .unwrap()
+                .entries
+                .iter()
+                .all(|e| e.subtask_id.as_deref() != Some(st_first.id.as_str()))
+        );
+
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Applied),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let refused_delete = rw
+            .invoke(
+                "studio_delete_subtask",
+                &json!({
+                    "change_request_id": cr.id,
+                    "subtask_id": st_second.id
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(refused_delete, ToolOutput::Fail(ref s) if s.contains("already applied")));
+        let refused_cancel = rw
+            .invoke(
+                "studio_control_subtask",
+                &json!({
+                    "change_request_id": cr.id,
+                    "subtask_id": st_second.id,
+                    "action": "cancel"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(refused_cancel, ToolOutput::Fail(ref s) if s.contains("already applied")));
+        let refused_create = rw
+            .invoke(
+                "studio_create_subtask",
+                &json!({
+                    "change_request_id": cr.id,
+                    "title": "Late subtask"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(refused_create, ToolOutput::Fail(ref s) if s.contains("already applied")));
     }
 }

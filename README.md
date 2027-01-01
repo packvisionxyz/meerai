@@ -401,7 +401,7 @@ integrated Hub mode (`/hub`, with isolated `meerai/hub` config/store/vault and
 multi-LLM workers). `meerai auth --hub` and `meerai config --hub` manage Hub
 provider credentials and settings separately from Agent mode. Text, controls,
 and diffs are native DOM nodes in `archive/web-app`, so selection, find, zoom,
-and screen readers work. See [docs/browser-ui.md](docs/browser-ui.md) and
+and screen readers work. See [docs/desktop-and-remote-access.md](docs/desktop-and-remote-access.md) and
 [docs/hub.md](docs/hub.md). Hub workers use their configured approval mode;
 `auto` does not remove explicit policy checks. The Hub queues live inbox responses
 until the run can reacquire its execution slot and any required workspace lock. Each Hub
@@ -559,7 +559,7 @@ the file restores normal routing on restart.
 
 This covers chat, native subagents, compaction, Hub instructions and
 summaries. OAuth, model discovery, tools, external agents and updates
-keep their own network settings. See the [verification guide](docs/llm-vpn-plan.md)
+keep their own network settings. See the [verification guide](docs/threat-model.md#31-live-vpn-qualification)
 and [trust limits](docs/threat-model.md#218-native-llm-proxy).
 
 #### Provider retries
@@ -1378,21 +1378,17 @@ OS sandboxing on Windows hosts.
 
 ## Documentation
 
-- [docs/harness-spec.md](docs/harness-spec.md) — unified harness specification: event-sourced session log, typed item protocol, context engine, permissions/sandboxing, hooks, checkpoints, subagents, and retrieval strategy
-- [docs/threat-model.md](docs/threat-model.md) — M11 security threat model, trust boundaries, controls, and residual risks
-- [docs/architecture.md](docs/architecture.md) — current implementation notes, target harness architecture, protocol/loop design, and migration plan
+- [docs/harness-spec.md](docs/harness-spec.md) — unified harness specification: event-sourced session log, typed item protocol, context engine, token efficiency, prompt registry, permissions/sandboxing, hooks, checkpoints, subagents, and retrieval strategy
+- [docs/threat-model.md](docs/threat-model.md) — security threat model, trust boundaries, SQLite vault control plane, native LLM proxy / WireGuard VPN guide, controls, and residual risks
+- [docs/architecture.md](docs/architecture.md) — crate layout, dependency direction, build surfaces, and profile boundaries
 - [docs/harness-internals.md](docs/harness-internals.md) — implementation reference: crate layout, configuration, turn-loop internals, TUI internals, and known traps
-- [docs/llm-vpn-plan.md](docs/llm-vpn-plan.md) — LLM proxy routing and tests for VPN tunnel loss
 - [docs/tui-design.md](docs/tui-design.md) — modal TUI design, keybindings, pickers, diff review, and async Rust rendering architecture
-- [docs/browser-ui.md](docs/browser-ui.md) — local browser companion (`meerai daemon`): host registry, parity HTTP/SSE API, `daemon.lock`, and the React + TypeScript DOM client (Agent + Hub modes) behind `--features daemon`
+- [docs/desktop-and-remote-access.md](docs/desktop-and-remote-access.md) — native Flutter desktop app, remote access, headless `meerai daemon` HTTP/SSE API, and archived browser SPA record
+- [docs/design-tokens.md](docs/design-tokens.md) — canonical cross-platform design tokens (OKLCH, Hex, Flutter)
 - [docs/acp.md](docs/acp.md) — Agent Client Protocol: the landed `agy` client (M13), the planned `meerai acp` editor surface (M14), and the trust boundary
-- [docs/hub.md](docs/hub.md) — long-running agent hub (`meerai-hub` engine, mounted by `meerai daemon` in hub mode): workspace-first UI with one orchestrator (secretary) per workspace managing subordinate workers, scheduled and webhook triggers, long-history compaction, and durable approvals/questions inbox
-- [docs/hub-delegation-hardening-plan.md](docs/hub-delegation-hardening-plan.md) — delegation hardening plan: exact run control, manager supervision (`hub-ops`), child permissions and spend caps, durable ingress (`hub_ingress`), and pilot checks
-- [docs/hub-ui-revamp-plan.md](docs/hub-ui-revamp-plan.md) — Hub UI revamp record: unified attention model, shared mutation pending/error handling, accessible board lanes, and URL routes
-- [docs/hub-autonomy-skeleton.md](docs/hub-autonomy-skeleton.md) — thin domain-agnostic Hub kernel vs. Integrator-built workspace layer: rolling spend budgets, timezone crons, webhook idempotency, trusted custom tools, and generic channel connectors ([docs/hub-connectors.md](docs/hub-connectors.md))
-- [docs/agent-vs-hub.md](docs/agent-vs-hub.md) — comparison between Agent mode and Hub mode: shared built-ins vs. isolated `meerai/` and `meerai/hub/` profiles, `<workspace>/.meerai/` usage, external directories, and MCP/trust rules
-- [docs/token-efficiency.md](docs/token-efficiency.md) — initiative for prompt caching, tool-result pruning, live call repair, and verified recovery
-- [docs/prompt-registry.md](docs/prompt-registry.md) — one registry for every model-facing prompt, its byte budgets and lint, and workspace prompt overrides
+- [docs/hub.md](docs/hub.md) — autonomous Hub engine, Agent vs. Hub isolation, delegation hardening, UI attention model, and Flutter Desktop v2 architecture
+- [docs/hub-connectors.md](docs/hub-connectors.md) — generic Hub channel connector protocol (`hub_v1`/`http`), supervision, and extension contract
+- [docs/studio.md](docs/studio.md) — Studio platform: architecture, 30 built-in skills, workers/roles/MCPs, multi-repo workspaces, and history retention
 - [AGENTS.md](AGENTS.md) — working rules for coding agents: commands, contracts, loop, config, security, TUI, commit, and code style
 
 ## License
