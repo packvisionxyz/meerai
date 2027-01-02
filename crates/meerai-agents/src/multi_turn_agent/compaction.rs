@@ -277,15 +277,15 @@ impl MultiTurnAgent {
                     Err(_) => {
                         let error = clock.wall_clock_error();
                         budget_error = Some(error);
-                        Err(anyhow!("turn exceeded {}s", clock.max_secs))
+                        Err(anyhow!("turn exceeded {}s", clock.limit_secs()))
                     }
                 }
             }
             None => match clock {
-                Some(clock) if clock.max_secs != 0 => {
+                Some(clock) if clock.has_deadline() => {
                     let error = clock.wall_clock_error();
                     budget_error = Some(error);
-                    Err(anyhow!("turn exceeded {}s", clock.max_secs))
+                    Err(anyhow!("turn exceeded {}s", clock.limit_secs()))
                 }
                 _ => self.summarize(request, cancel).await,
             },

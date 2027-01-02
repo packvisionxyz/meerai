@@ -177,7 +177,7 @@ pub(super) fn handle_simple_session_cmd(
         Err(resp) => return resp,
     };
     match op(&session_id) {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => host_err_response(err),
     }
 }

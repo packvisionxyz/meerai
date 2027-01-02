@@ -202,6 +202,7 @@ mod tests {
             launch_definitions: String::new(),
             agent_model: None,
             shared_routing: None,
+            local_models: None,
             hub_toolset_factory: None,
             studio_toolset_slot: None,
             studio_subagent_provider_slot: None,
@@ -221,6 +222,7 @@ mod tests {
             paths: Some(studio_paths.clone()),
             cli_provider: None,
             cli_model: None,
+            local_models: None,
         })
         .await
         .unwrap();
@@ -260,7 +262,7 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 24);
+        assert_eq!(version, 26);
     }
 
     #[tokio::test]
@@ -285,6 +287,7 @@ mod tests {
             paths: Some(studio_paths.clone()),
             cli_provider: None,
             cli_model: None,
+            local_models: None,
         })
         .await
         .unwrap();
@@ -515,6 +518,7 @@ mod tests {
             paths: Some(studio_paths),
             cli_provider: None,
             cli_model: None,
+            local_models: None,
         })
         .await
         .unwrap();
@@ -548,6 +552,7 @@ mod tests {
             paths: Some(studio_paths),
             cli_provider: None,
             cli_model: None,
+            local_models: None,
         })
         .await
         .unwrap();

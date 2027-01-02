@@ -42,9 +42,8 @@ pub(super) fn render_active_modal(frame: &mut Frame<'_>, app: &mut AppState, are
         | ActiveModal::CustomProvider(_)
         | ActiveModal::CustomProviderDeleteConfirm { .. }
         | ActiveModal::LocalServers { .. }
-        | ActiveModal::LlamaServerStopConfirm
+        | ActiveModal::LocalServerStopConfirm(_)
         | ActiveModal::LlamaServerLogs { .. }
-        | ActiveModal::MlxServerStopConfirm
         | ActiveModal::MlxServerLogs { .. }
         | ActiveModal::LlamaServerCacheInput { .. }
         | ActiveModal::LlamaServerCacheCleanConfirm

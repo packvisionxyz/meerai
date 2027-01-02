@@ -869,6 +869,7 @@ pub async fn install_workspace_binary(
     .await
 }
 
+#[cfg(feature = "update")]
 pub async fn install_workspace_binary_with_options(
     workspace_root: &Path,
     data_dir: Option<&Path>,

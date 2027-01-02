@@ -106,9 +106,60 @@ impl SourceLang {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SymbolKind {
+    Fn,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Type,
+    Const,
+    Mod,
+    Module,
+    Class,
+    Interface,
+    Namespace,
+    Property,
+    Object,
+    Record,
+    Annotation,
+    Actor,
+    Extension,
+    Protocol,
+    Union,
+}
+
+impl SymbolKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fn => "fn",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Trait => "trait",
+            Self::Impl => "impl",
+            Self::Type => "type",
+            Self::Const => "const",
+            Self::Mod => "mod",
+            Self::Module => "module",
+            Self::Class => "class",
+            Self::Interface => "interface",
+            Self::Namespace => "namespace",
+            Self::Property => "property",
+            Self::Object => "object",
+            Self::Record => "record",
+            Self::Annotation => "annotation",
+            Self::Actor => "actor",
+            Self::Extension => "extension",
+            Self::Protocol => "protocol",
+            Self::Union => "union",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SymbolDef {
-    pub(crate) kind: &'static str,
+    pub(crate) kind: SymbolKind,
     pub(crate) name: String,
     pub(crate) line: usize,
 }
@@ -154,7 +205,7 @@ fn node_text<'a>(node: Node<'_>, bytes: &'a [u8]) -> Option<&'a str> {
 }
 
 fn push_def(
-    kind: &'static str,
+    kind: SymbolKind,
     name_node: Node<'_>,
     bytes: &[u8],
     definitions: &mut Vec<SymbolDef>,
@@ -209,13 +260,13 @@ fn collect_rust(
 ) {
     let kind = node.kind();
     let sym_kind = match kind {
-        "function_item" | "function_signature_item" => Some("fn"),
-        "struct_item" => Some("struct"),
-        "enum_item" => Some("enum"),
-        "trait_item" => Some("trait"),
-        "type_item" => Some("type"),
-        "const_item" | "static_item" => Some("const"),
-        "mod_item" => Some("mod"),
+        "function_item" | "function_signature_item" => Some(SymbolKind::Fn),
+        "struct_item" => Some(SymbolKind::Struct),
+        "enum_item" => Some(SymbolKind::Enum),
+        "trait_item" => Some(SymbolKind::Trait),
+        "type_item" => Some(SymbolKind::Type),
+        "const_item" | "static_item" => Some(SymbolKind::Const),
+        "mod_item" => Some(SymbolKind::Mod),
         _ => None,
     };
 
@@ -243,7 +294,7 @@ fn collect_rust(
         };
         if let Some(name) = label {
             definitions.push(SymbolDef {
-                kind: "impl",
+                kind: SymbolKind::Impl,
                 name,
                 line: node.start_position().row + 1,
             });
@@ -267,7 +318,7 @@ fn collect_ts_js(
     match kind {
         "function_declaration" | "function_signature" | "generator_function_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("fn", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Fn, name_node, bytes, definitions, def_spans);
             }
             return;
         }
@@ -275,38 +326,44 @@ fn collect_ts_js(
             if let Some(name_node) = node.child_by_field_name("name")
                 && node_text(name_node, bytes) != Some("constructor")
             {
-                push_def("fn", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Fn, name_node, bytes, definitions, def_spans);
             }
             return;
         }
         "class_declaration" | "abstract_class_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("class", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Class, name_node, bytes, definitions, def_spans);
             }
             recurse_children(lang, node, bytes, false, definitions, def_spans);
             return;
         }
         "interface_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("interface", name_node, bytes, definitions, def_spans);
+                push_def(
+                    SymbolKind::Interface,
+                    name_node,
+                    bytes,
+                    definitions,
+                    def_spans,
+                );
             }
             return;
         }
         "type_alias_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("type", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Type, name_node, bytes, definitions, def_spans);
             }
             return;
         }
         "enum_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("enum", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Enum, name_node, bytes, definitions, def_spans);
             }
             return;
         }
         "internal_module" | "module" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("mod", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Mod, name_node, bytes, definitions, def_spans);
             }
             recurse_children(lang, node, bytes, false, definitions, def_spans);
             return;
@@ -325,9 +382,9 @@ fn collect_ts_js(
                         matches!(v.kind(), "arrow_function" | "function_expression")
                     });
                     if is_fn {
-                        push_def("fn", name_node, bytes, definitions, def_spans);
+                        push_def(SymbolKind::Fn, name_node, bytes, definitions, def_spans);
                     } else if top_level && is_const && name_node.kind() == "identifier" {
-                        push_def("const", name_node, bytes, definitions, def_spans);
+                        push_def(SymbolKind::Const, name_node, bytes, definitions, def_spans);
                     }
                 }
             }
@@ -354,13 +411,13 @@ fn collect_python(
     match kind {
         "function_definition" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("fn", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Fn, name_node, bytes, definitions, def_spans);
             }
             return;
         }
         "class_definition" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("class", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Class, name_node, bytes, definitions, def_spans);
             }
             recurse_children(
                 SourceLang::Python,
@@ -389,7 +446,7 @@ fn collect_python(
                 && let Some(left) = assign.child_by_field_name("left")
                 && left.kind() == "identifier"
             {
-                push_def("const", left, bytes, definitions, def_spans);
+                push_def(SymbolKind::Const, left, bytes, definitions, def_spans);
             }
             return;
         }
@@ -417,16 +474,16 @@ fn collect_go(
     match kind {
         "function_declaration" | "method_declaration" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("fn", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Fn, name_node, bytes, definitions, def_spans);
             }
             return;
         }
         "type_spec" => {
             if let Some(name_node) = node.child_by_field_name("name") {
                 let sym_kind = match node.child_by_field_name("type").map(|t| t.kind()) {
-                    Some("struct_type") => "struct",
-                    Some("interface_type") => "interface",
-                    _ => "type",
+                    Some("struct_type") => SymbolKind::Struct,
+                    Some("interface_type") => SymbolKind::Interface,
+                    _ => SymbolKind::Type,
                 };
                 push_def(sym_kind, name_node, bytes, definitions, def_spans);
             }
@@ -434,7 +491,7 @@ fn collect_go(
         }
         "const_spec" if top_level => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                push_def("const", name_node, bytes, definitions, def_spans);
+                push_def(SymbolKind::Const, name_node, bytes, definitions, def_spans);
             }
             return;
         }
@@ -493,7 +550,7 @@ fn declarator_is_function(node: Node<'_>) -> bool {
 }
 
 fn push_named(
-    kind: &'static str,
+    kind: SymbolKind,
     node: Node<'_>,
     field: &str,
     bytes: &[u8],
@@ -506,7 +563,7 @@ fn push_named(
 }
 
 fn push_declarator(
-    kind: &'static str,
+    kind: SymbolKind,
     node: Node<'_>,
     bytes: &[u8],
     definitions: &mut Vec<SymbolDef>,
@@ -529,20 +586,20 @@ fn collect_c(
 ) {
     match node.kind() {
         "function_definition" => {
-            push_declarator("fn", node, bytes, definitions, def_spans);
+            push_declarator(SymbolKind::Fn, node, bytes, definitions, def_spans);
             return;
         }
         "struct_specifier" | "union_specifier" | "enum_specifier" if top_level => {
             let kind = match node.kind() {
-                "union_specifier" => "union",
-                "enum_specifier" => "enum",
-                _ => "struct",
+                "union_specifier" => SymbolKind::Union,
+                "enum_specifier" => SymbolKind::Enum,
+                _ => SymbolKind::Struct,
             };
             push_named(kind, node, "name", bytes, definitions, def_spans);
             return;
         }
         "type_definition" if top_level => {
-            push_declarator("type", node, bytes, definitions, def_spans);
+            push_declarator(SymbolKind::Type, node, bytes, definitions, def_spans);
             return;
         }
         _ => {}
@@ -566,21 +623,28 @@ fn collect_cpp(
 ) {
     match node.kind() {
         "function_definition" => {
-            push_declarator("fn", node, bytes, definitions, def_spans);
+            push_declarator(SymbolKind::Fn, node, bytes, definitions, def_spans);
             return;
         }
         "class_specifier" | "struct_specifier" | "enum_specifier" => {
             let kind = match node.kind() {
-                "struct_specifier" => "struct",
-                "enum_specifier" => "enum",
-                _ => "class",
+                "struct_specifier" => SymbolKind::Struct,
+                "enum_specifier" => SymbolKind::Enum,
+                _ => SymbolKind::Class,
             };
             push_named(kind, node, "name", bytes, definitions, def_spans);
             recurse_children(SourceLang::Cpp, node, bytes, false, definitions, def_spans);
             return;
         }
         "namespace_definition" => {
-            push_named("namespace", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Namespace,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(SourceLang::Cpp, node, bytes, false, definitions, def_spans);
             return;
         }
@@ -600,7 +664,7 @@ fn collect_cpp(
                 && declarator_is_function(declarator)
                 && let Some(name) = declarator_name(declarator)
             {
-                push_def("fn", name, bytes, definitions, def_spans);
+                push_def(SymbolKind::Fn, name, bytes, definitions, def_spans);
             }
             return;
         }
@@ -623,11 +687,11 @@ fn collect_java(
     def_spans: &mut HashSet<(usize, usize)>,
 ) {
     let kind = match node.kind() {
-        "class_declaration" => Some("class"),
-        "interface_declaration" => Some("interface"),
-        "enum_declaration" => Some("enum"),
-        "record_declaration" => Some("record"),
-        "annotation_type_declaration" => Some("annotation"),
+        "class_declaration" => Some(SymbolKind::Class),
+        "interface_declaration" => Some(SymbolKind::Interface),
+        "enum_declaration" => Some(SymbolKind::Enum),
+        "record_declaration" => Some(SymbolKind::Record),
+        "annotation_type_declaration" => Some(SymbolKind::Annotation),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -639,7 +703,7 @@ fn collect_java(
         node.kind(),
         "method_declaration" | "constructor_declaration"
     ) {
-        push_named("fn", node, "name", bytes, definitions, def_spans);
+        push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
         return;
     }
     recurse_children(SourceLang::Java, node, bytes, false, definitions, def_spans);
@@ -652,11 +716,11 @@ fn collect_csharp(
     def_spans: &mut HashSet<(usize, usize)>,
 ) {
     let kind = match node.kind() {
-        "class_declaration" => Some("class"),
-        "interface_declaration" => Some("interface"),
-        "struct_declaration" => Some("struct"),
-        "enum_declaration" => Some("enum"),
-        "record_declaration" => Some("record"),
+        "class_declaration" => Some(SymbolKind::Class),
+        "interface_declaration" => Some(SymbolKind::Interface),
+        "struct_declaration" => Some(SymbolKind::Struct),
+        "enum_declaration" => Some(SymbolKind::Enum),
+        "record_declaration" => Some(SymbolKind::Record),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -673,11 +737,18 @@ fn collect_csharp(
     }
     match node.kind() {
         "method_declaration" | "constructor_declaration" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         "property_declaration" => {
-            push_named("property", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Property,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             return;
         }
         "namespace_declaration" | "file_scoped_namespace_declaration" => {
@@ -703,20 +774,20 @@ fn collect_csharp(
     );
 }
 
-fn kotlin_type_kind(node: Node<'_>, bytes: &[u8]) -> &'static str {
+fn kotlin_type_kind(node: Node<'_>, bytes: &[u8]) -> SymbolKind {
     let Some(name) = node.child_by_field_name("name") else {
-        return "class";
+        return SymbolKind::Class;
     };
     let head = &bytes[node.start_byte()..name.start_byte()];
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
     if head.contains("interface") {
-        "interface"
+        SymbolKind::Interface
     } else if head.contains("enum class") {
-        "enum"
+        SymbolKind::Enum
     } else if head.contains("annotation class") {
-        "annotation"
+        SymbolKind::Annotation
     } else {
-        "class"
+        SymbolKind::Class
     }
 }
 
@@ -741,7 +812,14 @@ fn collect_kotlin(
             return;
         }
         "object_declaration" => {
-            push_named("object", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Object,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(
                 SourceLang::Kotlin,
                 node,
@@ -753,11 +831,18 @@ fn collect_kotlin(
             return;
         }
         "function_declaration" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         "type_alias" => {
-            push_named("type", node, "type", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Type,
+                node,
+                "type",
+                bytes,
+                definitions,
+                def_spans,
+            );
             return;
         }
         _ => {}
@@ -779,10 +864,10 @@ fn collect_scala(
     def_spans: &mut HashSet<(usize, usize)>,
 ) {
     let kind = match node.kind() {
-        "class_definition" => Some("class"),
-        "object_definition" => Some("object"),
-        "trait_definition" => Some("trait"),
-        "enum_definition" => Some("enum"),
+        "class_definition" => Some(SymbolKind::Class),
+        "object_definition" => Some(SymbolKind::Object),
+        "trait_definition" => Some(SymbolKind::Trait),
+        "enum_definition" => Some(SymbolKind::Enum),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -799,11 +884,18 @@ fn collect_scala(
     }
     match node.kind() {
         "function_definition" | "function_declaration" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         "type_definition" => {
-            push_named("type", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Type,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             return;
         }
         _ => {}
@@ -830,13 +922,13 @@ fn collect_swift(
                 .child_by_field_name("declaration_kind")
                 .and_then(|kind| node_text(kind, bytes))
                 .map(|text| match text {
-                    "struct" => "struct",
-                    "enum" => "enum",
-                    "actor" => "actor",
-                    "extension" => "extension",
-                    _ => "class",
+                    "struct" => SymbolKind::Struct,
+                    "enum" => SymbolKind::Enum,
+                    "actor" => SymbolKind::Actor,
+                    "extension" => SymbolKind::Extension,
+                    _ => SymbolKind::Class,
                 })
-                .unwrap_or("class");
+                .unwrap_or(SymbolKind::Class);
             push_named(kind, node, "name", bytes, definitions, def_spans);
             recurse_children(
                 SourceLang::Swift,
@@ -849,7 +941,14 @@ fn collect_swift(
             return;
         }
         "protocol_declaration" => {
-            push_named("protocol", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Protocol,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(
                 SourceLang::Swift,
                 node,
@@ -861,11 +960,18 @@ fn collect_swift(
             return;
         }
         "function_declaration" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         "typealias_declaration" => {
-            push_named("type", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Type,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             return;
         }
         _ => {}
@@ -887,10 +993,10 @@ fn collect_php(
     def_spans: &mut HashSet<(usize, usize)>,
 ) {
     let kind = match node.kind() {
-        "class_declaration" => Some("class"),
-        "interface_declaration" => Some("interface"),
-        "trait_declaration" => Some("trait"),
-        "enum_declaration" => Some("enum"),
+        "class_declaration" => Some(SymbolKind::Class),
+        "interface_declaration" => Some(SymbolKind::Interface),
+        "trait_declaration" => Some(SymbolKind::Trait),
+        "enum_declaration" => Some(SymbolKind::Enum),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -900,11 +1006,18 @@ fn collect_php(
     }
     match node.kind() {
         "function_definition" | "method_declaration" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         "namespace_definition" => {
-            push_named("namespace", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Namespace,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(SourceLang::Php, node, bytes, false, definitions, def_spans);
             return;
         }
@@ -920,17 +1033,17 @@ fn collect_haskell(
     def_spans: &mut HashSet<(usize, usize)>,
 ) {
     let kind = match node.kind() {
-        "function" => Some("fn"),
+        "function" => Some(SymbolKind::Fn),
         "bind"
             if node
                 .parent()
                 .is_some_and(|parent| matches!(parent.kind(), "declarations" | "local_binds")) =>
         {
-            Some("fn")
+            Some(SymbolKind::Fn)
         }
-        "data_type" | "newtype" | "type_synonym" | "type_family" => Some("type"),
-        "class" => Some("class"),
-        "instance" => Some("impl"),
+        "data_type" | "newtype" | "type_synonym" | "type_family" => Some(SymbolKind::Type),
+        "class" => Some(SymbolKind::Class),
+        "instance" => Some(SymbolKind::Impl),
         _ => None,
     };
     if let Some(kind) = kind {
@@ -955,17 +1068,31 @@ fn collect_ruby(
 ) {
     match node.kind() {
         "class" => {
-            push_named("class", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Class,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(SourceLang::Ruby, node, bytes, false, definitions, def_spans);
             return;
         }
         "module" => {
-            push_named("module", node, "name", bytes, definitions, def_spans);
+            push_named(
+                SymbolKind::Module,
+                node,
+                "name",
+                bytes,
+                definitions,
+                def_spans,
+            );
             recurse_children(SourceLang::Ruby, node, bytes, false, definitions, def_spans);
             return;
         }
         "method" | "singleton_method" => {
-            push_named("fn", node, "name", bytes, definitions, def_spans);
+            push_named(SymbolKind::Fn, node, "name", bytes, definitions, def_spans);
             return;
         }
         _ => {}

@@ -149,7 +149,7 @@ pub(super) fn turn_deadline_exceeded(started: Instant, max_turn_secs: u64, now: 
 #[derive(Clone, Copy)]
 pub(super) struct TurnClock {
     pub(super) started: Instant,
-    pub(super) max_secs: u64,
+    limit: Option<Duration>,
     paused: Duration,
 }
 
@@ -157,21 +157,27 @@ impl TurnClock {
     pub(super) fn new(started: Instant, max_secs: u64) -> Self {
         Self {
             started,
-            max_secs,
+            limit: (max_secs != 0).then(|| Duration::from_secs(max_secs)),
             paused: Duration::ZERO,
         }
     }
 
+    pub(super) fn has_deadline(&self) -> bool {
+        self.limit.is_some()
+    }
+
+    pub(super) fn limit_secs(&self) -> u64 {
+        self.limit.map_or(0, |d| d.as_secs())
+    }
+
     pub(super) fn remaining(&self) -> Option<Duration> {
-        if self.max_secs == 0 {
-            return None;
-        }
+        let limit = self.limit?;
         let active = self.started.elapsed().saturating_sub(self.paused);
-        Some(Duration::from_secs(self.max_secs).saturating_sub(active))
+        Some(limit.saturating_sub(active))
     }
 
     pub(super) fn wall_clock_error(&self) -> TurnError {
-        TurnError::wall_clock(anyhow!("turn exceeded {}s", self.max_secs))
+        TurnError::wall_clock(anyhow!("turn exceeded {}s", self.limit_secs()))
     }
 
     pub(super) fn pause(&mut self, waited: Duration) {
@@ -1932,7 +1938,7 @@ impl MultiTurnAgent {
         turn_id: &TurnId,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<(String, TurnEndReason)> {
-        let max_turn_secs = clock.max_secs;
+        let max_turn_secs = clock.limit_secs();
         if clock.remaining().is_some_and(|left| !left.is_zero()) {
             return None;
         }

@@ -99,8 +99,8 @@ pub use toolset::{StudioToolset, studio_lazy_toolset};
 pub use engine::{
     CreateStudioProjectInput, OpenStudioProjectOutcome, SaveStudioMediaProviderInput,
     StudioCrLogEntry, StudioCrLogPageView, StudioEngine, StudioEngineConfig, StudioEvent,
-    StudioJobActivity, StudioLivePreviewStatus, StudioManifestDocument, StudioMediaProvider,
-    WeakStudioEngine,
+    StudioJobActivity, StudioLivePreviewStatus, StudioManifestDocument, StudioMediaModality,
+    StudioMediaProvider, WeakStudioEngine,
 };
 pub use environment::{
     DetectedService, DockerDaemonStatus, EnvironmentPrereq, ServiceKind, StudioEnvironmentReport,

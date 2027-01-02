@@ -30,11 +30,11 @@ impl AppState {
                         }
                         ActiveModal::CustomProvider(panel) => {
                             match panel.field {
-                                0 => panel.name.insert_str(&clean),
-                                1 => panel.base_url.insert_str(&clean),
-                                3 => panel.api_key.insert_str(&clean),
-                                4 => panel.model.insert_str(&clean),
-                                5 => {
+                                CustomProviderField::Name => panel.name.insert_str(&clean),
+                                CustomProviderField::BaseUrl => panel.base_url.insert_str(&clean),
+                                CustomProviderField::ApiKey => panel.api_key.insert_str(&clean),
+                                CustomProviderField::Model => panel.model.insert_str(&clean),
+                                CustomProviderField::ContextWindow => {
                                     panel.context_window.insert_str(&clean);
                                     panel.context_window.text.retain(|c| {
                                         c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
@@ -44,7 +44,7 @@ impl AppState {
                                         .cursor
                                         .min(panel.context_window.text.len());
                                 }
-                                7 => {
+                                CustomProviderField::Temperature => {
                                     panel.temperature.insert_str(&clean);
                                     panel
                                         .temperature
@@ -53,7 +53,7 @@ impl AppState {
                                     panel.temperature.cursor =
                                         panel.temperature.cursor.min(panel.temperature.text.len());
                                 }
-                                _ => {}
+                                CustomProviderField::Adapter | CustomProviderField::Effort => {}
                             }
                             panel.error = None;
                         }
@@ -115,15 +115,15 @@ impl AppState {
                         }
                         ActiveModal::SubagentSpawn(panel) => {
                             match panel.field {
-                                0 => panel.name.insert_str(&clean),
-                                1 => panel.agent.insert_str(&clean),
-                                2 => panel.task.insert_str(&text),
-                                3 => panel.model.insert_str(&clean),
-                                5 => panel.steps.insert_str(&clean),
-                                6 => panel.tokens.insert_str(&clean),
-                                7 => panel.cost.insert_str(&clean),
-                                8 => panel.tools.insert_str(&clean),
-                                _ => {}
+                                SubagentSpawnField::Name => panel.name.insert_str(&clean),
+                                SubagentSpawnField::Agent => panel.agent.insert_str(&clean),
+                                SubagentSpawnField::Task => panel.task.insert_str(&text),
+                                SubagentSpawnField::Model => panel.model.insert_str(&clean),
+                                SubagentSpawnField::Steps => panel.steps.insert_str(&clean),
+                                SubagentSpawnField::Tokens => panel.tokens.insert_str(&clean),
+                                SubagentSpawnField::Cost => panel.cost.insert_str(&clean),
+                                SubagentSpawnField::Tools => panel.tools.insert_str(&clean),
+                                SubagentSpawnField::Mode => {}
                             }
                             panel.error = None;
                         }
@@ -221,9 +221,8 @@ impl AppState {
                         | ActiveModal::LlamaPresetDeleteConfirm { .. }
                         | ActiveModal::UserMessageActions { .. }
                         | ActiveModal::LocalServers { .. }
-                        | ActiveModal::LlamaServerStopConfirm
+                        | ActiveModal::LocalServerStopConfirm(_)
                         | ActiveModal::LlamaServerLogs { .. }
-                        | ActiveModal::MlxServerStopConfirm
                         | ActiveModal::MlxServerLogs { .. }
                         | ActiveModal::LlamaServerCacheCleanConfirm => {}
                     }

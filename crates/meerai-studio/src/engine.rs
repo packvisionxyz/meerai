@@ -184,12 +184,57 @@ pub enum StudioEvent {
     ProvidersUpdated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioMediaModality {
+    Image,
+    Video,
+    Audio,
+    Tts,
+    #[serde(rename = "3d")]
+    Model3d,
+    Stt,
+}
+
+impl StudioMediaModality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Tts => "tts",
+            Self::Model3d => "3d",
+            Self::Stt => "stt",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StudioError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            "audio" => Ok(Self::Audio),
+            "tts" => Ok(Self::Tts),
+            "3d" => Ok(Self::Model3d),
+            "stt" => Ok(Self::Stt),
+            other => Err(StudioError::InvalidInput(format!(
+                "unsupported media modality '{other}'"
+            ))),
+        }
+    }
+}
+
+impl std::fmt::Display for StudioMediaModality {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioMediaProvider {
     pub id: String,
     pub name: String,
-    pub modality: String,
+    pub modality: StudioMediaModality,
     pub base_url: Option<String>,
     pub default_model: Option<String>,
     pub has_api_key: bool,
@@ -238,13 +283,22 @@ pub struct StudioManifestDocument {
     pub manifest: StudioManifest,
 }
 
+fn deserialize_log_level_lossy<'de, D>(deserializer: D) -> Result<StudioCrLogLevel, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    Ok(StudioCrLogLevel::parse_lossy(&raw))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioCrLogEntry {
     #[serde(default)]
     pub id: i64,
     pub timestamp_ms: i64,
-    pub level: String,
+    #[serde(deserialize_with = "deserialize_log_level_lossy")]
+    pub level: StudioCrLogLevel,
     pub source: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -788,7 +842,7 @@ impl StudioEngine {
                 .map(|r| StudioCrLogEntry {
                     id: r.id,
                     timestamp_ms: r.timestamp_ms,
-                    level: r.level.as_str().to_string(),
+                    level: r.level,
                     source: r.source,
                     message: r.message,
                     job_id: r.job_id,
@@ -940,15 +994,7 @@ impl StudioEngine {
                 "media provider id must use alphanumeric, '-', or '_'".to_string(),
             ));
         }
-        let modality = input.modality.trim().to_ascii_lowercase();
-        if !matches!(
-            modality.as_str(),
-            "image" | "video" | "audio" | "tts" | "3d" | "stt"
-        ) {
-            return Err(StudioError::InvalidInput(format!(
-                "unsupported media modality '{modality}'"
-            )));
-        }
+        let modality = StudioMediaModality::parse(&input.modality)?;
         let name = input.name.trim().to_string();
         if name.is_empty() {
             return Err(StudioError::InvalidInput(

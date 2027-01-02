@@ -991,7 +991,7 @@ async fn dispatch_hub_post(
             })
             .await
             {
-                Ok(Ok(())) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                Ok(Ok(())) => ok_json(),
                 Ok(Err(err)) => hub_err_response(err),
                 Err(err) => hub_err_response(HubError::Internal(err.into())),
             };
@@ -1630,7 +1630,7 @@ async fn dispatch_hub_post(
         return match tokio::task::spawn_blocking(move || runner_clone.discard_agent_worktree(&aid))
             .await
         {
-            Ok(Ok(())) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+            Ok(Ok(())) => ok_json(),
             Ok(Err(err)) => hub_err_response(err),
             Err(err) => hub_err_response(HubError::Internal(err.into())),
         };
@@ -1681,7 +1681,7 @@ async fn dispatch_hub_post(
     if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/delete") {
         super::drain_body(req.into_body()).await;
         return match runner.delete_agent(id).await {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -1906,7 +1906,7 @@ async fn dispatch_hub_post(
             )
             .await
         {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Ok(()) => accepted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -1926,7 +1926,7 @@ async fn dispatch_hub_post(
             )
             .await
         {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Ok(()) => accepted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -1937,7 +1937,7 @@ async fn dispatch_hub_post(
         };
         let mode = mapper::unmap_approval_mode(body.mode).label();
         return match runner.set_session_mode(session_id, mode).await {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+            Ok(()) => accepted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -1965,7 +1965,7 @@ async fn dispatch_hub_post(
     if let Some(trigger_id) = extract_hub_segment(path, "/api/hub/triggers/", "/delete") {
         super::drain_body(req.into_body()).await;
         return match runner.delete_trigger(trigger_id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -2156,31 +2156,31 @@ async fn dispatch_hub_delete(
         };
         let scope = params.get("scope").map(String::as_str);
         return match runner.delete_workspace_memory_in_scope(ws, scope, memory_id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
     if let Some(notif_id) = extract_hub_segment(path, "/api/hub/notifications/", "") {
         return match runner.dismiss_notification(notif_id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
     if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "") {
         return match runner.delete_thread(session_id).await {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
     if let Some(run_id) = extract_hub_segment(path, "/api/hub/runs/", "") {
         return match runner.delete_run(run_id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
     if let Some(task_id) = extract_hub_segment(path, "/api/hub/tasks/", "") {
         return match runner.delete_task(task_id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => hub_err_response(err),
         };
     }
@@ -2394,16 +2394,7 @@ fn handle_hub_events(state: &AppState, mount: &HubMount) -> Response<RespBody> {
         pump_hub_sse(tx, hub_rx, reg_rx, shutdown_rx).await;
     });
 
-    let stream = ReceiverStream::new(rx);
-    let body = StreamBody::new(stream).boxed();
-    match Response::builder()
-        .status(StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "text/event-stream")
-        .body(body)
-    {
-        Ok(resp) => resp,
-        Err(_) => internal_error("failed to build hub event stream response"),
-    }
+    super::sse::sse_response(rx, false, "failed to build hub event stream response")
 }
 
 async fn pump_hub_sse(
@@ -2432,7 +2423,7 @@ async fn pump_hub_sse(
                 }
             }
             _ = keepalive.tick() => {
-                if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")))).await.is_err() {
+                if tx.send(Ok(Frame::data(Bytes::from_static(super::sse::SSE_KEEPALIVE_FRAME)))).await.is_err() {
                     break;
                 }
             }

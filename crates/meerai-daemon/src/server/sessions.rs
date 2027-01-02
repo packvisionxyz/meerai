@@ -429,7 +429,7 @@ pub(super) async fn handle_compact_session(
     };
     let focus = body.focus.filter(|f| !f.trim().is_empty());
     match state.registry.compact_with_focus(&session_id, focus) {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "accepted": true })),
+        Ok(()) => accepted_json(),
         Err(err) => host_err_response(err),
     }
 }
@@ -612,7 +612,7 @@ pub(super) async fn handle_approval_decision(
         .registry
         .decide_approval(&session_id, request_id, decision, scope)
     {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => host_err_response(err),
     }
 }
@@ -636,7 +636,7 @@ pub(super) async fn handle_question_answer(
         .registry
         .answer_question(&session_id, request_id, answers)
     {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => host_err_response(err),
     }
 }

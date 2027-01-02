@@ -1167,7 +1167,7 @@ impl StudioEngine {
             .list_media_providers()?
             .into_iter()
             .filter(|p| p.has_api_key)
-            .map(|p| p.modality)
+            .map(|p| p.modality.as_str().to_string())
             .collect();
         modalities.sort();
         modalities.dedup();
@@ -2335,7 +2335,7 @@ impl StudioEngine {
         job_logs.push(crate::engine::StudioCrLogEntry {
             id: 0,
             timestamp_ms: meerai_core::env::now_millis() as i64,
-            level: "error".to_string(),
+            level: meerai_store::StudioCrLogLevel::Error,
             source: job.worker_role.clone(),
             message: message.clone(),
             job_id: Some(job_id.to_string()),
@@ -2449,7 +2449,7 @@ impl StudioEngine {
                 let entry = crate::engine::StudioCrLogEntry {
                     id: 0,
                     timestamp_ms: meerai_core::env::now_millis() as i64,
-                    level: level.to_string(),
+                    level: meerai_store::StudioCrLogLevel::parse_lossy(level),
                     source: job.worker_role.clone(),
                     message: msg.clone(),
                     job_id: Some(job_id.to_string()),
@@ -3273,7 +3273,7 @@ impl StudioEngine {
                 let entry = crate::engine::StudioCrLogEntry {
                     id: 0,
                     timestamp_ms: meerai_core::env::now_millis() as i64,
-                    level: level.to_string(),
+                    level: meerai_store::StudioCrLogLevel::parse_lossy(level),
                     source: worker_role.to_string(),
                     message: msg.clone(),
                     job_id: Some(job_id.to_string()),
@@ -4685,7 +4685,7 @@ impl StudioEngine {
         job_logs.push(crate::engine::StudioCrLogEntry {
             id: 0,
             timestamp_ms: now,
-            level: "error".to_string(),
+            level: meerai_store::StudioCrLogLevel::Error,
             source: worker_role.to_string(),
             message: message.clone(),
             job_id: Some(job_id.to_string()),

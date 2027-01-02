@@ -87,6 +87,92 @@ pub struct ContextPanel {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubagentSpawnField {
+    #[default]
+    Name,
+    Agent,
+    Task,
+    Model,
+    Mode,
+    Steps,
+    Tokens,
+    Cost,
+    Tools,
+}
+
+impl SubagentSpawnField {
+    pub const ALL: [Self; 9] = [
+        Self::Name,
+        Self::Agent,
+        Self::Task,
+        Self::Model,
+        Self::Mode,
+        Self::Steps,
+        Self::Tokens,
+        Self::Cost,
+        Self::Tools,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CustomProviderField {
+    #[default]
+    Name,
+    BaseUrl,
+    Adapter,
+    ApiKey,
+    Model,
+    ContextWindow,
+    Effort,
+    Temperature,
+}
+
+impl CustomProviderField {
+    pub const ALL: [Self; 8] = [
+        Self::Name,
+        Self::BaseUrl,
+        Self::Adapter,
+        Self::ApiKey,
+        Self::Model,
+        Self::ContextWindow,
+        Self::Effort,
+        Self::Temperature,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn from_index(index: usize) -> Self {
+        if index < Self::ALL.len() {
+            Self::ALL[index]
+        } else {
+            Self::ALL[Self::ALL.len() - 1]
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub const fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SubagentSpawnPanel {
     pub name: TextInput,
@@ -98,7 +184,7 @@ pub struct SubagentSpawnPanel {
     pub tokens: TextInput,
     pub cost: TextInput,
     pub tools: TextInput,
-    pub field: usize,
+    pub field: SubagentSpawnField,
     pub error: Option<String>,
 }
 
@@ -113,7 +199,7 @@ pub struct CustomProviderPanel {
     pub context_window: TextInput,
     pub effort: EffortLevel,
     pub temperature: TextInput,
-    pub field: usize,
+    pub field: CustomProviderField,
     pub error: Option<String>,
 }
 
@@ -194,11 +280,10 @@ pub enum ActiveModal {
         selected: usize,
         return_to: LocalServersReturn,
     },
-    LlamaServerStopConfirm,
+    LocalServerStopConfirm(ManagedLocalServerKind),
     LlamaServerLogs {
         scroll: usize,
     },
-    MlxServerStopConfirm,
     MlxServerLogs {
         scroll: usize,
     },

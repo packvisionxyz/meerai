@@ -157,7 +157,7 @@ pub(super) fn render_misc_modal(
                 .into_iter()
                 .enumerate()
                 .map(|(idx, text)| {
-                    let style = if idx == panel.field {
+                    let style = if idx == panel.field.index() {
                         Style::default()
                             .fg(theme::p().interactive)
                             .add_modifier(Modifier::BOLD)
@@ -165,13 +165,20 @@ pub(super) fn render_misc_modal(
                         Style::default().fg(theme::p().text)
                     };
                     ListItem::new(Span::styled(
-                        format!("{} {text}", if idx == panel.field { "▸" } else { " " }),
+                        format!(
+                            "{} {text}",
+                            if idx == panel.field.index() {
+                                "▸"
+                            } else {
+                                " "
+                            }
+                        ),
                         style,
                     ))
                 })
                 .collect();
             let mut state = ListState::default();
-            state.select(Some(panel.field));
+            state.select(Some(panel.field.index()));
             frame.render_stateful_widget(List::new(items), rows[0], &mut state);
             if let Some(error) = panel.error.as_ref() {
                 frame.render_widget(

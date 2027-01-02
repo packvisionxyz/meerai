@@ -84,8 +84,8 @@ pub struct StudioChatState {
     pub effort: Option<String>,
     pub temperature: Option<f32>,
     pub acp_preset: Option<String>,
-    pub approval_mode: String,
-    pub status: String,
+    pub approval_mode: StudioApprovalMode,
+    pub status: StudioThreadStatus,
     pub active_tool: Option<String>,
     pub streaming_text: String,
     pub streaming_reasoning: String,
@@ -1065,13 +1065,12 @@ impl StudioEngine {
                 questions: map_question_prompts(req.questions),
             })
             .collect();
-        let status = match detail.summary.status {
-            SessionStatus::Idle => "idle",
-            SessionStatus::Running => "running",
-            SessionStatus::WaitingApproval => "waiting_approval",
-            SessionStatus::WaitingQuestion => "waiting_question",
-        }
-        .to_string();
+        let status = thread_status_from_session(detail.summary.status);
+        let approval_mode = match detail.summary.approval_mode {
+            ApprovalMode::Plan => StudioApprovalMode::Plan,
+            ApprovalMode::Ask => StudioApprovalMode::Ask,
+            ApprovalMode::Auto => StudioApprovalMode::Auto,
+        };
         Some(StudioChatState {
             project_id: project_id.to_string(),
             thread_id,
@@ -1089,7 +1088,7 @@ impl StudioEngine {
                 Backend::Acp { preset, .. } => Some(preset),
                 Backend::Native => None,
             },
-            approval_mode: detail.summary.approval_mode.label().to_string(),
+            approval_mode,
             status,
             active_tool: detail.summary.active_tool,
             streaming_text: detail.streaming_text,
@@ -1173,8 +1172,8 @@ impl StudioEngine {
             effort,
             temperature: None,
             acp_preset,
-            approval_mode: approval_mode.as_str().to_string(),
-            status: thread.status.as_str().to_string(),
+            approval_mode,
+            status: thread.status,
             active_tool: None,
             streaming_text: String::new(),
             streaming_reasoning: String::new(),
@@ -1792,8 +1791,8 @@ impl StudioEngine {
             effort,
             temperature: None,
             acp_preset,
-            approval_mode: approval_mode.as_str().to_string(),
-            status: "idle".to_string(),
+            approval_mode,
+            status: StudioThreadStatus::Idle,
             active_tool: None,
             streaming_text: String::new(),
             streaming_reasoning: String::new(),

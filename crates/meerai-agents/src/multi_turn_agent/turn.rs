@@ -1673,7 +1673,7 @@ impl MultiTurnAgent {
                     result.map_err(|error| StreamFailure::Provider { error, items: Vec::new() })?
                 }
             },
-            None if clock.max_secs != 0 => return Err(StreamFailure::WallClock),
+            None if clock.has_deadline() => return Err(StreamFailure::WallClock),
             None => tokio::select! {
                 _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
                 result = streamer.stream_chat(self.provider.as_deref(), &self.model, request, &stream_options) => {
@@ -1704,7 +1704,7 @@ impl MultiTurnAgent {
                     sample = frame_rx.recv(), if !frame_rx_closed => LoopPick::Frame(sample),
                     next_item = stream.next() => LoopPick::Stream(next_item),
                 },
-                None if clock.max_secs != 0 => return Err(StreamFailure::WallClock),
+                None if clock.has_deadline() => return Err(StreamFailure::WallClock),
                 None => tokio::select! {
                     _ = cancel.cancelled() => return Err(StreamFailure::Cancelled),
                     sample = frame_rx.recv(), if !frame_rx_closed => LoopPick::Frame(sample),
@@ -2201,7 +2201,7 @@ async fn sleep_for_retry(
         }
         return Ok(());
     }
-    if clock.max_secs != 0 {
+    if clock.has_deadline() {
         return Err(StepFailure::Error(clock.wall_clock_error()));
     }
     tokio::select! {

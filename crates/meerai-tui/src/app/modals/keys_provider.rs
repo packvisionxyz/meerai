@@ -433,7 +433,7 @@ impl AppState {
                 true
             }
             ActiveModal::CustomProvider(mut panel) => {
-                const FIELDS: usize = 8;
+                const FIELDS: usize = CustomProviderField::ALL.len();
                 let adapter_count = meerai_common::providers::CUSTOM_PROVIDER_ADAPTERS.len();
                 match key.code {
                     KeyCode::Esc => {
@@ -453,17 +453,18 @@ impl AppState {
                         }
                     }
                     KeyCode::Tab | KeyCode::Down => {
-                        panel.field = (panel.field + 1) % FIELDS;
+                        let _ = FIELDS;
+                        panel.field = panel.field.next();
                         panel.error = None;
                         self.modal = Some(ActiveModal::CustomProvider(panel));
                     }
                     KeyCode::BackTab | KeyCode::Up => {
-                        panel.field = (panel.field + FIELDS - 1) % FIELDS;
+                        panel.field = panel.field.prev();
                         panel.error = None;
                         self.modal = Some(ActiveModal::CustomProvider(panel));
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
-                        if panel.field == 2
+                        if panel.field == CustomProviderField::Adapter
                             && !key
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -478,7 +479,7 @@ impl AppState {
                         self.modal = Some(ActiveModal::CustomProvider(panel));
                     }
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
-                        if panel.field == 6
+                        if panel.field == CustomProviderField::Effort
                             && !key
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -492,7 +493,7 @@ impl AppState {
                         self.modal = Some(ActiveModal::CustomProvider(panel));
                     }
                     KeyCode::Char(c @ ('l' | 'm' | 'h' | 'x'))
-                        if panel.field == 6
+                        if panel.field == CustomProviderField::Effort
                             && !key
                                 .modifiers
                                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
@@ -515,13 +516,13 @@ impl AppState {
                     },
                     _ => {
                         let target = match panel.field {
-                            0 => Some(&mut panel.name),
-                            1 => Some(&mut panel.base_url),
-                            3 => Some(&mut panel.api_key),
-                            4 => Some(&mut panel.model),
-                            5 => Some(&mut panel.context_window),
-                            7 => Some(&mut panel.temperature),
-                            _ => None,
+                            CustomProviderField::Name => Some(&mut panel.name),
+                            CustomProviderField::BaseUrl => Some(&mut panel.base_url),
+                            CustomProviderField::ApiKey => Some(&mut panel.api_key),
+                            CustomProviderField::Model => Some(&mut panel.model),
+                            CustomProviderField::ContextWindow => Some(&mut panel.context_window),
+                            CustomProviderField::Temperature => Some(&mut panel.temperature),
+                            CustomProviderField::Adapter | CustomProviderField::Effort => None,
                         };
                         if let Some(input) = target {
                             match handle_text_key(input, key, 64, false, false) {
@@ -534,7 +535,7 @@ impl AppState {
                                     }
                                 },
                                 TextAction::Edited => {
-                                    if panel.field == 5 {
+                                    if panel.field == CustomProviderField::ContextWindow {
                                         panel.context_window.text.retain(|c| {
                                             c.is_ascii_digit() || matches!(c, 'k' | 'K' | 'm' | 'M')
                                         });
@@ -543,7 +544,7 @@ impl AppState {
                                             .cursor
                                             .min(panel.context_window.text.len());
                                     }
-                                    if panel.field == 7 {
+                                    if panel.field == CustomProviderField::Temperature {
                                         panel
                                             .temperature
                                             .text
@@ -628,7 +629,9 @@ impl AppState {
                                     Some(
                                         meerai_common::llama_cpp::LlamaServerRunState::RunningManaged,
                                     ) => {
-                                        self.modal = Some(ActiveModal::LlamaServerStopConfirm);
+                                        self.modal = Some(ActiveModal::LocalServerStopConfirm(
+                                            ManagedLocalServerKind::LlamaCpp,
+                                        ));
                                         return true;
                                     }
                                     Some(
@@ -651,7 +654,9 @@ impl AppState {
                         } else if !self.mlx_server_busy {
                             match self.mlx_server_status.as_ref().map(|s| s.state) {
                                 Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
-                                    self.modal = Some(ActiveModal::MlxServerStopConfirm);
+                                    self.modal = Some(ActiveModal::LocalServerStopConfirm(
+                                        ManagedLocalServerKind::Mlx,
+                                    ));
                                     return true;
                                 }
                                 Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
@@ -710,40 +715,22 @@ impl AppState {
                 }
                 true
             }
-            ActiveModal::LlamaServerStopConfirm => {
+            ActiveModal::LocalServerStopConfirm(kind) => {
                 match key.code {
                     KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
-                        self.llama_server_busy = true;
+                        match kind {
+                            ManagedLocalServerKind::LlamaCpp => self.llama_server_busy = true,
+                            ManagedLocalServerKind::Mlx => self.mlx_server_busy = true,
+                        }
                         self.pending_session_actions
-                            .push(PendingSessionAction::StopLocalServer(
-                                ManagedLocalServerKind::LlamaCpp,
-                            ));
+                            .push(PendingSessionAction::StopLocalServer(kind));
                         self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N') => {
                         self.open_local_servers(LocalServersReturn::None);
                     }
                     _ => {
-                        self.modal = Some(ActiveModal::LlamaServerStopConfirm);
-                    }
-                }
-                true
-            }
-            ActiveModal::MlxServerStopConfirm => {
-                match key.code {
-                    KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
-                        self.mlx_server_busy = true;
-                        self.pending_session_actions
-                            .push(PendingSessionAction::StopLocalServer(
-                                ManagedLocalServerKind::Mlx,
-                            ));
-                        self.open_local_servers(LocalServersReturn::None);
-                    }
-                    KeyCode::Esc | KeyCode::Char('n' | 'N') => {
-                        self.open_local_servers(LocalServersReturn::None);
-                    }
-                    _ => {
-                        self.modal = Some(ActiveModal::MlxServerStopConfirm);
+                        self.modal = Some(ActiveModal::LocalServerStopConfirm(kind));
                     }
                 }
                 true

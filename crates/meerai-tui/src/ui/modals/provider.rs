@@ -224,7 +224,7 @@ pub(super) fn render_provider_modal(
             for (idx, (label, value, placeholder, is_text, cursor_col)) in
                 fields.into_iter().enumerate()
             {
-                let focused = panel.field == idx;
+                let focused = panel.field.index() == idx;
                 let hovered = app.hovered_modal_hit == Some(ModalHitKind::CustomProviderField(idx));
                 let pair = Layout::vertical([Constraint::Length(1), Constraint::Length(1)])
                     .split(rows[idx]);
@@ -525,53 +525,31 @@ pub(super) fn render_provider_modal(
             hints.push(("Esc", "close"));
             frame.render_widget(Paragraph::new(key_hints_line(&hints)), rows[5]);
         }
-        ActiveModal::LlamaServerStopConfirm => {
+        ActiveModal::LocalServerStopConfirm(kind) => {
+            let (label, pid) = match kind {
+                crate::app::ManagedLocalServerKind::LlamaCpp => (
+                    "llama-server",
+                    app.llama_server_status.as_ref().and_then(|s| s.pid),
+                ),
+                crate::app::ManagedLocalServerKind::Mlx => (
+                    "mlx-serve",
+                    app.mlx_server_status.as_ref().and_then(|s| s.pid),
+                ),
+            };
             let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
             dim_backdrop(frame, area, popup);
-            let inner = dialog_frame(frame, app, popup, "Stop managed llama-server?", true);
+            let title = format!("Stop managed {label}?");
+            let inner = dialog_frame(frame, app, popup, &title, true);
             let rows = Layout::vertical([
                 Constraint::Min(2),
                 Constraint::Length(1),
                 Constraint::Length(1),
             ])
             .split(inner);
-            let pid_text = app
-                .llama_server_status
-                .as_ref()
-                .and_then(|status| status.pid)
-                .map(|pid| format!(" (pid {pid})"))
-                .unwrap_or_default();
+            let pid_text = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
             frame.render_widget(
                 Paragraph::new(format!(
-                    "Stop the managed llama-server process{pid_text}? Active requests will fail."
-                ))
-                .wrap(Wrap { trim: false }),
-                rows[0],
-            );
-            frame.render_widget(
-                Paragraph::new(key_hints_line(&[("y/Enter", "stop"), ("n/Esc", "cancel")])),
-                rows[2],
-            );
-        }
-        ActiveModal::MlxServerStopConfirm => {
-            let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
-            dim_backdrop(frame, area, popup);
-            let inner = dialog_frame(frame, app, popup, "Stop managed mlx-serve?", true);
-            let rows = Layout::vertical([
-                Constraint::Min(2),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-            let pid_text = app
-                .mlx_server_status
-                .as_ref()
-                .and_then(|status| status.pid)
-                .map(|pid| format!(" (pid {pid})"))
-                .unwrap_or_default();
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "Stop the managed mlx-serve process{pid_text}? Active requests will fail."
+                    "Stop the managed {label} process{pid_text}? Active requests will fail."
                 ))
                 .wrap(Wrap { trim: false }),
                 rows[0],

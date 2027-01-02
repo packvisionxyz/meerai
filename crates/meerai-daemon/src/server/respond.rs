@@ -1,5 +1,17 @@
 use super::*;
 
+pub(super) fn ok_json() -> Response<RespBody> {
+    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+}
+
+pub(super) fn deleted_json() -> Response<RespBody> {
+    json_response(StatusCode::OK, &serde_json::json!({ "deleted": true }))
+}
+
+pub(super) fn accepted_json() -> Response<RespBody> {
+    json_response(StatusCode::OK, &serde_json::json!({ "accepted": true }))
+}
+
 pub(super) fn unauthorized_response(message: &str) -> Response<RespBody> {
     let mut resp = json_error(
         StatusCode::UNAUTHORIZED,

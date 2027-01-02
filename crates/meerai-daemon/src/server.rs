@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited, StreamBody};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -58,7 +58,6 @@ use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio_stream::wrappers::ReceiverStream;
 
 use crate::auth::{
     AuthBackoff, BearerToken, BootstrapTokenStore, OriginPolicy, RequestCheckError, ServeAuth,
@@ -82,6 +81,7 @@ mod providers;
 mod respond;
 mod sessions;
 mod settings;
+mod sse;
 mod studio;
 mod workspace;
 
@@ -1417,20 +1417,7 @@ fn handle_events(state: &AppState, req: &Request<Incoming>) -> Response<RespBody
         pump_sse(tx, subscription, shutdown_rx).await;
     });
 
-    let stream = ReceiverStream::new(rx);
-    let body = StreamBody::new(stream).boxed();
-    match Response::builder()
-        .status(StatusCode::OK)
-        .header(http::header::CONTENT_TYPE, "text/event-stream")
-        .body(body)
-    {
-        Ok(response) => response,
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ApiErrorCode::Internal,
-            "failed to build event stream response",
-        ),
-    }
+    sse::sse_response(rx, false, "failed to build event stream response")
 }
 
 fn parse_after_seq(req: &Request<Incoming>) -> Result<Option<u64>, String> {

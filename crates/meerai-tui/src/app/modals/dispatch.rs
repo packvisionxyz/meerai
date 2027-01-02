@@ -18,9 +18,8 @@ impl AppState {
             | ActiveModal::CustomProvider(_)
             | ActiveModal::CustomProviderDeleteConfirm { .. }
             | ActiveModal::LocalServers { .. }
-            | ActiveModal::LlamaServerStopConfirm
+            | ActiveModal::LocalServerStopConfirm(_)
             | ActiveModal::LlamaServerLogs { .. }
-            | ActiveModal::MlxServerStopConfirm
             | ActiveModal::MlxServerLogs { .. }
             | ActiveModal::LlamaServerCacheInput { .. }
             | ActiveModal::LlamaServerCacheCleanConfirm
@@ -101,7 +100,7 @@ impl AppState {
                 self.reopen_provider_select_for(&provider_id);
             }
             (ActiveModal::CustomProvider(mut panel), ModalHitKind::CustomProviderField(idx)) => {
-                panel.field = idx.min(7);
+                panel.field = CustomProviderField::from_index(idx);
                 panel.error = None;
                 self.modal = Some(ActiveModal::CustomProvider(panel));
             }

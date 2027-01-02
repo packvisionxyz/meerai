@@ -835,7 +835,7 @@ async fn request_sandbox_escape(
                 ),
             )
             .await
-            .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.max_secs)));
+            .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.limit_secs())));
             match rerun {
                 Ok(rerun) => (rerun, outcome.scope),
                 Err(_) => (run, outcome.scope),
@@ -1229,7 +1229,7 @@ impl MultiTurnAgent {
                             ),
                         )
                         .await
-                        .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.max_secs)))
+                        .unwrap_or_else(|()| Ok(tool_budget_exceeded(clock.limit_secs())))
                     };
                     let result = match result {
                         Ok(run) if fn_name == SHELL_TOOL && run.observation.sandbox_denied() => {
@@ -1335,7 +1335,7 @@ impl MultiTurnAgent {
             let results = match results {
                 Ok(results) => results,
                 Err(()) => {
-                    let timeout = tool_budget_exceeded(clock.max_secs);
+                    let timeout = tool_budget_exceeded(clock.limit_secs());
                     for plan in plans.iter_mut().take(end).skip(cursor) {
                         plan.outcome = Some(CallOutcome::Run(timeout.clone()));
                     }
@@ -3428,7 +3428,7 @@ async fn run_with_bridge<F, T>(
 where
     F: std::future::Future<Output = T>,
 {
-    if clock.max_secs != 0 && clock.remaining().is_none() {
+    if clock.has_deadline() && clock.remaining().is_none() {
         return Err(());
     }
 
@@ -3468,7 +3468,7 @@ where
     };
 
     let mut scoped = std::pin::pin!(SUBAGENT_BRIDGE.scope(bridge, fut));
-    let has_deadline = clock.max_secs != 0;
+    let has_deadline = clock.has_deadline();
     let deadline = remaining
         .map(|left| tokio::time::Instant::now() + left)
         .unwrap_or_else(tokio::time::Instant::now);

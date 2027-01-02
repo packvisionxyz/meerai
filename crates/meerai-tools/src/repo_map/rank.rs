@@ -118,7 +118,12 @@ pub(crate) fn render_repo_map(
         } else {
             block.push_str(":\n");
             for def in &tags.definitions {
-                block.push_str(&format!("  L{}: {} {}\n", def.line, def.kind, def.name));
+                block.push_str(&format!(
+                    "  L{}: {} {}\n",
+                    def.line,
+                    def.kind.as_str(),
+                    def.name
+                ));
             }
         }
 

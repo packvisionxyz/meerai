@@ -194,7 +194,7 @@ async fn dispatch_get(
                         .map(|p| StudioMediaProviderDto {
                             id: p.id,
                             name: p.name,
-                            modality: p.modality,
+                            modality: p.modality.as_str().to_string(),
                             base_url: p.base_url,
                             default_model: p.default_model,
                             has_api_key: p.has_api_key,
@@ -1049,7 +1049,7 @@ async fn dispatch_get(
                             .map(|entry| StudioCrLogEntryDto {
                                 id: entry.id,
                                 timestamp_ms: entry.timestamp_ms,
-                                level: entry.level,
+                                level: entry.level.as_str().to_string(),
                                 source: entry.source,
                                 message: entry.message,
                                 job_id: entry.job_id,
@@ -1462,7 +1462,7 @@ async fn dispatch_post(
                     &StudioMediaProviderDto {
                         id: p.id,
                         name: p.name,
-                        modality: p.modality,
+                        modality: p.modality.as_str().to_string(),
                         base_url: p.base_url,
                         default_model: p.default_model,
                         has_api_key: p.has_api_key,
@@ -2007,296 +2007,222 @@ async fn dispatch_post(
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/aec/inspect")
             {
-                let body: serde_json::Value = match parse_json(req).await {
-                    Ok(v) => v,
-                    Err(resp) => return resp,
-                };
-                let rel_path = match body.get("rel_path").and_then(serde_json::Value::as_str) {
-                    Some(s) if !s.trim().is_empty() => s.trim(),
-                    _ => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            "rel_path is required",
-                        );
-                    }
-                };
-                let include_svg = body
-                    .get("include_svg")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
-                let project = match mount.engine.get_project(project_id) {
-                    Ok(p) => p,
-                    Err(err) => return studio_err_response(err),
-                };
-                let safe = match meerai_studio::resolve_safe_path(&project.root_path, rel_path) {
-                    Ok(s) => s,
-                    Err(err) => return studio_err_response(err),
-                };
-                let raw = match std::fs::read_to_string(&safe.path) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            &format!("failed to read UTF-8 AEC file: {err}"),
-                        );
-                    }
-                };
-                let lower = rel_path.to_ascii_lowercase();
-                let result = if lower.ends_with(".ifc") {
-                    meerai_studio::aec::inspect_ifc(&raw)
-                        .map(|inspection| {
-                            serde_json::json!({
-                                "rel_path": rel_path,
-                                "kind": "ifc_model",
-                                "inspection": inspection,
-                                "svg": serde_json::Value::Null,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".dxf") {
-                    meerai_studio::aec::inspect_dxf(&raw)
-                        .map(|inspection| {
-                            let svg = if include_svg {
-                                meerai_studio::aec::render_dxf_svg(&raw).ok()
-                            } else {
-                                None
-                            };
-                            serde_json::json!({
-                                "rel_path": rel_path,
-                                "kind": "cad_drawing",
-                                "inspection": inspection,
-                                "svg": svg,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".geojson") {
-                    meerai_studio::aec::inspect_geojson(&raw)
-                        .map(|inspection| {
-                            let svg = if include_svg {
-                                meerai_studio::aec::render_geojson_svg(&raw).ok()
-                            } else {
-                                None
-                            };
-                            serde_json::json!({
-                                "rel_path": rel_path,
-                                "kind": "geo_json",
-                                "inspection": inspection,
-                                "svg": svg,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".boq.json") {
-                    meerai_studio::aec::evaluate_boq(&raw)
-                        .map(|inspection| {
-                            serde_json::json!({
-                                "rel_path": rel_path,
-                                "kind": "bim_schedule",
-                                "inspection": inspection,
-                                "svg": serde_json::Value::Null,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".calc.json") {
-                    meerai_studio::aec::evaluate_calc_sheet(&raw)
-                        .map(|inspection| {
-                            serde_json::json!({
-                                "rel_path": rel_path,
-                                "kind": "calc_sheet",
-                                "inspection": inspection,
-                                "svg": serde_json::Value::Null,
-                            })
-                        })
-                        .map_err(|e| e.to_string())
-                } else {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        ApiErrorCode::BadRequest,
-                        "unsupported AEC file extension (expected .ifc, .dxf, .geojson, .boq.json, or .calc.json)",
-                    );
-                };
-                return match result {
-                    Ok(payload) => json_response(StatusCode::OK, &payload),
-                    Err(err) => json_error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        ApiErrorCode::BadRequest,
-                        &err,
-                    ),
-                };
+                return handle_inspect_domain_file(
+                    mount,
+                    project_id,
+                    req,
+                    "AEC",
+                    "unsupported AEC file extension (expected .ifc, .dxf, .geojson, .boq.json, or .calc.json)",
+                    |lower, raw, include_svg| {
+                        if lower.ends_with(".ifc") {
+                            Some(meerai_studio::aec::inspect_ifc(raw).map(|inspection| {
+                                ("ifc_model", serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null), None)
+                            }).map_err(|e| e.to_string()))
+                        } else if lower.ends_with(".dxf") {
+                            Some(meerai_studio::aec::inspect_dxf(raw).map(|inspection| {
+                                let svg = include_svg.then(|| meerai_studio::aec::render_dxf_svg(raw).ok()).flatten();
+                                ("cad_drawing", serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null), svg)
+                            }).map_err(|e| e.to_string()))
+                        } else if lower.ends_with(".geojson") {
+                            Some(meerai_studio::aec::inspect_geojson(raw).map(|inspection| {
+                                let svg = include_svg.then(|| meerai_studio::aec::render_geojson_svg(raw).ok()).flatten();
+                                ("geo_json", serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null), svg)
+                            }).map_err(|e| e.to_string()))
+                        } else if lower.ends_with(".boq.json") {
+                            Some(meerai_studio::aec::evaluate_boq(raw).map(|inspection| {
+                                ("bim_schedule", serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null), None)
+                            }).map_err(|e| e.to_string()))
+                        } else if lower.ends_with(".calc.json") {
+                            Some(meerai_studio::aec::evaluate_calc_sheet(raw).map(|inspection| {
+                                ("calc_sheet", serde_json::to_value(inspection).unwrap_or(serde_json::Value::Null), None)
+                            }).map_err(|e| e.to_string()))
+                        } else {
+                            None
+                        }
+                    },
+                )
+                .await;
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/eda/inspect")
             {
-                let body: serde_json::Value = match parse_json(req).await {
-                    Ok(v) => v,
-                    Err(resp) => return resp,
-                };
-                let rel_path = match body.get("rel_path").and_then(serde_json::Value::as_str) {
-                    Some(s) if !s.trim().is_empty() => s.trim(),
-                    _ => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            "rel_path is required",
-                        );
-                    }
-                };
-                let include_svg = body
-                    .get("include_svg")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
-                let project = match mount.engine.get_project(project_id) {
-                    Ok(p) => p,
-                    Err(err) => return studio_err_response(err),
-                };
-                let safe = match meerai_studio::resolve_safe_path(&project.root_path, rel_path) {
-                    Ok(s) => s,
-                    Err(err) => return studio_err_response(err),
-                };
-                let raw = match std::fs::read_to_string(&safe.path) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            &format!("failed to read UTF-8 EDA file: {err}"),
-                        );
-                    }
-                };
-                let lower = rel_path.to_ascii_lowercase();
-                let result = if lower.ends_with(".kicad_sch") {
-                    meerai_studio::eda::inspect_kicad_sch(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "schematic", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".kicad_pcb") {
-                    meerai_studio::eda::inspect_kicad_pcb(&raw)
-                        .map(|inspection| {
-                            let svg = if include_svg { meerai_studio::eda::render_kicad_pcb_svg(&raw).ok() } else { None };
-                            serde_json::json!({ "rel_path": rel_path, "kind": "pcb_layout", "inspection": inspection, "svg": svg })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".gbr")
-                    || lower.ends_with(".gtl")
-                    || lower.ends_with(".gbl")
-                    || lower.ends_with(".gto")
-                    || lower.ends_with(".gbo")
-                    || lower.ends_with(".gts")
-                    || lower.ends_with(".gbs")
-                    || lower.ends_with(".gm1")
-                {
-                    meerai_studio::eda::inspect_gerber(&raw)
-                        .map(|inspection| {
-                            let svg = if include_svg { meerai_studio::eda::render_gerber_svg(&raw).ok() } else { None };
-                            serde_json::json!({ "rel_path": rel_path, "kind": "gerber", "inspection": inspection, "svg": svg })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".cir")
-                    || lower.ends_with(".sp")
-                    || lower.ends_with(".spice")
-                {
-                    meerai_studio::eda::inspect_spice(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "spice_netlist", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".bom.json") {
-                    meerai_studio::eda::evaluate_bom(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "bom_schedule", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        ApiErrorCode::BadRequest,
-                        "unsupported EDA file extension",
-                    );
-                };
-                return match result {
-                    Ok(payload) => json_response(StatusCode::OK, &payload),
-                    Err(err) => json_error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        ApiErrorCode::BadRequest,
-                        &err,
-                    ),
-                };
+                return handle_inspect_domain_file(
+                    mount,
+                    project_id,
+                    req,
+                    "EDA",
+                    "unsupported EDA file extension",
+                    |lower, raw, include_svg| {
+                        if lower.ends_with(".kicad_sch") {
+                            Some(
+                                meerai_studio::eda::inspect_kicad_sch(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "schematic",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".kicad_pcb") {
+                            Some(
+                                meerai_studio::eda::inspect_kicad_pcb(raw)
+                                    .map(|inspection| {
+                                        let svg = include_svg
+                                            .then(|| {
+                                                meerai_studio::eda::render_kicad_pcb_svg(raw).ok()
+                                            })
+                                            .flatten();
+                                        (
+                                            "pcb_layout",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            svg,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if matches_gerber_ext(lower) {
+                            Some(
+                                meerai_studio::eda::inspect_gerber(raw)
+                                    .map(|inspection| {
+                                        let svg = include_svg
+                                            .then(|| {
+                                                meerai_studio::eda::render_gerber_svg(raw).ok()
+                                            })
+                                            .flatten();
+                                        (
+                                            "gerber",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            svg,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".cir")
+                            || lower.ends_with(".sp")
+                            || lower.ends_with(".spice")
+                        {
+                            Some(
+                                meerai_studio::eda::inspect_spice(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "spice_netlist",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".bom.json") {
+                            Some(
+                                meerai_studio::eda::evaluate_bom(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "bom_schedule",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else {
+                            None
+                        }
+                    },
+                )
+                .await;
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/hdl/inspect")
             {
-                let body: serde_json::Value = match parse_json(req).await {
-                    Ok(v) => v,
-                    Err(resp) => return resp,
-                };
-                let rel_path = match body.get("rel_path").and_then(serde_json::Value::as_str) {
-                    Some(s) if !s.trim().is_empty() => s.trim(),
-                    _ => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            "rel_path is required",
-                        );
-                    }
-                };
-                let include_svg = body
-                    .get("include_svg")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
-                let project = match mount.engine.get_project(project_id) {
-                    Ok(p) => p,
-                    Err(err) => return studio_err_response(err),
-                };
-                let safe = match meerai_studio::resolve_safe_path(&project.root_path, rel_path) {
-                    Ok(s) => s,
-                    Err(err) => return studio_err_response(err),
-                };
-                let raw = match std::fs::read_to_string(&safe.path) {
-                    Ok(s) => s,
-                    Err(err) => {
-                        return json_error(
-                            StatusCode::BAD_REQUEST,
-                            ApiErrorCode::BadRequest,
-                            &format!("failed to read UTF-8 HDL file: {err}"),
-                        );
-                    }
-                };
-                let lower = rel_path.to_ascii_lowercase();
-                let result = if lower.ends_with(".sv")
-                    || lower.ends_with(".svh")
-                    || lower.ends_with(".v")
-                {
-                    meerai_studio::hdl::inspect_rtl(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "rtl_source", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".sdc") {
-                    meerai_studio::hdl::inspect_sdc(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "timing_constraint", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".vcd") {
-                    meerai_studio::hdl::inspect_vcd(&raw)
-                        .map(|inspection| {
-                            let svg = if include_svg { meerai_studio::hdl::render_vcd_svg(&raw).ok() } else { None };
-                            serde_json::json!({ "rel_path": rel_path, "kind": "waveform_vcd", "inspection": inspection, "svg": svg })
-                        })
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".lef") || lower.ends_with(".def") {
-                    meerai_studio::hdl::inspect_ic_layout(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "ic_layout", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else if lower.ends_with(".calc.json") {
-                    meerai_studio::aec::evaluate_calc_sheet(&raw)
-                        .map(|inspection| serde_json::json!({ "rel_path": rel_path, "kind": "calc_sheet", "inspection": inspection, "svg": serde_json::Value::Null }))
-                        .map_err(|e| e.to_string())
-                } else {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        ApiErrorCode::BadRequest,
-                        "unsupported HDL file extension",
-                    );
-                };
-                return match result {
-                    Ok(payload) => json_response(StatusCode::OK, &payload),
-                    Err(err) => json_error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        ApiErrorCode::BadRequest,
-                        &err,
-                    ),
-                };
+                return handle_inspect_domain_file(
+                    mount,
+                    project_id,
+                    req,
+                    "HDL",
+                    "unsupported HDL file extension",
+                    |lower, raw, include_svg| {
+                        if lower.ends_with(".sv")
+                            || lower.ends_with(".svh")
+                            || lower.ends_with(".v")
+                        {
+                            Some(
+                                meerai_studio::hdl::inspect_rtl(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "rtl_source",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".sdc") {
+                            Some(
+                                meerai_studio::hdl::inspect_sdc(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "timing_constraint",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".vcd") {
+                            Some(
+                                meerai_studio::hdl::inspect_vcd(raw)
+                                    .map(|inspection| {
+                                        let svg = include_svg
+                                            .then(|| meerai_studio::hdl::render_vcd_svg(raw).ok())
+                                            .flatten();
+                                        (
+                                            "waveform_vcd",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            svg,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".lef") || lower.ends_with(".def") {
+                            Some(
+                                meerai_studio::hdl::inspect_ic_layout(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "ic_layout",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else if lower.ends_with(".calc.json") {
+                            Some(
+                                meerai_studio::aec::evaluate_calc_sheet(raw)
+                                    .map(|inspection| {
+                                        (
+                                            "calc_sheet",
+                                            serde_json::to_value(inspection)
+                                                .unwrap_or(serde_json::Value::Null),
+                                            None,
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string()),
+                            )
+                        } else {
+                            None
+                        }
+                    },
+                )
+                .await;
             }
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/motion/reframe")
@@ -3111,7 +3037,7 @@ async fn dispatch_post(
             {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.cancel_thread(project_id, thread_id) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3130,7 +3056,7 @@ async fn dispatch_post(
                     body.scope.as_deref(),
                     body.reason.as_deref(),
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3156,7 +3082,7 @@ async fn dispatch_post(
                     answers,
                     body.cancel,
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3237,7 +3163,7 @@ async fn dispatch_post(
                     body.scope.as_deref(),
                     body.reason.as_deref(),
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3263,7 +3189,7 @@ async fn dispatch_post(
                     answers,
                     body.cancel,
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3429,7 +3355,7 @@ async fn dispatch_post(
             {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.cancel_chat(project_id) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3447,7 +3373,7 @@ async fn dispatch_post(
                     body.scope.as_deref(),
                     body.reason.as_deref(),
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4233,7 +4159,7 @@ async fn dispatch_post(
                     &body.path,
                     body.staged,
                 ) {
-                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Ok(()) => ok_json(),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4813,7 +4739,7 @@ async fn dispatch_put(
             )
             .await
         {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+            Ok(()) => ok_json(),
             Err(err) => studio_err_response(err),
         };
     }
@@ -4992,7 +4918,7 @@ async fn dispatch_delete(
     }
     if let Some(id) = extract_single_id(path, "/api/studio/projects/") {
         return match mount.engine.delete_project(id) {
-            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+            Ok(()) => deleted_json(),
             Err(err) => studio_err_response(err),
         };
     }
@@ -5619,16 +5545,92 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
         }
     });
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(
-            http::header::CONTENT_TYPE,
-            "text/event-stream; charset=utf-8",
-        )
-        .header(http::header::CACHE_CONTROL, "no-store")
-        .header("X-Accel-Buffering", "no")
-        .body(BoxBody::new(StreamBody::new(ReceiverStream::new(rx))))
-        .unwrap_or_else(|_| internal_error("failed to build studio SSE stream"))
+    super::sse::sse_response(rx, true, "failed to build studio SSE stream")
+}
+
+fn matches_gerber_ext(lower: &str) -> bool {
+    [
+        ".gbr", ".gtl", ".gbl", ".gto", ".gbo", ".gts", ".gbs", ".gm1",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+async fn handle_inspect_domain_file<F>(
+    mount: &StudioMount,
+    project_id: &str,
+    req: Request<Incoming>,
+    domain_label: &str,
+    unsupported_msg: &str,
+    inspect: F,
+) -> Response<RespBody>
+where
+    F: FnOnce(
+        &str,
+        &str,
+        bool,
+    ) -> Option<Result<(&'static str, serde_json::Value, Option<String>), String>>,
+{
+    let body: serde_json::Value = match parse_json(req).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let rel_path = match body.get("rel_path").and_then(serde_json::Value::as_str) {
+        Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                "rel_path is required",
+            );
+        }
+    };
+    let include_svg = body
+        .get("include_svg")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let project = match mount.engine.get_project(project_id) {
+        Ok(p) => p,
+        Err(err) => return studio_err_response(err),
+    };
+    let safe = match meerai_studio::resolve_safe_path(&project.root_path, rel_path) {
+        Ok(s) => s,
+        Err(err) => return studio_err_response(err),
+    };
+    let raw = match tokio::fs::read_to_string(&safe.path).await {
+        Ok(s) => s,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                &format!("failed to read UTF-8 {domain_label} file: {err}"),
+            );
+        }
+    };
+    let lower = rel_path.to_ascii_lowercase();
+    let Some(result) = inspect(&lower, &raw, include_svg) else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            unsupported_msg,
+        );
+    };
+    match result {
+        Ok((kind, inspection, svg)) => json_response(
+            StatusCode::OK,
+            &serde_json::json!({
+                "rel_path": rel_path,
+                "kind": kind,
+                "inspection": inspection,
+                "svg": svg,
+            }),
+        ),
+        Err(err) => json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ApiErrorCode::BadRequest,
+            &err,
+        ),
+    }
 }
 
 fn map_initiative(ms: StudioInitiative) -> StudioInitiativeDto {
@@ -6119,8 +6121,8 @@ fn map_chat_state(chat: meerai_studio::StudioChatState) -> StudioChatStateRespon
         effort: chat.effort,
         temperature: chat.temperature,
         acp_preset: chat.acp_preset,
-        approval_mode: chat.approval_mode,
-        status: chat.status,
+        approval_mode: chat.approval_mode.as_str().to_string(),
+        status: chat.status.as_str().to_string(),
         active_tool: chat.active_tool,
         streaming_text: chat.streaming_text,
         streaming_reasoning: chat.streaming_reasoning,

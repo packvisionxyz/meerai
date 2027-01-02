@@ -81,7 +81,6 @@ impl AppState {
                 true
             }
             ActiveModal::SubagentSpawn(mut panel) => {
-                const FIELDS: usize = 9;
                 let width = self.terminal_width.saturating_sub(16).max(20) as usize;
                 match key.code {
                     KeyCode::Esc => {
@@ -89,30 +88,22 @@ impl AppState {
                         return true;
                     }
                     KeyCode::Tab => {
-                        panel.field = (panel.field + 1) % FIELDS;
+                        panel.field = panel.field.next();
                         panel.error = None;
                     }
                     KeyCode::BackTab => {
-                        panel.field = if panel.field == 0 {
-                            FIELDS - 1
-                        } else {
-                            panel.field - 1
-                        };
+                        panel.field = panel.field.prev();
                         panel.error = None;
                     }
-                    KeyCode::Down if panel.field != 2 => {
-                        panel.field = (panel.field + 1) % FIELDS;
+                    KeyCode::Down if panel.field != SubagentSpawnField::Task => {
+                        panel.field = panel.field.next();
                         panel.error = None;
                     }
-                    KeyCode::Up if panel.field != 2 => {
-                        panel.field = if panel.field == 0 {
-                            FIELDS - 1
-                        } else {
-                            panel.field - 1
-                        };
+                    KeyCode::Up if panel.field != SubagentSpawnField::Task => {
+                        panel.field = panel.field.prev();
                         panel.error = None;
                     }
-                    KeyCode::Char('m') if panel.field == 4 => {
+                    KeyCode::Char('m') if panel.field == SubagentSpawnField::Mode => {
                         panel.mode = match panel.mode {
                             None => Some(ApprovalMode::Plan),
                             Some(ApprovalMode::Plan) => Some(ApprovalMode::Ask),
@@ -121,18 +112,20 @@ impl AppState {
                         };
                         panel.error = None;
                     }
-                    _ if panel.field == 4 => {}
+                    _ if panel.field == SubagentSpawnField::Mode => {}
                     _ => {
-                        let multiline = panel.field == 2;
+                        let multiline = panel.field == SubagentSpawnField::Task;
                         let field = match panel.field {
-                            0 => &mut panel.name,
-                            1 => &mut panel.agent,
-                            2 => &mut panel.task,
-                            3 => &mut panel.model,
-                            5 => &mut panel.steps,
-                            6 => &mut panel.tokens,
-                            7 => &mut panel.cost,
-                            _ => &mut panel.tools,
+                            SubagentSpawnField::Name => &mut panel.name,
+                            SubagentSpawnField::Agent => &mut panel.agent,
+                            SubagentSpawnField::Task => &mut panel.task,
+                            SubagentSpawnField::Model => &mut panel.model,
+                            SubagentSpawnField::Steps => &mut panel.steps,
+                            SubagentSpawnField::Tokens => &mut panel.tokens,
+                            SubagentSpawnField::Cost => &mut panel.cost,
+                            SubagentSpawnField::Tools | SubagentSpawnField::Mode => {
+                                &mut panel.tools
+                            }
                         };
                         match handle_text_key(field, key, width, multiline, multiline) {
                             TextAction::Submit => {

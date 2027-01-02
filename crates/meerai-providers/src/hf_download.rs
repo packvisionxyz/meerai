@@ -97,19 +97,82 @@ struct ActiveDownload {
     download_root_source: HfDownloadDirSource,
 }
 
+struct FinishedDownload {
+    state: HfDownloadState,
+    repo_id: Option<String>,
+    include: Vec<String>,
+    download_root: Option<String>,
+    download_root_source: Option<HfDownloadDirSource>,
+    local_dir: Option<String>,
+    error: Option<String>,
+    logs: Vec<String>,
+    detected: Option<HfDownloadDetectedFiles>,
+    discovered_models: Vec<meerai_common::hf::HfLocalModel>,
+}
+
+#[derive(Default)]
+enum DownloadState {
+    #[default]
+    Idle,
+    Running(ActiveDownload),
+    Finished(FinishedDownload),
+}
+
+impl DownloadState {
+    fn is_running(&self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    fn finish_running(
+        &mut self,
+        state: HfDownloadState,
+        error: Option<String>,
+        logs: Vec<String>,
+        detected: Option<HfDownloadDetectedFiles>,
+        discovered_models: Vec<meerai_common::hf::HfLocalModel>,
+    ) {
+        let prev = std::mem::replace(self, Self::Idle);
+        let finished = match prev {
+            Self::Running(active) => FinishedDownload {
+                state,
+                repo_id: Some(active.repo_id),
+                include: active.include,
+                download_root: Some(active.download_root),
+                download_root_source: Some(active.download_root_source),
+                local_dir: Some(active.local_dir),
+                error,
+                logs,
+                detected,
+                discovered_models,
+            },
+            Self::Finished(prev) => FinishedDownload {
+                state,
+                error,
+                logs,
+                detected,
+                discovered_models,
+                ..prev
+            },
+            Self::Idle => FinishedDownload {
+                state,
+                repo_id: None,
+                include: Vec::new(),
+                download_root: None,
+                download_root_source: None,
+                local_dir: None,
+                error,
+                logs,
+                detected,
+                discovered_models,
+            },
+        };
+        *self = Self::Finished(finished);
+    }
+}
+
 #[derive(Default)]
 struct HfDownloadRuntime {
-    active: Option<ActiveDownload>,
-    last_state: HfDownloadState,
-    last_repo_id: Option<String>,
-    last_include: Vec<String>,
-    last_download_root: Option<String>,
-    last_download_root_source: Option<HfDownloadDirSource>,
-    last_local_dir: Option<String>,
-    last_error: Option<String>,
-    last_logs: Vec<String>,
-    last_detected: Option<HfDownloadDetectedFiles>,
-    last_discovered_models: Vec<meerai_common::hf::HfLocalModel>,
+    state: DownloadState,
 }
 
 pub struct HfDownloadManager {
@@ -150,8 +213,8 @@ impl HfDownloadManager {
         let binary_found = resolved_bin.is_some();
         let binary_name = resolved_bin.map(|(name, _)| name);
         let active_snapshot = {
-            let state = self.inner.lock().await;
-            if let Some(active) = state.active.as_ref() {
+            let runtime = self.inner.lock().await;
+            if let DownloadState::Running(active) = &runtime.state {
                 Some((
                     active.pid,
                     active.repo_id.clone(),
@@ -235,44 +298,48 @@ impl HfDownloadManager {
             };
         }
 
-        let state = self.inner.lock().await;
+        let runtime = self.inner.lock().await;
 
-        let (download_root, download_root_source) = match (
-            state.last_download_root.clone(),
-            state.last_download_root_source,
-        ) {
-            (Some(root), Some(src)) if state.last_state != HfDownloadState::Idle => {
-                (Some(root), Some(src))
-            }
-            _ => {
-                let (dir, src) = resolve_hf_download_root(None, hf_dir_override);
-                (dir.map(|p| p.display().to_string()), Some(src))
-            }
+        let finished = match &runtime.state {
+            DownloadState::Finished(f) => Some(f),
+            DownloadState::Idle | DownloadState::Running(_) => None,
         };
+        let last_state = finished.map_or(HfDownloadState::Idle, |f| f.state);
 
-        let mut progress = parse_hf_progress_from_logs(&state.last_logs);
-        if state.last_state == HfDownloadState::Completed
+        let (download_root, download_root_source) =
+            match finished.and_then(|f| f.download_root.clone().zip(f.download_root_source)) {
+                Some((root, src)) if last_state != HfDownloadState::Idle => (Some(root), Some(src)),
+                _ => {
+                    let (dir, src) = resolve_hf_download_root(None, hf_dir_override);
+                    (dir.map(|p| p.display().to_string()), Some(src))
+                }
+            };
+
+        let mut progress = finished
+            .map(|f| parse_hf_progress_from_logs(&f.logs))
+            .unwrap_or(None);
+        if last_state == HfDownloadState::Completed
             && let Some(ref mut p) = progress
         {
             p.percent = Some(100);
         }
 
         HfDownloadStatus {
-            state: state.last_state,
+            state: last_state,
             binary_found,
             binary_name,
-            repo_id: state.last_repo_id.clone(),
-            include: state.last_include.clone(),
+            repo_id: finished.and_then(|f| f.repo_id.clone()),
+            include: finished.map_or_else(Vec::new, |f| f.include.clone()),
             download_root,
             download_root_source,
-            local_dir: state.last_local_dir.clone(),
+            local_dir: finished.and_then(|f| f.local_dir.clone()),
             pid: None,
-            last_error: state.last_error.clone(),
-            recent_logs: state.last_logs.clone(),
-            detected: state.last_detected.clone(),
+            last_error: finished.and_then(|f| f.error.clone()),
+            recent_logs: finished.map_or_else(Vec::new, |f| f.logs.clone()),
+            detected: finished.and_then(|f| f.detected.clone()),
             registered_preset: false,
             progress,
-            discovered_models: state.last_discovered_models.clone(),
+            discovered_models: finished.map_or_else(Vec::new, |f| f.discovered_models.clone()),
         }
     }
 
@@ -313,7 +380,7 @@ impl HfDownloadManager {
 
         {
             let mut state = self.inner.lock().await;
-            if state.active.is_some() {
+            if state.state.is_running() {
                 bail!("A Hugging Face download is already running");
             }
 
@@ -448,17 +515,7 @@ impl HfDownloadManager {
                 }
             }
 
-            state.last_state = HfDownloadState::Running;
-            state.last_repo_id = Some(req.repo_id.clone());
-            state.last_include = req.include.clone();
-            state.last_download_root = Some(root_str.clone());
-            state.last_download_root_source = Some(root_source);
-            state.last_local_dir = Some(local_dir_str.clone());
-            state.last_error = None;
-            state.last_logs.clear();
-            state.last_detected = None;
-            state.last_discovered_models.clear();
-            state.active = Some(ActiveDownload {
+            state.state = DownloadState::Running(ActiveDownload {
                 pid,
                 repo_id: req.repo_id.clone(),
                 local_dir: local_dir_str.clone(),
@@ -488,12 +545,13 @@ impl HfDownloadManager {
                         push_log_line(&logs, "[meerai] hf download cancelled".to_string());
                         let final_logs = snapshot_logs(&logs);
                         let mut guard = inner.lock().await;
-                        guard.last_state = HfDownloadState::Cancelled;
-                        guard.last_error = None;
-                        guard.last_logs = final_logs;
-                        guard.last_detected = None;
-                        guard.last_discovered_models.clear();
-                        guard.active = None;
+                        guard.state.finish_running(
+                            HfDownloadState::Cancelled,
+                            None,
+                            final_logs,
+                            None,
+                            Vec::new(),
+                        );
                     }
                     DownloadOutcome::Exited(Ok(status)) if status.success() => {
                         push_log_line(&logs, "[meerai] hf download completed".to_string());
@@ -558,12 +616,13 @@ impl HfDownloadManager {
 
                         let final_logs = snapshot_logs(&logs);
                         let mut guard = inner.lock().await;
-                        guard.last_state = HfDownloadState::Completed;
-                        guard.last_error = None;
-                        guard.last_logs = final_logs;
-                        guard.last_detected = Some(detected);
-                        guard.last_discovered_models = discovered_models;
-                        guard.active = None;
+                        guard.state.finish_running(
+                            HfDownloadState::Completed,
+                            None,
+                            final_logs,
+                            Some(detected),
+                            discovered_models,
+                        );
                     }
                     DownloadOutcome::Exited(Ok(status)) => {
                         let note = match status.code() {
@@ -575,24 +634,26 @@ impl HfDownloadManager {
                         let error =
                             format_exit_error_for("hf download", status.code(), &final_logs);
                         let mut guard = inner.lock().await;
-                        guard.last_state = HfDownloadState::Failed;
-                        guard.last_error = Some(error);
-                        guard.last_logs = final_logs;
-                        guard.last_detected = None;
-                        guard.last_discovered_models.clear();
-                        guard.active = None;
+                        guard.state.finish_running(
+                            HfDownloadState::Failed,
+                            Some(error),
+                            final_logs,
+                            None,
+                            Vec::new(),
+                        );
                     }
                     DownloadOutcome::Exited(Err(err)) => {
                         let msg = format!("failed waiting for hf download: {err}");
                         push_log_line(&logs, format!("[meerai] {msg}"));
                         let final_logs = snapshot_logs(&logs);
                         let mut guard = inner.lock().await;
-                        guard.last_state = HfDownloadState::Failed;
-                        guard.last_error = Some(msg);
-                        guard.last_logs = final_logs;
-                        guard.last_detected = None;
-                        guard.last_discovered_models.clear();
-                        guard.active = None;
+                        guard.state.finish_running(
+                            HfDownloadState::Failed,
+                            Some(msg),
+                            final_logs,
+                            None,
+                            Vec::new(),
+                        );
                     }
                 }
             });
@@ -603,15 +664,18 @@ impl HfDownloadManager {
 
     pub async fn cancel(&self, hf_dir_override: Option<&str>) -> Result<HfDownloadStatus> {
         let tx = {
-            let mut state = self.inner.lock().await;
-            state.active.as_mut().and_then(|a| a.cancel_tx.take())
+            let mut runtime = self.inner.lock().await;
+            match &mut runtime.state {
+                DownloadState::Running(active) => active.cancel_tx.take(),
+                DownloadState::Idle | DownloadState::Finished(_) => None,
+            }
         };
         if let Some(cancel_tx) = tx {
             let _ = cancel_tx.send(());
             for _ in 0..CANCEL_POLL_ATTEMPTS {
                 {
-                    let state = self.inner.lock().await;
-                    if state.active.is_none() {
+                    let runtime = self.inner.lock().await;
+                    if !runtime.state.is_running() {
                         break;
                     }
                 }

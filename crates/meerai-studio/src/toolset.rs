@@ -6316,12 +6316,12 @@ async fn execute_generate_media(
 ) -> Result<Value, String> {
     use base64::Engine as _;
 
-    let modality = args
+    let modality_raw = args
         .get("modality")
         .and_then(Value::as_str)
-        .unwrap_or("image")
-        .trim()
-        .to_ascii_lowercase();
+        .unwrap_or("image");
+    let modality =
+        crate::engine::StudioMediaModality::parse(modality_raw).map_err(|e| e.to_string())?;
     let prompt = args
         .get("prompt")
         .and_then(Value::as_str)
@@ -6385,18 +6385,18 @@ async fn execute_generate_media(
         .get("model")
         .and_then(Value::as_str)
         .or(provider.default_model.as_deref())
-        .unwrap_or(match modality.as_str() {
-            "tts" => "tts-1",
+        .unwrap_or(match modality {
+            crate::engine::StudioMediaModality::Tts => "tts-1",
             _ => "gpt-image-1",
         });
     let client = reqwest::Client::new();
-    let is_gemini = modality == "image"
+    let is_gemini = modality == crate::engine::StudioMediaModality::Image
         && (base_url.contains("generativelanguage.googleapis.com")
             || model.starts_with("gemini-")
             || model.starts_with("nano-banana")
             || provider.id.contains("gemini")
             || provider.id.contains("nano-banana"));
-    let refs = if modality == "image" {
+    let refs = if modality == crate::engine::StudioMediaModality::Image {
         load_media_reference_images(&project.root_path, args)?
     } else {
         Vec::new()
@@ -6432,7 +6432,7 @@ async fn execute_generate_media(
             .send()
             .await
             .map_err(|e| format!("media provider request failed: {e}"))?
-    } else if modality == "image" && !refs.is_empty() {
+    } else if modality == crate::engine::StudioMediaModality::Image && !refs.is_empty() {
         let boundary = format!("meerai-boundary-{}", meerai_core::env::now_millis());
         let size = args
             .get("size")
@@ -6451,8 +6451,8 @@ async fn execute_generate_media(
             .await
             .map_err(|e| format!("media provider request failed: {e}"))?
     } else {
-        let (url, body) = match modality.as_str() {
-            "image" => (
+        let (url, body) = match modality {
+            crate::engine::StudioMediaModality::Image => (
                 format!("{base_url}/images/generations"),
                 json!({
                     "model": model,
@@ -6460,7 +6460,7 @@ async fn execute_generate_media(
                     "size": args.get("size").and_then(Value::as_str).unwrap_or("1024x1024"),
                 }),
             ),
-            "tts" => (
+            crate::engine::StudioMediaModality::Tts => (
                 format!("{base_url}/audio/speech"),
                 json!({
                     "model": model,
@@ -6518,7 +6518,7 @@ async fn execute_generate_media(
             let raw = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
                 .map_err(|e| format!("invalid base64 payload: {e}"))?;
-            (raw, default_ext_for_modality(&modality))
+            (raw, default_ext_for_modality(modality))
         } else if let Some(dl_url) = payload
             .pointer("/data/0/url")
             .or_else(|| payload.get("url"))
@@ -6533,7 +6533,7 @@ async fn execute_generate_media(
                 .await
                 .map_err(|e| format!("asset download body failed: {e}"))?
                 .to_vec();
-            (asset_bytes, default_ext_for_modality(&modality))
+            (asset_bytes, default_ext_for_modality(modality))
         } else {
             return Err("media provider response contained no b64_json or url".to_string());
         }
@@ -6543,7 +6543,7 @@ async fn execute_generate_media(
             .await
             .map_err(|e| format!("failed reading media bytes: {e}"))?
             .to_vec();
-        (raw, default_ext_for_modality(&modality))
+        (raw, default_ext_for_modality(modality))
     };
 
     let sha = meerai_studio_core::kernel::sha256_hex(&bytes);
@@ -6606,13 +6606,15 @@ async fn execute_generate_media(
     }))
 }
 
-fn default_ext_for_modality(modality: &str) -> &'static str {
+fn default_ext_for_modality(modality: crate::engine::StudioMediaModality) -> &'static str {
     match modality {
-        "image" => "png",
-        "3d" => "glb",
-        "audio" | "tts" => "mp3",
-        "video" => "mp4",
-        _ => "bin",
+        crate::engine::StudioMediaModality::Image => "png",
+        crate::engine::StudioMediaModality::Model3d => "glb",
+        crate::engine::StudioMediaModality::Audio | crate::engine::StudioMediaModality::Tts => {
+            "mp3"
+        }
+        crate::engine::StudioMediaModality::Video => "mp4",
+        crate::engine::StudioMediaModality::Stt => "bin",
     }
 }
 

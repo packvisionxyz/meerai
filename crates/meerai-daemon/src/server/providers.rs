@@ -21,10 +21,6 @@ impl ProviderRouteStyle {
     }
 }
 
-fn ok_json() -> Response<RespBody> {
-    json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
-}
-
 fn ok_or_bad_req<T: Serialize, E: std::fmt::Display>(res: Result<T, E>) -> Response<RespBody> {
     match res {
         Ok(val) => json_response(StatusCode::OK, &val),
@@ -596,7 +592,7 @@ async fn handle_chatgpt_paste(
             "OAuth login attempt is no longer active",
         );
     }
-    json_response(StatusCode::OK, &serde_json::json!({ "accepted": true }))
+    accepted_json()
 }
 
 fn handle_chatgpt_cancel(

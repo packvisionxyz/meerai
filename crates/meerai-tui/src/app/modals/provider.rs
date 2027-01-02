@@ -375,7 +375,7 @@ impl AppState {
                 context_window: TextInput::new(context_window),
                 effort,
                 temperature: TextInput::new(temp),
-                field: 0,
+                field: CustomProviderField::Name,
                 error: None,
             }
         } else {
@@ -389,7 +389,7 @@ impl AppState {
                 context_window: TextInput::default(),
                 effort,
                 temperature: TextInput::new(temp),
-                field: 0,
+                field: CustomProviderField::Name,
                 error: None,
             }
         };

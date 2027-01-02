@@ -487,7 +487,7 @@ pub(super) async fn handle_workspace_reveal(state: &AppState) -> Response<RespBo
         );
     };
     match meerai_host::reveal_in_file_manager(&root) {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => json_error(
             StatusCode::BAD_REQUEST,
             ApiErrorCode::BadRequest,

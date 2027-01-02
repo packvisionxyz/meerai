@@ -179,7 +179,7 @@ pub(super) async fn handle_apply_agent(
         }
     };
     match state.registry.apply_agent(&session_id, resolved) {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => host_err_response(err),
     }
 }
@@ -211,7 +211,7 @@ pub(super) async fn handle_apply_skill(
         }
     };
     match state.registry.apply_skill(&session_id, resolved) {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => ok_json(),
         Err(err) => host_err_response(err),
     }
 }

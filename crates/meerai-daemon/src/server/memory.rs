@@ -72,7 +72,7 @@ pub(super) async fn handle_delete_memory(state: &AppState, raw_id: &str) -> Resp
     };
     let project_root = memory_project_root(state);
     match state.opener.delete_memory(&project_root, &id).await {
-        Ok(true) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
+        Ok(true) => deleted_json(),
         Ok(false) => json_response(
             StatusCode::NOT_FOUND,
             &serde_json::json!({ "deleted": false }),
