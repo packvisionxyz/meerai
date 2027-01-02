@@ -4,15 +4,15 @@ Build production-ready 2D character sprite sets, video-to-sprite animations, chr
 
 ## 1. Route Selection and Master-Still Lock
 
-- **Mode A (API / Multi-Reference):** Author a custom `#FF00FF` mannequin `.pixelspec.json` and render it with `studio_render_pixel_spec` (or use a reference in `assets/references/`), restyle via `studio_generate_media(modality: "image", reference_paths: [style_ref, mannequin_png])` (supports Gemini/Nano Banana and OpenAI `/images/edits`), then extract with `studio_extract_sprite_sheet`.
-- **Mode B (Zero-API Web Relay):** When no media API/MCP is configured and custom illustrated art is required, render a custom mannequin with `studio_render_pixel_spec`, then call `studio_escalate(category: "missing_media_provider", drop_path, reference_paths, prompt_text)`. Resume with `studio_extract_sprite_sheet` once the operator drops the raw PNG.
-- **Mode C (Offline LLM Self-Generation):** Author `<name>.pixelspec.json` (ASCII `pixels` and/or layered `shapes`, custom palette, animations, and `mirrors`) directly in the project and render via `studio_render_pixel_spec` into `.png`, `.sprite.json`, and `.atlas` (`art_source: "pixelspec"`).
-- **Primary video pipeline:** Generate one `studio_generate_media(modality: "video")` clip per character action from an approved master still.
-- **Deterministic processing:** Run `studio_extract_sprite_sheet` (built-in pink-safe flood-fill keying, virtual-grid sampling, auto-mirror, binary alpha, QA metrics), `uv run` Python scripts under `.meerai/tmp/`, or `studio_pack_atlas` (padding `2`, extrude `1`).
+- **Mode A (API / Multi-Reference):** Author a custom `#FF00FF` mannequin `.pixelspec.json` and render it with `studio-render_pixel_spec` (or use a reference in `assets/references/`), restyle via `studio-generate_media(modality: "image", reference_paths: [style_ref, mannequin_png])` (supports Gemini/Nano Banana and OpenAI `/images/edits`), then extract with `studio-extract_sprite_sheet`.
+- **Mode B (Zero-API Web Relay):** When no media API/MCP is configured and custom illustrated art is required, render a custom mannequin with `studio-render_pixel_spec`, then call `studio-escalate(category: "missing_media_provider", drop_path, reference_paths, prompt_text)`. Resume with `studio-extract_sprite_sheet` once the operator drops the raw PNG.
+- **Mode C (Offline LLM Self-Generation):** Author `<name>.pixelspec.json` (ASCII `pixels` and/or layered `shapes`, custom palette, animations, and `mirrors`) directly in the project and render via `studio-render_pixel_spec` into `.png`, `.sprite.json`, and `.atlas` (`art_source: "pixelspec"`).
+- **Primary video pipeline:** Generate one `studio-generate_media(modality: "video")` clip per character action from an approved master still.
+- **Deterministic processing:** Run `studio-extract_sprite_sheet` (built-in pink-safe flood-fill keying, virtual-grid sampling, auto-mirror, binary alpha, QA metrics), `uv run` Python scripts under `.meerai/tmp/`, or `studio-pack_atlas` (padding `2`, extrude `1`).
 - **Master-still lock:** Approve one flat-lit neutral master still per character on a clean flat key (`#FF00FF`, or green/blue for pink/purple designs) using class framing margins (`hero`, `mob`, `boss`, `prop`). Fix near-misses with single-change edits rather than re-rolling. Repeat a verbatim `identity_recap` in every downstream clip prompt.
 - **Sheets vs clips:** Use sprite sheets for FX, icons, and compact props. Use one clip per action for character locomotion and attacks. Name side-view limbs **NEAR / FAR** (never left/right) to stop half-cycle swaps.
 - **Reference-first beats blind code drawing:** For complex organic characters, props, or icons, prefer image generation/restyle -> deterministic extraction (`Mode A`, `Mode B`, or `vtracer` + `svgo`) over asking an LLM to hand-code complex vector or Canvas paths blind.
-- **Layered semantic SVG + targeted-path RITL (`Mode C` / SVG):** When code-drawn 2D is required, organize SVG elements into named semantic layers (`<g id="silhouette">`, `base_fill`, `shading`, `highlights`, `outline`), render to PNG, inspect via `studio_inspect_image`, and patch only faulty groups across `1–2` refinement rounds so stable layers stay intact.
+- **Layered semantic SVG + targeted-path RITL (`Mode C` / SVG):** When code-drawn 2D is required, organize SVG elements into named semantic layers (`<g id="silhouette">`, `base_fill`, `shading`, `highlights`, `outline`), render to PNG, inspect via `studio-inspect_image`, and patch only faulty groups across `1–2` refinement rounds so stable layers stay intact.
 - **Code-drawn fallback:** Use procedural `PixelSpec` JSON, portable SVG, Canvas2D FX, or procedural Wang/Blob autotiles only when requested or when no media provider is configured. Disclose `art_source: "code"` in the manifest.
 
 ## 2. Keying, Alpha Hygiene, and Registration
@@ -45,7 +45,7 @@ Load [maps-tiles-and-parallax.md](maps-tiles-and-parallax.md) for prop-pack rule
 ## Verification
 
 1. Run numeric QA gates: `opaque_key_px == 0`, `outer_ring_spill <= 1%`, `body_scale_cv <= 0.08`, `feet <= 5%` (`10%` run), `edge_touches == 0`, `partial_alpha == 0` and `off_palette == 0` (pixel art), and `decoded_seam <= 1.10x` source.
-2. Keep every sprite/tile deliverable marked `needs-visual-review` until contact sheets and 1x/game-scale captures over light, dark, and checker backgrounds in `studio/renders/` are inspected (via `studio_browser_probe` for runtime views).
+2. Keep every sprite/tile deliverable marked `needs-visual-review` until contact sheets and 1x/game-scale captures over light, dark, and checker backgrounds in `studio/renders/` are inspected (via `studio-browser_probe` for runtime views).
 3. Report exact measured gate values, atlas/export paths, `art_source`, and any remaining frames needing repaint or visual sign-off.
 
 ## References

@@ -10,7 +10,7 @@ Use this skill for KiCad schematics, PCB layouts, Gerber fabrication packages, S
 
 ## Verification
 
-- Run `studio_inspect_schematic`, `studio_inspect_pcb`, `studio_inspect_gerber`, `studio_inspect_spice`, and `studio_evaluate_bom` on generated artifacts.
+- Run `studio-inspect_schematic`, `studio-inspect_pcb`, `studio-inspect_gerber`, `studio-inspect_spice`, and `studio-evaluate_bom` on generated artifacts.
 - When `kicad-cli` is approved and installed, run headless ERC and DRC with `--refill-zones --schematic-parity` before exporting Gerbers.
 
 ## References

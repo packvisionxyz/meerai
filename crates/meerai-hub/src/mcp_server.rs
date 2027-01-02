@@ -277,7 +277,7 @@ impl McpServer {
             return Err(HubError::NotFound(format!("unknown tool: {name}")));
         };
         let result = match tool {
-            HubMcpTool::ListWorkspaces => self.list_workspaces(),
+            HubMcpTool::ListWorkspaces => self.list_workspaces(args),
             HubMcpTool::ListAgents => self.list_agents(args),
             HubMcpTool::ListRuns => self.list_runs(args),
             HubMcpTool::RunSummary => self.run_summary(args),
@@ -294,10 +294,17 @@ impl McpServer {
         result
     }
 
-    fn list_workspaces(&self) -> Result<String, HubError> {
+    fn list_workspaces(&self, args: &Value) -> Result<String, HubError> {
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(100)
+            .clamp(1, 500);
         let workspaces = self.runner.list_workspaces()?;
         let items: Vec<Value> = workspaces
             .iter()
+            .take(limit)
             .map(|ws| {
                 json!({
                     "workspace": ws.workspace,
@@ -315,6 +322,12 @@ impl McpServer {
             crate::discovery::resolve_stored_workspace_path(std::path::Path::new(ws))
                 .unwrap_or_else(|_| ws.to_string())
         });
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(100)
+            .clamp(1, 500);
         let agents = self
             .runner
             .store()
@@ -322,6 +335,7 @@ impl McpServer {
             .list_agents(workspace.as_deref())?;
         let items: Vec<Value> = agents
             .iter()
+            .take(limit)
             .map(|agent| {
                 json!({
                     "id": agent.id,
@@ -477,7 +491,13 @@ fn tool_definitions() -> Value {
         {
             "name": "hub_list_workspaces",
             "description": "List registered hub workspaces with agent and run counts.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Maximum workspaces to return" }
+                },
+                "additionalProperties": false
+            },
             "annotations": { "readOnlyHint": true }
         },
         {
@@ -485,7 +505,10 @@ fn tool_definitions() -> Value {
             "description": "List hub agents, optionally filtered by workspace.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "workspace": { "type": "string" } },
+                "properties": {
+                    "workspace": { "type": "string", "description": "Optional workspace path filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Maximum agents to return" }
+                },
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": true }
@@ -496,15 +519,15 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": { "type": "string" },
-                    "agent_id": { "type": "string" },
-                    "state": { "type": "string" },
-                    "origin": { "type": "string" },
-                    "since_ms": { "type": "integer" },
-                    "until_ms": { "type": "integer" },
-                    "include_dismissed": { "type": "boolean" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" }
+                    "workspace": { "type": "string", "description": "Optional workspace path filter" },
+                    "agent_id": { "type": "string", "description": "Optional agent id filter" },
+                    "state": { "type": "string", "enum": ["queued", "running", "parked", "done", "failed", "cancelled", "interrupted"], "description": "Run state filter" },
+                    "origin": { "type": "string", "enum": ["manual", "schedule", "webhook", "chain"], "description": "Run origin filter" },
+                    "since_ms": { "type": "integer", "minimum": 0, "description": "Start Unix epoch timestamp in ms" },
+                    "until_ms": { "type": "integer", "minimum": 0, "description": "End Unix epoch timestamp in ms" },
+                    "include_dismissed": { "type": "boolean", "default": true, "description": "Include dismissed runs" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum runs to return" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset" }
                 },
                 "additionalProperties": false
             },
@@ -516,10 +539,15 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": { "type": "string" },
-                    "agent_id": { "type": "string" },
-                    "since_ms": { "type": "integer" },
-                    "until_ms": { "type": "integer" }
+                    "workspace": { "type": "string", "description": "Optional workspace path filter" },
+                    "agent_id": { "type": "string", "description": "Optional agent id filter" },
+                    "state": { "type": "string", "enum": ["queued", "running", "parked", "done", "failed", "cancelled", "interrupted"], "description": "Run state filter" },
+                    "origin": { "type": "string", "enum": ["manual", "schedule", "webhook", "chain"], "description": "Run origin filter" },
+                    "since_ms": { "type": "integer", "minimum": 0, "description": "Start Unix epoch timestamp in ms" },
+                    "until_ms": { "type": "integer", "minimum": 0, "description": "End Unix epoch timestamp in ms" },
+                    "include_dismissed": { "type": "boolean", "default": true, "description": "Include dismissed runs" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Maximum runs scanned" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Pagination offset" }
                 },
                 "additionalProperties": false
             },
@@ -531,11 +559,11 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "workspace": { "type": "string" },
-                    "action": { "type": "string" },
-                    "actor_kind": { "type": "string" },
-                    "outcome": { "type": "string" },
-                    "limit": { "type": "integer" }
+                    "workspace": { "type": "string", "description": "Optional workspace path filter" },
+                    "action": { "type": "string", "description": "Optional action name filter" },
+                    "actor_kind": { "type": "string", "enum": ["operator", "orchestrator", "worker", "scheduler", "webhook", "system"], "description": "Actor kind filter" },
+                    "outcome": { "type": "string", "enum": ["allowed", "denied", "failed"], "description": "Outcome filter" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum audit rows to return" }
                 },
                 "additionalProperties": false
             },
@@ -547,8 +575,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "agent_id": { "type": "string" },
-                    "prompt": { "type": "string" }
+                    "agent_id": { "type": "string", "description": "Target hub agent id" },
+                    "prompt": { "type": "string", "description": "Prompt text for the run" }
                 },
                 "required": ["agent_id", "prompt"],
                 "additionalProperties": false

@@ -10,7 +10,7 @@
 
 Enable external ACP agent presets (`agy`, `claude`, `codex`) as an opt-in backend for Studio's non-coding **Coordinator** roles (`director` and `product-manager`) while preserving:
 
-1. Access to Studio Board and read-only inspection tools (`studio_*`).
+1. Access to Studio Board and read-only inspection tools (`studio-*`).
 2. Access to Option C read-only subagents (`explore`, `research`, `plan`, `review`, and `studio:<role_id>` specialist consultations).
 3. Defense-in-depth non-coding guardrails with visible workspace mutation detection and rollback.
 
@@ -18,7 +18,7 @@ Enable external ACP agent presets (`agy`, `claude`, `codex`) as an opt-in backen
 
 Phase 1 keeps `director`, `product-manager`, and `StudioToolProfile::Coordinator` on the native MeerAI engine because raw ACP sessions have four gaps:
 
-- **No `studio_*` tools:** `crates/meerai-acp/src/client.rs` sends no `mcpServers` in `session/new`. External ACP agents cannot create Initiatives, Epics, Change Requests, handoffs, or orchestrate workers.
+- **No `studio-*` tools:** `crates/meerai-acp/src/client.rs` sends no `mcpServers` in `session/new`. External ACP agents cannot create Initiatives, Epics, Change Requests, handoffs, or orchestrate workers.
 - **No Option C Studio subagents:** ACP agents run their own internal subagents, not MeerAI's `SubagentToolset`. They cannot consult active Studio roles with `CONSTITUTION.md`, `studio/prompts/<role_id>.md`, Studio tier routing, or Studio budget tracking.
 - **Late and partial mutation detection:** `git diff` runs after a turn completes and misses shell side effects (network calls, package installs, out-of-repo writes, or gitignored file edits).
 - **Ignored interactive commands:** As documented in [acp.md](acp.md), `AcpWorker` ignores `AnswerQuestion` (`question-ask`), `ApplySkill`, `Compact`, and `Steer`.
@@ -40,7 +40,7 @@ flowchart LR
 ### 3.1 Scoped Loopback Studio MCP Bridge
 - On Coordinator ACP session start, `meerai-daemon` exposes a short-lived loopback MCP endpoint authenticated with a per-session random bearer token.
 - The exposed tool list mirrors the exact `StudioToolset` filter for the caller's role (`director` or `product-manager` under `Coordinator` profile):
-  - **Director:** Initiatives, `CONSTITUTION.md` reads, `studio_migrate_project`, `studio_handoff_to_pm`, Board read, read-only inspectors.
+  - **Director:** Initiatives, `CONSTITUTION.md` reads, `studio-migrate_project`, `studio-handoff_to_pm`, Board read, read-only inspectors.
   - **Product Manager:** Epics, CRs, subtasks, execution orchestration, Board read, read-only inspectors.
   - **Both:** A `studio_consult_subagent` proxy tool that invokes MeerAI's read-only Option C subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`) inside the daemon, enforcing Studio tier routing, read-only `StudioToolset`, and role/project cost caps.
 - Pass the loopback MCP server descriptor in `meerai-acp` `session/new` (`mcpServers`). Destroy the token and route when the session ends.
@@ -82,4 +82,4 @@ Per [threat-model.md](threat-model.md) and [acp.md](acp.md):
 - Unit test confirming `studio_consult_subagent` blocks `build`/`general` and records subagent cost against Studio's budget ledger.
 - Unit test confirming the permission hook auto-rejects write/edit/shell permission requests in Coordinator ACP mode.
 - Integration test confirming the pre/post-turn diff guard ignores changes to `studio/plan.json` via MCP, detects unexpected writes to `src/`, surfaces the modified path list, and restores cleanly from the pre-turn checkpoint.
-- Manual live test with `agy`, `claude`, and `codex` presets verifying Initiative creation, `studio_handoff_to_pm`, Epic/CR planning, and denied edit attempts.
+- Manual live test with `agy`, `claude`, and `codex` presets verifying Initiative creation, `studio-handoff_to_pm`, Epic/CR planning, and denied edit attempts.

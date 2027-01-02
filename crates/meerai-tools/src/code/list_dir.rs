@@ -13,11 +13,16 @@ const MAX_LIST_DIR_DEPTH: usize = 4;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ListDirArgs {
-    #[schemars(description = "Directory path, relative to the workspace root or absolute.")]
-    #[serde(alias = "dir", alias = "directory", alias = "file_path")]
-    pub(crate) path: String,
+    #[schemars(
+        description = "Directory path, relative to the workspace root or absolute. Defaults to `.`."
+    )]
+    #[serde(default, alias = "dir", alias = "directory", alias = "file_path")]
+    pub(crate) path: Option<String>,
 
-    #[schemars(description = "Recursion depth (1-4, defaults to 1).")]
+    #[schemars(
+        range(min = 1, max = 4),
+        description = "Recursion depth (1-4, defaults to 1)."
+    )]
     #[serde(
         default,
         alias = "max_depth",
@@ -35,16 +40,17 @@ pub(crate) fn definition(name: &str) -> ToolDefinition {
 
 impl CodeTools {
     pub(crate) async fn list_dir(&self, args: ListDirArgs) -> ToolRun {
-        let target = match self.resolve_for_read(&args.path).await {
+        let raw_path = args.path.as_deref().unwrap_or(".");
+        let target = match self.resolve_for_read(raw_path).await {
             Ok(target) => target,
             Err(issue) => return issue.into_run(),
         };
 
         match tokio::fs::metadata(&target).await {
             Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return failure_run(format!("path is not a directory: {}", args.path)),
+            Ok(_) => return failure_run(format!("path is not a directory: {raw_path}")),
             Err(error) => {
-                return failure_run(format!("cannot inspect {}: {error}", args.path));
+                return failure_run(format!("cannot inspect {raw_path}: {error}"));
             }
         }
 

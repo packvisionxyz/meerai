@@ -142,8 +142,8 @@ impl meerai_core::Toolset for WorkspaceToolset {
         vec![ToolDefinition {
             r#type: "function".to_string(),
             name: WORKSPACE_CD_TOOL.to_string(),
-            description: "Change the workspace directory. A path outside the workspace asks the \
-                          user to carry this session there or open a new session."
+            description: "Change the workspace directory. Inside paths switch directly; outside \
+                          paths prompt the user to carry this session or open a new one."
                 .to_string(),
             parameters: serde_json::json!({
                 "type": "object",
@@ -155,10 +155,12 @@ impl meerai_core::Toolset for WorkspaceToolset {
                     "mode": {
                         "type": "string",
                         "enum": ["carry", "new"],
+                        "default": "carry",
                         "description": "carry reopens this session there; new opens another session"
                     }
                 },
-                "required": ["path"]
+                "required": ["path"],
+                "additionalProperties": false
             }),
         }]
     }

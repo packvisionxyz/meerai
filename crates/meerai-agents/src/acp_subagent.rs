@@ -200,38 +200,47 @@ impl Toolset for AcpRunToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
-        let supported = self.spawner.supported_agents().join(", ");
+        let supported_list = self.spawner.supported_agents();
+        let supported = supported_list.join(", ");
+        let mut agent_schema = serde_json::json!({
+            "type": "string",
+            "description": format!("External ACP agent id ({supported})")
+        });
+        if !supported_list.is_empty() {
+            agent_schema["enum"] = serde_json::json!(supported_list);
+        }
         vec![ToolDefinition {
             r#type: "function".to_string(),
             name: TOOL_RUN.to_string(),
             description: format!(
-                "Delegate one task to an external ACP agent ({supported}) in a child session. Pass optional `dir` to run in a workspace or granted external directory. The external agent has its own tools, permissions, and policy: meerai path guards, redaction, and sandbox do not apply to it. In Auto mode, permissions inside granted directories are auto-approved; otherwise permission requests are forwarded to the user for approval."
+                "Run a task in an external ACP agent ({supported}). External policy applies; not sandboxed by meerai."
             ),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "agent": {
-                        "type": "string",
-                        "description": format!("External ACP agent id ({supported})")
-                    },
+                    "agent": agent_schema,
                     "task": {
                         "type": "string",
                         "description": "Task instructions for the external agent"
                     },
                     "name": {
                         "type": "string",
-                        "description": "Optional short display name for this run, shown in the agents list and transcript"
+                        "description": "Optional short display name for this run"
                     },
                     "dir": {
                         "type": "string",
-                        "description": "Optional working directory for the external ACP agent (absolute path or relative to workspace root). Defaults to workspace root. Must be within the workspace or a granted external working directory."
+                        "description": "Working directory inside the workspace or a granted directory"
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Wall-clock timeout in seconds (default 600, clamped to 30..=3600)"
+                        "description": "Wall-clock timeout in seconds",
+                        "minimum": 30,
+                        "maximum": 3600,
+                        "default": 600
                     }
                 },
-                "required": ["agent", "task"]
+                "required": ["agent", "task"],
+                "additionalProperties": false
             }),
         }]
     }

@@ -540,7 +540,7 @@ impl StudioEngine {
                             "Merge current Studio layout entries into customized docs/PROJECT_STRUCTURE.md."
                                 .to_string(),
                         guidance: Some(
-                            "Preserve custom project documentation while adding any missing Studio paths (studio.jsonc, CONSTITUTION.md, studio/plan.json, studio/reviews.json, docs/WORKERS_GUIDE.md). Then call studio_migrate_project(apply: true, merged_paths: [\"docs/PROJECT_STRUCTURE.md\"])."
+                            "Preserve custom project documentation while adding any missing Studio paths (studio.jsonc, CONSTITUTION.md, studio/plan.json, studio/reviews.json, docs/WORKERS_GUIDE.md). Then call studio-migrate_project(apply: true, merged_paths: [\"docs/PROJECT_STRUCTURE.md\"])."
                                 .to_string(),
                         ),
                         applied: false,
@@ -650,7 +650,7 @@ impl StudioEngine {
                     rel_path: "src/main.ts".to_string(),
                     summary: "Customized src/main.ts lacks __MEERAI_STUDIO__ QA hooks.".to_string(),
                     guidance: Some(
-                        "Preserve existing gameplay and CONSTITUTION.md rules; merge ACESFilmicToneMapping, SRGBColorSpace, ?cam=hero|wide|closeup|overhead, ?quality=low|med|high, ?seed=<n>, window.__MEERAI_STUDIO__, and inspectScene(). Then call studio_migrate_project(apply: true, merged_paths: [<edited paths>])."
+                        "Preserve existing gameplay and CONSTITUTION.md rules; merge ACESFilmicToneMapping, SRGBColorSpace, ?cam=hero|wide|closeup|overhead, ?quality=low|med|high, ?seed=<n>, window.__MEERAI_STUDIO__, and inspectScene(). Then call studio-migrate_project(apply: true, merged_paths: [<edited paths>])."
                             .to_string(),
                     ),
                     applied: false,
@@ -679,7 +679,7 @@ impl StudioEngine {
                         legacy_vfx.len()
                     ),
                     guidance: Some(
-                        "Add gpu_tier ('low'|'medium'|'high'), optional parts timeline, audio_cue_ms, and flipbook metadata, then run studio_validate_shader and call studio_migrate_project(apply: true, merged_paths: [<edited paths>])."
+                        "Add gpu_tier ('low'|'medium'|'high'), optional parts timeline, audio_cue_ms, and flipbook metadata, then run studio-validate_shader and call studio-migrate_project(apply: true, merged_paths: [<edited paths>])."
                             .to_string(),
                     ),
                     applied: false,
@@ -724,7 +724,7 @@ impl StudioEngine {
                 }) {
                     let base = item.guidance.take().unwrap_or_default();
                     item.guidance = Some(format!(
-                        "{base} Call studio_inspect_template() and studio_inspect_template(rel_path: \"<path>\") to compare updated template files.{changelog_suffix}"
+                        "{base} Call studio-inspect_template() and studio-inspect_template(rel_path: \"<path>\") to compare updated template files.{changelog_suffix}"
                     ));
                 } else {
                     let rel_path = if differing_paths.is_empty() {
@@ -740,7 +740,7 @@ impl StudioEngine {
                             "Template '{rt}' updated from v{from_tv} to v{to_tv}."
                         ),
                         guidance: Some(format!(
-                            "Call studio_inspect_template() and studio_inspect_template(rel_path: \"<path>\") to inspect updated starter template files and diffs against this project. Merge relevant improvements while preserving gameplay, architecture, and CONSTITUTION.md rules, verify build/preview, then call studio_migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<edited paths>]) to update template_version and commit.{changelog_suffix}"
+                            "Call studio-inspect_template() and studio-inspect_template(rel_path: \"<path>\") to inspect updated starter template files and diffs against this project. Merge relevant improvements while preserving gameplay, architecture, and CONSTITUTION.md rules, verify build/preview, then call studio-migrate_project(apply: true, acknowledge_template_version: true, merged_paths: [<edited paths>]) to update template_version and commit.{changelog_suffix}"
                         )),
                         applied: false,
                     });
@@ -795,7 +795,7 @@ impl StudioEngine {
                 .create_checkpoint(
                     project_id,
                     checkpoint_label,
-                    Some("studio_migrate_project".to_string()),
+                    Some("studio-migrate_project".to_string()),
                     None,
                     vec!["migration".to_string()],
                 )

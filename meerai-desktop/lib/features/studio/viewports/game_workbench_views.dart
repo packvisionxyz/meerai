@@ -48,6 +48,20 @@ class _CodeWiringViewState extends State<CodeWiringView> {
   String? _error;
 
   @override
+  void didUpdateWidget(covariant CodeWiringView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId) {
+      _logTimer?.cancel();
+      _logTimer = null;
+      _activeRunId = null;
+      _logLines = const [];
+      _detectedUrl = null;
+      _status = null;
+      _error = null;
+    }
+  }
+
+  @override
   void dispose() {
     _logTimer?.cancel();
     _commandCtrl.dispose();

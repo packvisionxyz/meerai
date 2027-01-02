@@ -114,7 +114,8 @@ impl Toolset for HistoryToolset {
                         "query": {"type": "string", "description": "Full-text query"},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results", "default": 10}
                     },
-                    "required": ["query"]
+                    "required": ["query"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -127,7 +128,8 @@ impl Toolset for HistoryToolset {
                         "session_id": {"type": "string", "description": "Session id from history-search"},
                         "seq": {"type": "integer", "minimum": 1, "description": "Event sequence number"}
                     },
-                    "required": ["session_id", "seq"]
+                    "required": ["session_id", "seq"],
+                    "additionalProperties": false
                 }),
             },
         ]

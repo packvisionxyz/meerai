@@ -147,6 +147,8 @@ class StudioChatView extends StatefulWidget {
     this.onThreadCreated,
     this.onThreadsChanged,
     this.needsReviewRevision = 0,
+    this.threadsRevision = 0,
+    this.workersRevision = 0,
     this.providersRevision = 0,
     this.onReviewStateChanged,
     this.manifest,
@@ -182,6 +184,8 @@ class StudioChatView extends StatefulWidget {
   final ValueChanged<StudioThreadInfo>? onThreadCreated;
   final VoidCallback? onThreadsChanged;
   final int needsReviewRevision;
+  final int threadsRevision;
+  final int workersRevision;
   final int providersRevision;
   final VoidCallback? onReviewStateChanged;
   final StudioManifestDoc? manifest;
@@ -228,6 +232,7 @@ class _StudioChatViewState extends State<StudioChatView> {
   String? _activeThreadId;
   String _selectedRole = 'director';
   bool _sending = false;
+  bool _cancelledByUser = false;
   bool _loadingThread = false;
   int _loadSeq = 0;
   int _refreshSeq = 0;
@@ -438,6 +443,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       setState(() {
         _activeThreadId = widget.activeThreadId;
         _state = null;
+        _cancelledByUser = false;
         _loadingThread = widget.client != null;
         _error = null;
       });
@@ -459,6 +465,14 @@ class _StudioChatViewState extends State<StudioChatView> {
               s.status == 'waiting_question')) {
         unawaited(_refreshChatOnly());
       }
+    }
+    if (oldWidget.threadsRevision != widget.threadsRevision &&
+        widget.client != null) {
+      unawaited(_refreshChatOnly());
+    }
+    if (oldWidget.workersRevision != widget.workersRevision &&
+        widget.client != null) {
+      unawaited(_load());
     }
     if (oldWidget.providersRevision != widget.providersRevision &&
         widget.client != null) {
@@ -685,13 +699,16 @@ class _StudioChatViewState extends State<StudioChatView> {
         _titleRefreshTimer = Timer(const Duration(milliseconds: 2500), () {
           if (mounted) widget.onThreadsChanged?.call();
         });
-        if (next.status != 'cancelled' && next.status != 'error' && !_sending) {
+        if ((next.error == null || next.error!.isEmpty) &&
+            !_cancelledByUser &&
+            !_sending) {
           final nextPrompt = _draftStore.popNextQueued(_computeDraftKey());
           if (nextPrompt != null && nextPrompt.trim().isNotEmpty) {
             setState(() {});
             unawaited(_send(nextPrompt));
           }
         }
+        _cancelledByUser = false;
       }
     } catch (err) {
       if (!mounted ||
@@ -1227,6 +1244,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       return;
     }
     _autocomplete.clear();
+    _cancelledByUser = false;
     setState(() {
       _sending = true;
       _error = null;
@@ -1322,6 +1340,7 @@ class _StudioChatViewState extends State<StudioChatView> {
   Future<void> _cancel() async {
     final client = widget.client;
     if (client == null) return;
+    _cancelledByUser = true;
     try {
       final threadId = _activeThreadId;
       if (threadId != null) {
@@ -1598,12 +1617,12 @@ class _StudioChatViewState extends State<StudioChatView> {
         StarterPrompt(
           icon: Icons.fact_check_outlined,
           title: 'Audit live build',
-          prompt: 'Run a read-only visual and console audit using studio_browser_probe and list any defects as review pins.',
+          prompt: 'Run a read-only visual and console audit using studio-browser_probe and list any defects as review pins.',
         ),
         StarterPrompt(
           icon: Icons.bug_report_outlined,
           title: 'Validate shaders & 3D',
-          prompt: 'Inspect project shaders and 3D assets with studio_validate_shader and studio_inspect_3d, then summarize risks.',
+          prompt: 'Inspect project shaders and 3D assets with studio-validate_shader and studio-inspect_3d, then summarize risks.',
         ),
       ],
       _ => studioStarterPromptsForKind(
@@ -2131,12 +2150,12 @@ class _StudioChatViewState extends State<StudioChatView> {
                   DenyReasonPreset(
                     label: 'Escalate instead',
                     reason:
-                        'Do not access $outsidePath. Stay inside the workspace and call studio_escalate for operator-only settings.',
+                        'Do not access $outsidePath. Stay inside the workspace and call studio-escalate for operator-only settings.',
                   )
                 else
                   const DenyReasonPreset(
                     label: 'Escalate instead',
-                    reason: 'Do not run this action. Call studio_escalate for operator-only settings.',
+                    reason: 'Do not run this action. Call studio-escalate for operator-only settings.',
                   ),
               ],
               onAllowOnce: () => _approve(req.requestId, 'accept'),

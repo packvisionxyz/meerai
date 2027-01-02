@@ -78,6 +78,10 @@ class StudioDrawerPanel extends StatefulWidget {
     this.onOpenBoard,
     this.ideLauncher,
     this.refreshRevision = 0,
+    this.runsRevision = 0,
+    this.workspaceRevision = 0,
+    this.workersRevision = 0,
+    this.mcpRevision = 0,
     this.providersRevision = 0,
     this.onNeedsReviewCountChanged,
     this.onNeedsReviewChanged,
@@ -111,6 +115,10 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback? onOpenBoard;
   final IdeLauncher? ideLauncher;
   final int refreshRevision;
+  final int runsRevision;
+  final int workspaceRevision;
+  final int workersRevision;
+  final int mcpRevision;
   final int providersRevision;
   final ValueChanged<int>? onNeedsReviewCountChanged;
   final ValueChanged<StudioNeedsReviewInfo>? onNeedsReviewChanged;
@@ -135,6 +143,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
   StudioNeedsReviewInfo _needsReview = const StudioNeedsReviewInfo();
   List<AgentFileChange> _gitChanges = const [];
   String? _loadedGitProjectId;
+  int _loadedGitRevision = -1;
   String? _requestedDiffPath;
 
   @override
@@ -150,6 +159,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
     if (oldWidget.project.id != widget.project.id) {
       _gitChanges = const [];
       _loadedGitProjectId = null;
+      _loadedGitRevision = -1;
       _requestedDiffPath = null;
       unawaited(_loadNeedsReview());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
@@ -163,13 +173,15 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
     final active = _activeTab;
     if ((active?.kind == StudioDrawerTab.files ||
             active?.kind == StudioDrawerTab.changes) &&
-        _loadedGitProjectId != widget.project.id) {
+        (_loadedGitProjectId != widget.project.id ||
+            _loadedGitRevision != widget.workspaceRevision)) {
       unawaited(_loadGitChanges(widget.project.id));
     }
   }
 
   Future<void> _loadGitChanges(String projectId) async {
     _loadedGitProjectId = projectId;
+    _loadedGitRevision = widget.workspaceRevision;
     final client = widget.client;
     if (client == null) return;
     try {
@@ -410,6 +422,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
                 workspaceRoot: widget.project.rootPath,
                 initialPath: _requestedDiffPath,
                 keyPrefix: 'studio',
+                refreshRevision: widget.workspaceRevision,
                 bridge: widget.bridge,
                 ideLauncher: widget.ideLauncher,
                 onOpenInFiles: widget.onOpenFileInDrawer,
@@ -420,6 +433,10 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           client: widget.client,
           project: widget.project,
           manifest: widget.manifest,
+          runsRevision: widget.runsRevision,
+          workersRevision: widget.workersRevision,
+          mcpRevision: widget.mcpRevision,
+          providersRevision: widget.providersRevision,
           showLaunchpad: false,
           showJobs: false,
           onOpenStudioDefaults: widget.onOpenStudioDefaults,
@@ -430,7 +447,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
       StudioDrawerTab.runs => StudioRunsDrawerTab(
         client: widget.client,
         project: widget.project,
-        refreshRevision: widget.refreshRevision,
+        refreshRevision: widget.runsRevision,
         onOpenBoard: widget.onOpenBoard,
         onOpenWorkers: () => widget.onOpenKind(StudioDrawerTab.workers),
       ),

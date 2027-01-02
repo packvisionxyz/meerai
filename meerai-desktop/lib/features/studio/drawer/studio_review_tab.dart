@@ -787,8 +787,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           DenyReasonPreset(
             label: 'Escalate instead',
             reason: outsidePath != null
-                ? 'Do not access $outsidePath. Stay inside the workspace and call studio_escalate for operator-only settings.'
-                : 'Do not run this action. Call studio_escalate for operator-only settings.',
+                ? 'Do not access $outsidePath. Stay inside the workspace and call studio-escalate for operator-only settings.'
+                : 'Do not run this action. Call studio-escalate for operator-only settings.',
           ),
         ],
         onAllowOnce: () => _decideApproval(item, 'accept'),

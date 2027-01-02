@@ -28,6 +28,7 @@ impl meerai_core::Toolset for QuestionToolset {
                 "properties": {
                     "questions": {
                         "type": "array",
+                        "description": "One or more multiple-choice questions to ask the user",
                         "minItems": 1,
                         "maxItems": MAX_QUESTIONS,
                         "items": {
@@ -45,6 +46,7 @@ impl meerai_core::Toolset for QuestionToolset {
                                 },
                                 "options": {
                                     "type": "array",
+                                    "description": "Selectable answer choices",
                                     "minItems": MIN_OPTIONS,
                                     "maxItems": MAX_OPTIONS,
                                     "items": {
@@ -73,7 +75,8 @@ impl meerai_core::Toolset for QuestionToolset {
                         }
                     }
                 },
-                "required": ["questions"]
+                "required": ["questions"],
+                "additionalProperties": false
             }),
         }]
     }

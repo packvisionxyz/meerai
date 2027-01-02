@@ -22,7 +22,7 @@ Repair keybinding maps after every change so each action stays bound and no key 
 - **Buffer clearing and device reconnect:** Clear buffered actions on incompatible state changes and display a readable reason when cooldown exceeds the buffer. Never replay stale held presses on reconnect.
 - **9-stage diagnostic trace:** Before editing movement code, log `device -> context -> focus -> raw event -> mapped action -> consumption -> simulation tick -> eligibility -> outcome`.
 
-For 2D web engines (`PixiJS` / `Phaser` / Canvas2D), pool bullets, particles, and floating text objects and keep atlases packed with `studio_pack_atlas`.
+For 2D web engines (`PixiJS` / `Phaser` / Canvas2D), pool bullets, particles, and floating text objects and keep atlases packed with `studio-pack_atlas`.
 
 ## 2. Movement and Step Order
 

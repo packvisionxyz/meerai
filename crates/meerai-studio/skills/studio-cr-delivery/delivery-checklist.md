@@ -8,11 +8,11 @@ Run through these checks before marking an implementation or fix subtask complet
 - Dead-code check: new controllers, runtimes, renderers, and helpers have live importers or are explicitly documented as hooks with a test.
 - Every requested UI element, button, label, and state transition has a visible render path and hit target.
 - Every acceptance criterion on the Change Request maps to a specific file and verification assertion.
-- Partial or blocked work is escalated via `studio_request_permission` or `studio_escalate`, never reported as complete.
+- Partial or blocked work is escalated via `studio-request_permission` or `studio-escalate`, never reported as complete.
 
 ## Scope and Cleanliness
 
-- Check `diff.outOfScopeFiles` returned by `studio_verify_change_request`. Revert or split unintended edits outside `owned_paths`.
+- Check `diff.outOfScopeFiles` returned by `studio-verify_change_request`. Revert or split unintended edits outside `owned_paths`.
 - Remove temporary scripts created under `.meerai/tmp/` before reporting completion.
 - Confirm board metadata files (`studio/plan.json`, `studio/reviews.json`) were not hand-edited to mark incomplete subtasks complete.
 

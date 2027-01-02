@@ -82,6 +82,9 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
                 crate::host::EngineStudioToolProfile::Readonly => {
                     meerai_host::StudioSessionToolProfile::Readonly
                 }
+                crate::host::EngineStudioToolProfile::ReadonlySubagent => {
+                    meerai_host::StudioSessionToolProfile::ReadonlySubagent
+                }
                 crate::host::EngineStudioToolProfile::Coordinator => {
                     meerai_host::StudioSessionToolProfile::Coordinator
                 }

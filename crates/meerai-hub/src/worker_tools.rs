@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use meerai_core::{
-    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
+    EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
+    Toolset, async_trait,
 };
 use meerai_store::HubPermissionRequestKind;
 use serde::Deserialize;
@@ -35,8 +36,8 @@ impl HubWorkerTool {
 
     fn effect(self) -> EffectClass {
         match self {
-            Self::EnvSet => EffectClass::Write,
-            Self::RequestPermission | Self::ListBinaries | Self::EnvGet => EffectClass::Read,
+            Self::RequestPermission | Self::EnvSet => EffectClass::Write,
+            Self::ListBinaries | Self::EnvGet => EffectClass::Read,
         }
     }
 }
@@ -68,7 +69,8 @@ impl Toolset for HubWorkerToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_REQUEST_PERMISSION.to_string(),
-                description: "Request a capability from the workspace orchestrator (or human operator for binary installs).".to_string(),
+                description: "Request a capability from the orchestrator (network/binary installs park for operator approval)."
+                    .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -79,33 +81,38 @@ impl Toolset for HubWorkerToolset {
                         },
                         "target": {
                             "type": "string",
-                            "description": "Server name, directory path, subagent type, tool name, egress hostname/domain/URL (e.g. graph.facebook.com, *.facebook.com, or https://api.example.com), or curated binary ID (bun, uv, rg, just)"
+                            "description": "Server, directory, subagent, tool, egress host/URL, or curated binary id (bun, uv, rg, just)"
                         },
                         "level": {
                             "type": "string",
-                            "description": "read or read_write for working_dir; allow for network or binary; ask or allow otherwise"
+                            "enum": ["read", "read_write", "ask", "allow"],
+                            "description": "read/read_write for working_dir; allow for network/binary; ask/allow otherwise"
                         },
                         "reason": {
                             "type": "string",
                             "description": "Why this task needs the permission"
                         }
                     },
-                    "required": ["kind", "target", "level", "reason"]
+                    "required": ["kind", "target", "level", "reason"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_LIST_BINARIES.to_string(),
-                description: "List curated standalone binaries (bun, uv, rg, just) and their availability in .meerai/bin/, Hub cache, or system PATH.".to_string(),
+                description: "List curated standalone binaries (bun, uv, rg, just) and their availability."
+                    .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
-                    "properties": {}
+                    "properties": {},
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_ENV_GET.to_string(),
-                description: "Read a workspace environment variable or secret. Injects it as $VAR into shell and custom tools.".to_string(),
+                description: "Read a workspace env variable or secret; injects it as $VAR into shell and custom tools."
+                    .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -118,13 +125,15 @@ impl Toolset for HubWorkerToolset {
                             "description": "Why this worker needs the variable"
                         }
                     },
-                    "required": ["key"]
+                    "required": ["key"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_ENV_SET.to_string(),
-                description: "Ask the human to set a workspace variable or secret in the Hub vault.".to_string(),
+                description: "Ask the human to set a workspace variable or secret in the Hub vault."
+                    .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -141,7 +150,8 @@ impl Toolset for HubWorkerToolset {
                             "description": "Mask in UI and redact from chat"
                         }
                     },
-                    "required": ["key"]
+                    "required": ["key"],
+                    "additionalProperties": false
                 }),
             },
         ]
@@ -157,8 +167,16 @@ impl Toolset for HubWorkerToolset {
             .unwrap_or(EffectClass::Read)
     }
 
-    fn permission_spec(&self, _fn_name: &str) -> Option<ToolPermissionSpec> {
-        None
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        let tool = HubWorkerTool::from_name(fn_name)?;
+        let action = match tool {
+            HubWorkerTool::ListBinaries | HubWorkerTool::EnvGet => PermissionAction::Read,
+            HubWorkerTool::RequestPermission | HubWorkerTool::EnvSet => PermissionAction::Edit,
+        };
+        Some(ToolPermissionSpec {
+            action,
+            resource_arg: None,
+        })
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {

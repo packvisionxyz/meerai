@@ -1994,24 +1994,25 @@ impl meerai_core::Toolset for McpSearchToolset {
 
     fn definition(&self) -> Vec<ToolDefinition> {
         let names = self.visible_server_names();
-        let summary = if names.is_empty() {
-            "none configured".to_string()
-        } else {
-            names.join(", ")
-        };
+        let mut server_schema = serde_json::json!({
+            "type": "string",
+            "description": "Optional MCP server name filter"
+        });
+        if !names.is_empty() {
+            server_schema["enum"] = serde_json::json!(names);
+        }
         vec![def(
             TOOL_MCP_SEARCH,
-            &format!(
-                "Search configured and cached MCP tools lazily across servers ({summary}). Cached tools remain searchable when a server is unauthorized or disconnected, and ready servers connect on demand. If a matching server requires authorization, briefly ask the user to click Authorize in the sidebar (never print OAuth URLs or steps)."
-            ),
+            "Search configured and cached MCP tools; ready servers connect on demand.",
             serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional keyword query matching server, tool name, description, or parameter names." },
-                    "server": { "type": "string", "description": "Optional MCP server name filter." },
-                    "connect": { "type": "boolean", "description": "Connect ready servers lazily on demand (default true)." },
-                    "include_schema": { "type": "boolean", "description": "Include full JSON schemas in results (default false)." }
-                }
+                    "query": { "type": "string", "description": "Keyword matching server, tool name, description, or parameters" },
+                    "server": server_schema,
+                    "connect": { "type": "boolean", "default": true, "description": "Connect ready servers lazily on demand" },
+                    "include_schema": { "type": "boolean", "default": false, "description": "Include full JSON schemas in results" }
+                },
+                "additionalProperties": false
             }),
         )]
     }
@@ -2170,7 +2171,8 @@ impl meerai_core::Toolset for McpAuthToolset {
                     "properties": {
                         "server": { "type": "string", "description": "Server name; checks all when omitted" },
                         "refresh": { "type": "boolean", "description": "Refresh tokens and probe connections", "default": true }
-                    }
+                    },
+                    "additionalProperties": false
                 }),
             ),
             def(
@@ -2181,7 +2183,8 @@ impl meerai_core::Toolset for McpAuthToolset {
                     "properties": {
                         "server": { "type": "string", "description": "HTTP MCP server name" }
                     },
-                    "required": ["server"]
+                    "required": ["server"],
+                    "additionalProperties": false
                 }),
             ),
             def(
@@ -2193,7 +2196,8 @@ impl meerai_core::Toolset for McpAuthToolset {
                         "server": { "type": "string", "description": "HTTP MCP server name" },
                         "callback_input": { "type": "string", "description": "Redirect URL or authorization code" }
                     },
-                    "required": ["server", "callback_input"]
+                    "required": ["server", "callback_input"],
+                    "additionalProperties": false
                 }),
             ),
             def(
@@ -2203,7 +2207,7 @@ impl meerai_core::Toolset for McpAuthToolset {
                     "type": "object",
                     "properties": {
                         "server": { "type": "string", "description": "MCP server name" },
-                        "auth_type": { "type": "string", "enum": ["bearer", "env"] },
+                        "auth_type": { "type": "string", "enum": ["bearer", "env"], "description": "Credential storage kind" },
                         "token": { "type": "string", "description": "Bearer token when auth_type is bearer" },
                         "env": {
                             "type": "object",
@@ -2211,7 +2215,8 @@ impl meerai_core::Toolset for McpAuthToolset {
                             "description": "Env map when auth_type is env"
                         }
                     },
-                    "required": ["server", "auth_type"]
+                    "required": ["server", "auth_type"],
+                    "additionalProperties": false
                 }),
             ),
             def(
@@ -2222,7 +2227,8 @@ impl meerai_core::Toolset for McpAuthToolset {
                     "properties": {
                         "server": { "type": "string", "description": "MCP server name" }
                     },
-                    "required": ["server"]
+                    "required": ["server"],
+                    "additionalProperties": false
                 }),
             ),
         ]

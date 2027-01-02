@@ -21,6 +21,7 @@ import '../../ui/widgets/quick_pick_dialog.dart';
 import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
 import '../../ui/widgets/workbench_scaffold.dart';
+import '../../utils/coalesced_refresh.dart';
 import 'studio_controller.dart';
 import 'studio_drawer_panel.dart';
 import 'studio_history_search_dialog.dart';
@@ -132,6 +133,8 @@ class _StudioModeViewState extends State<StudioModeView> {
   List<StudioThreadInfo> _projectThreads = const [];
   final Map<String, String?> _activeThreadByScope = {};
   String? _threadsLoadedProjectId;
+  int _threadsLoadedRevision = -1;
+  final CoalescedRefresh _threadsRefresh = CoalescedRefresh();
   String? _needsReviewLoadedProjectId;
   int _needsReviewLoadedRevision = -1;
   String? _pausedLoadedProjectId;
@@ -147,12 +150,14 @@ class _StudioModeViewState extends State<StudioModeView> {
   List<AgentFileChange> _gitChanges = const [];
   String? _gitChangesLoadedProjectId;
   int _gitChangesLoadedRevision = -1;
+  int _gitChangesLoadedWorkspaceRevision = -1;
 
   Future<void> _loadGitChanges(StudioProjectInfo project) async {
     final client = _controller.client;
     if (client == null) return;
     _gitChangesLoadedProjectId = project.id;
     _gitChangesLoadedRevision = _controller.boardRevision;
+    _gitChangesLoadedWorkspaceRevision = _controller.workspaceRevision;
     try {
       final info = await client.listGitChanges(project.id);
       if (!mounted || _controller.activeProject?.id != project.id) return;
@@ -248,25 +253,46 @@ class _StudioModeViewState extends State<StudioModeView> {
     _openDrawerTab(StudioDrawerTab.workers);
   }
 
+  void _syncStudioIsRunning() {
+    final isRunning =
+        _controller.activeProject != null &&
+        (_controller.runningJobs.isNotEmpty ||
+            _projectThreads.any((t) => t.status == 'running'));
+    widget.chrome.updateStudioRuntimeState(isRunning: isRunning);
+  }
+
   Future<void> _loadProjectThreads(StudioProjectInfo project) async {
     final client = _controller.client;
     if (client == null) return;
     _threadsLoadedProjectId = project.id;
-    try {
-      final list = await client.listThreads(project.id);
-      if (!mounted || _controller.activeProject?.id != project.id) return;
-      setState(() {
-        _projectThreads = list;
-        for (final scope in const ['chat', 'board', 'changes']) {
-          final scoped = _threadsForScope(scope);
-          final current = _activeThreadByScope[scope];
-          if ((current == null || !scoped.any((t) => t.id == current)) &&
-              scoped.isNotEmpty) {
-            _activeThreadByScope[scope] = scoped.first.id;
-          }
+    _threadsLoadedRevision = _controller.threadsRevision;
+    return _threadsRefresh.trigger(
+      () async {
+        final currentClient = _controller.client;
+        if (currentClient == null ||
+            !mounted ||
+            _controller.activeProject?.id != project.id) {
+          return;
         }
-      });
-    } catch (_) {}
+        try {
+          final list = await currentClient.listThreads(project.id);
+          if (!mounted || _controller.activeProject?.id != project.id) return;
+          setState(() {
+            _projectThreads = list;
+            for (final scope in const ['chat', 'board', 'changes']) {
+              final scoped = _threadsForScope(scope);
+              final current = _activeThreadByScope[scope];
+              if ((current == null || !scoped.any((t) => t.id == current)) &&
+                  scoped.isNotEmpty) {
+                _activeThreadByScope[scope] = scoped.first.id;
+              }
+            }
+          });
+          _syncStudioIsRunning();
+        } catch (_) {}
+      },
+      shouldContinue: () => mounted,
+    );
   }
 
   Future<void> _loadNeedsReviewCount(StudioProjectInfo project) async {
@@ -814,6 +840,8 @@ class _StudioModeViewState extends State<StudioModeView> {
         }
       },
       needsReviewRevision: _controller.needsReviewRevision,
+      threadsRevision: _controller.threadsRevision,
+      workersRevision: _controller.workersRevision,
       providersRevision: _controller.providersRevision.value,
       onReviewStateChanged: _controller.bumpNeedsReviewRevision,
       manifest: _controller.activeManifest,
@@ -938,6 +966,8 @@ class _StudioModeViewState extends State<StudioModeView> {
 
   @override
   void dispose() {
+    widget.chrome.onStudioNewProject = null;
+    widget.chrome.onStudioRefresh = null;
     widget.chrome.onStudioOpenSearch = null;
     widget.chrome.onStudioOpenProjectSettings = null;
     widget.chrome.onStudioToggleTerminal = null;
@@ -945,7 +975,9 @@ class _StudioModeViewState extends State<StudioModeView> {
     widget.chrome.onStudioOpenReview = null;
     widget.chrome.onStudioOpenFiles = null;
     widget.chrome.onStudioOpenWorkers = null;
+    widget.chrome.onStudioOpenRuns = null;
     widget.chrome.onStudioOpenProjectTab = null;
+    widget.chrome.onStudioNavigateTo = null;
     widget.daemonController.removeListener(_syncDaemonClient);
     _controller.removeListener(_onStudioChanged);
     _assetSearchCtrl.dispose();
@@ -1069,6 +1101,7 @@ class _StudioModeViewState extends State<StudioModeView> {
     _closeChatTabIfOnChatStage();
     if (project == null) {
       _threadsLoadedProjectId = null;
+      _threadsLoadedRevision = -1;
       _needsReviewLoadedProjectId = null;
       _needsReviewLoadedRevision = -1;
       _pausedLoadedProjectId = null;
@@ -1080,9 +1113,11 @@ class _StudioModeViewState extends State<StudioModeView> {
       _gitChanges = const [];
       _gitChangesLoadedProjectId = null;
       _gitChangesLoadedRevision = -1;
+      _gitChangesLoadedWorkspaceRevision = -1;
       _projectThreads = const [];
       _activeThreadByScope.clear();
       widget.chrome.updateStudioRuntimeState(
+        isRunning: false,
         needsReviewCount: 0,
         clearNeedsReview: true,
       );
@@ -1090,6 +1125,8 @@ class _StudioModeViewState extends State<StudioModeView> {
       if (project.id != _threadsLoadedProjectId) {
         _projectThreads = const [];
         _activeThreadByScope.clear();
+        unawaited(_loadProjectThreads(project));
+      } else if (_controller.threadsRevision != _threadsLoadedRevision) {
         unawaited(_loadProjectThreads(project));
       }
       if (project.id != _needsReviewLoadedProjectId ||
@@ -1105,9 +1142,11 @@ class _StudioModeViewState extends State<StudioModeView> {
         unawaited(_loadProjectMigration(project));
       }
       if (project.id != _gitChangesLoadedProjectId ||
-          _controller.boardRevision != _gitChangesLoadedRevision) {
+          _controller.boardRevision != _gitChangesLoadedRevision ||
+          _controller.workspaceRevision != _gitChangesLoadedWorkspaceRevision) {
         unawaited(_loadGitChanges(project));
       }
+      _syncStudioIsRunning();
     }
     if (mounted) setState(() {});
   }
@@ -1382,6 +1421,10 @@ class _StudioModeViewState extends State<StudioModeView> {
                   onOpenBoard: () => _controller.selectTab('board'),
                   ideLauncher: widget.ideLauncher,
                   refreshRevision: _controller.needsReviewRevision,
+                  runsRevision: _controller.runsRevision,
+                  workspaceRevision: _controller.workspaceRevision,
+                  workersRevision: _controller.workersRevision,
+                  mcpRevision: _controller.mcpRevision,
                   providersRevision: _controller.providersRevision.value,
                   onNeedsReviewChanged: (nr) =>
                       widget.chrome.updateStudioRuntimeState(

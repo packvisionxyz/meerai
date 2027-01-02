@@ -10,7 +10,7 @@ Use this skill for interior space planning, furniture ergonomics, material/color
 
 ## Verification
 
-- Run `studio_inspect_dxf` and `studio_evaluate_boq` on room plans and FF&E schedules.
+- Run `studio-inspect_dxf` and `studio-evaluate_boq` on room plans and FF&E schedules.
 - Confirm walkways remain 900–1200 mm, CRI is at least 90 for living/task areas, and BOQ totals have zero missing units.
 
 ## References

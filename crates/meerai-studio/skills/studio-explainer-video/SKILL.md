@@ -13,7 +13,7 @@ Break the topic into tight narration beats (one idea per beat, 4–10 seconds ea
 
 Synthesize voiceover before finalizing animation timing:
 
-1. Generate one WAV/MP3 segment per beat via configured TTS (`studio_generate_media(modality: "tts")`) or local TTS tooling.
+1. Generate one WAV/MP3 segment per beat via configured TTS (`studio-generate_media(modality: "tts")`) or local TTS tooling.
 2. Measure exact duration of each audio segment in milliseconds.
 3. Build a master beat timeline JSON where each scene transition starts at exact cumulative measured duration plus intentional pause gaps.
 

@@ -51,6 +51,7 @@ fn convert_studio_policy(policy: StudioSessionPolicy) -> EngineStudioPolicy {
         role_id: policy.role_id,
         tool_profile: match policy.tool_profile {
             StudioSessionToolProfile::Readonly => EngineStudioToolProfile::Readonly,
+            StudioSessionToolProfile::ReadonlySubagent => EngineStudioToolProfile::ReadonlySubagent,
             StudioSessionToolProfile::Coordinator => EngineStudioToolProfile::Coordinator,
             StudioSessionToolProfile::Creative => EngineStudioToolProfile::Creative,
             StudioSessionToolProfile::Full => EngineStudioToolProfile::Full,

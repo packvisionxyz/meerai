@@ -458,7 +458,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     String pitch,
   ) {
     const envCheck =
-        'First call `studio_inspect_environment` to verify required toolchains for the chosen template; request any missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: "binary")`, and give the operator exact install instructions for any missing system tools before building.';
+        'First call `studio-inspect_environment` to verify required toolchains for the chosen template; request any missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio-request_permission(kind: "binary")`, and give the operator exact install instructions for any missing system tools before building.';
     if (starterTemplate == 'none') {
       return 'New project pitch: "$pitch"\n\nNo starter template was scaffolded. $envCheck Inspect the workspace, confirm or propose the best stack (Rust, Go, TypeScript, Python, etc.) for this pitch, update CONSTITUTION.md once aligned, and outline bootstrap plus the first Change Requests.';
     }

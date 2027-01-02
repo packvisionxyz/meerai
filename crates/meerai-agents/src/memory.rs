@@ -242,6 +242,11 @@ impl Toolset for MemoryToolset {
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
+        let scope_desc = if matches!(self.scope, MemoryScope::Workspace) {
+            "Memory scope (workspace)"
+        } else {
+            "Optional scope (workspace or worker_type:<id>)"
+        };
         let mut defs = vec![
             ToolDefinition {
                 r#type: "function".to_string(),
@@ -257,8 +262,9 @@ impl Toolset for MemoryToolset {
                         "pinned_only": {"type": "boolean", "description": "Only pinned memories"},
                         "titles_only": {"type": "boolean", "description": "Return an id/kind/title index", "default": true},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum results", "default": 10},
-                        "scope": {"type": "string", "description": "Optional scope (workspace or worker_type:<id>)"}
-                    }
+                        "scope": {"type": "string", "description": scope_desc}
+                    },
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -270,8 +276,9 @@ impl Toolset for MemoryToolset {
                     "properties": {
                         "id": {"type": "string", "description": "Single memory id"},
                         "ids": {"type": "array", "items": {"type": "string"}, "description": "Memory ids, up to 20", "maxItems": 20},
-                        "scope": {"type": "string", "description": "Optional scope (workspace or worker_type:<id>)"}
-                    }
+                        "scope": {"type": "string", "description": scope_desc}
+                    },
+                    "additionalProperties": false
                 }),
             },
         ];
@@ -283,13 +290,14 @@ impl Toolset for MemoryToolset {
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"]},
-                        "title": {"type": "string"},
-                        "body": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["decision", "progress", "fact", "convention", "notice"], "description": "Memory category"},
+                        "title": {"type": "string", "maxLength": 120, "description": "Short summary title (up to 120 chars)"},
+                        "body": {"type": "string", "maxLength": 4096, "description": "Detailed memory content (up to 4 KiB)"},
                         "id": {"type": "string", "description": "Optional existing memory id to update"},
-                        "pinned": {"type": "boolean"}
+                        "pinned": {"type": "boolean", "description": "Preload into future prompts"}
                     },
-                    "required": ["kind", "title", "body"]
+                    "required": ["kind", "title", "body"],
+                    "additionalProperties": false
                 }),
             });
             defs.push(ToolDefinition {
@@ -298,8 +306,9 @@ impl Toolset for MemoryToolset {
                 description: "Delete an outdated project memory by id.".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
-                    "properties": {"id": {"type": "string"}},
-                    "required": ["id"]
+                    "properties": {"id": {"type": "string", "description": "Memory id to delete"}},
+                    "required": ["id"],
+                    "additionalProperties": false
                 }),
             });
         }

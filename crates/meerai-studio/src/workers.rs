@@ -152,6 +152,7 @@ fn parse_role_tier_spec(
 fn tool_profile_label(profile: StudioSessionToolProfile) -> &'static str {
     match profile {
         StudioSessionToolProfile::Readonly => "readonly",
+        StudioSessionToolProfile::ReadonlySubagent => "readonly_subagent",
         StudioSessionToolProfile::Coordinator => "coordinator",
         StudioSessionToolProfile::Creative => "creative",
         StudioSessionToolProfile::Full => "full",
@@ -1090,7 +1091,7 @@ impl StudioEngine {
             .map(|p| p.tool_profile)
             .unwrap_or(StudioSessionToolProfile::Creative);
         match tool_profile {
-            StudioSessionToolProfile::Readonly => {
+            StudioSessionToolProfile::Readonly | StudioSessionToolProfile::ReadonlySubagent => {
                 parts.push(prompt::STUDIO_READONLY_CHARTER.to_string());
             }
             StudioSessionToolProfile::Coordinator => {
@@ -1173,12 +1174,12 @@ impl StudioEngine {
         modalities.dedup();
         if modalities.is_empty() {
             lines.push(
-                "- Configured media providers (`studio_generate_media`): none configured (Studio Settings -> Media Providers)."
+                "- Configured media providers (`studio-generate_media`): none configured (Studio Settings -> Media Providers)."
                     .to_string(),
             );
         } else {
             lines.push(format!(
-                "- Configured media providers (`studio_generate_media`): {}.",
+                "- Configured media providers (`studio-generate_media`): {}.",
                 modalities.join(", ")
             ));
         }
@@ -1265,9 +1266,9 @@ impl StudioEngine {
         }
         if !untrusted_servers.is_empty() {
             let action = if is_readonly {
-                "`studio_escalate` or verdict `escalate`"
+                "`studio-escalate` or verdict `escalate`"
             } else {
-                "`studio_request_permission(kind: \"mcp\", target: \"<server>\")`"
+                "`studio-request_permission(kind: \"mcp\", target: \"<server>\")`"
             };
             lines.push(format!(
                 "- Untrusted project MCP servers in `.meerai/mcp.json`: {}. Request trust via {action}; do not execute via shell.",
@@ -1276,9 +1277,9 @@ impl StudioEngine {
         }
         if !not_allowlisted_configured.is_empty() {
             let action = if is_readonly {
-                "`studio_escalate`"
+                "`studio-escalate`"
             } else {
-                "`studio_request_permission(kind: \"mcp\", target: \"<server>\")`"
+                "`studio-request_permission(kind: \"mcp\", target: \"<server>\")`"
             };
             lines.push(format!(
                 "- Configured MCP servers not allowlisted for `{role_id}`: {}. Request access via {action}; do not execute via shell.",
@@ -1287,44 +1288,44 @@ impl StudioEngine {
         }
         let browser_line = if self.browser_status().available {
             if is_readonly {
-                "- Headless browser probe (`studio_browser_probe`): available (`url` or `static_dir`, `actions`, `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
+                "- Headless browser probe (`studio-browser_probe`): available (`url` or `static_dir`, `actions`, `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
             } else {
-                "- Headless browser probe (`studio_browser_probe`): available (`static_dir: \"dist\"` or loopback `url`, `actions`, `save_snapshots`/`save_ephemeral`)."
+                "- Headless browser probe (`studio-browser_probe`): available (`static_dir: \"dist\"` or loopback `url`, `actions`, `save_snapshots`/`save_ephemeral`)."
             }
         } else {
-            "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium)."
+            "- Headless browser probe (`studio-browser_probe`): unavailable (no Chromium)."
         };
         lines.push(browser_line.to_string());
         lines.push(
-            "- Multimodal QA tools (allowed in readonly): `studio_inspect_image`, `studio_compare_renders` (3-panel REF/ACTUAL/DIFF + palette/SSIM), `studio_inspect_audio` (DSP health + 2D spectrogram), `studio_inspect_3d` (`render_contact_sheet: true`, `render_mode: beauty|wireframe|normal|depth`), and `studio_probe_shader` (naga + 2x2 sweep).".to_string(),
+            "- Multimodal QA tools (allowed in readonly): `studio-inspect_image`, `studio-compare_renders` (3-panel REF/ACTUAL/DIFF + palette/SSIM), `studio-inspect_audio` (DSP health + 2D spectrogram), `studio-inspect_3d` (`render_contact_sheet: true`, `render_mode: beauty|wireframe|normal|depth`), and `studio-probe_shader` (naga + 2x2 sweep).".to_string(),
         );
         let prereq_guidance = if is_readonly {
-            "For missing template prerequisites, report them via `studio_escalate` with the exact install command/URL from the toolchain `install_hint`."
+            "For missing template prerequisites, report them via `studio-escalate` with the exact install command/URL from the toolchain `install_hint`."
         } else {
-            "For missing template prerequisites during setup, request curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")` and give the operator the exact install command/URL from the toolchain `install_hint` for system tools (`cc`, `emcc`, `rustc`/`cargo`, `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli`, `go`, `python3`)."
+            "For missing template prerequisites during setup, request curated binaries (`just`, `bun`, `uv`, etc.) via `studio-request_permission(kind: \"binary\")` and give the operator the exact install command/URL from the toolchain `install_hint` for system tools (`cc`, `emcc`, `rustc`/`cargo`, `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli`, `go`, `python3`)."
         };
         lines.push(format!(
-            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `rust_wasm32`, `wasm_bindgen`, `cc`, `emcc`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`, `just`, `make`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. {prereq_guidance} Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
+            "- Environment & services: call `studio-inspect_environment` to check host toolchains (`rustc`, `cargo`, `rust_wasm32`, `wasm_bindgen`, `cc`, `emcc`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`, `just`, `make`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. {prereq_guidance} Call `studio-list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
         ));
         if self.role_can_update_review_status(project_id, role_id, is_readonly) {
             lines.push(
-                "- Review pins: `studio_list_reviews`, `studio_create_review`, `studio_comment_review`, `studio_update_review`."
+                "- Review pins: `studio-list_reviews`, `studio-create_review`, `studio-comment_review`, `studio-update_review`."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Review pins: `studio_list_reviews`, `studio_comment_review` (only reviewers, `product-manager`, or `director` call `studio_update_review`)."
+                "- Review pins: `studio-list_reviews`, `studio-comment_review` (only reviewers, `product-manager`, or `director` call `studio-update_review`)."
                     .to_string(),
             );
         }
         if is_readonly {
             lines.push(
-                "- Blockers (missing tool, MCP, provider, asset, or URL): `studio_escalate` or `studio_submit_cr_review(verdict: \"escalate\")`."
+                "- Blockers (missing tool, MCP, provider, asset, or URL): `studio-escalate` or `studio-submit_cr_review(verdict: \"escalate\")`."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Blockers: missing network/binary/MCP -> `studio_request_permission` (`network` takes host/wildcard/URL); unreachable allowed URL or other blocker -> `studio_escalate`."
+                "- Blockers: missing network/binary/MCP -> `studio-request_permission` (`network` takes host/wildcard/URL); unreachable allowed URL or other blocker -> `studio-escalate`."
                     .to_string(),
             );
         }
@@ -1664,7 +1665,9 @@ impl StudioEngine {
             ),
             read_only_drift: if matches!(
                 tool_profile,
-                StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                StudioSessionToolProfile::Readonly
+                    | StudioSessionToolProfile::ReadonlySubagent
+                    | StudioSessionToolProfile::Coordinator
             ) {
                 meerai_agents::ReadOnlyDriftPolicy::Exempt
             } else {
@@ -1920,11 +1923,11 @@ impl StudioEngine {
         };
         let tail_rule = if is_review_subtask {
             format!(
-                "\n\nSubmit your verdict with studio_submit_cr_review (change_request_id \"{cr_id}\"); resolve verified open pins with studio_update_review."
+                "\n\nSubmit your verdict with studio-submit_cr_review (change_request_id \"{cr_id}\"); resolve verified open pins with studio-update_review."
             )
         } else if is_readonly {
             format!(
-                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request; inspect visuals/audio via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`, plus inline images, pixel_health, and optional filmstrip), studio_inspect_image, studio_compare_renders, studio_inspect_audio, studio_inspect_3d(render_contact_sheet: true), and studio_probe_shader; record findings with studio_create_review, resolve verified pins with studio_update_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
+                "\n\nRead-only QA mode: run studio-verify_change_request and studio-diff_change_request; inspect visuals/audio via studio-browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`, plus inline images, pixel_health, and optional filmstrip), studio-inspect_image, studio-compare_renders, studio-inspect_audio, studio-inspect_3d(render_contact_sheet: true), and studio-probe_shader; record findings with studio-create_review, resolve verified pins with studio-update_review, and escalate blockers via studio-escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
             )
         } else {
             format!("\n\n{}", prompt::STUDIO_CR_WORKER_RULES)
@@ -1985,6 +1988,11 @@ impl StudioEngine {
                 },
             )?
             .unwrap_or(job);
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: updated.id.clone(),
+            status: updated.status.as_str().to_string(),
+        });
         Ok(updated)
     }
 
@@ -2040,6 +2048,7 @@ impl StudioEngine {
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("studio job '{job_id}'")))?;
+        self.clear_job_activity(&updated.id);
         self.emit(StudioEvent::JobUpdated {
             project_id: updated.project_id.clone(),
             job_id: updated.id.clone(),
@@ -2355,6 +2364,7 @@ impl StudioEngine {
                 ..Default::default()
             },
         );
+        self.clear_job_activity(job_id);
         self.emit(StudioEvent::JobUpdated {
             project_id: project_id.to_string(),
             job_id: job_id.to_string(),
@@ -2996,7 +3006,7 @@ impl StudioEngine {
                         status: "log".to_string(),
                     });
                     let repair_prompt = format!(
-                        "Your previous review response did not include a structured verdict. Call studio_submit_cr_review with change_request_id \"{cr_id}\", or reply with ONLY a valid JSON object and no other text: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"concise summary\",\"feedback\":[\"specific fix\"],\"target_role\":\"role-id\"}}"
+                        "Your previous review response did not include a structured verdict. Call studio-submit_cr_review with change_request_id \"{cr_id}\", or reply with ONLY a valid JSON object and no other text: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"concise summary\",\"feedback\":[\"specific fix\"],\"target_role\":\"role-id\"}}"
                     );
                     if self
                         .registry()
@@ -3142,6 +3152,7 @@ impl StudioEngine {
                     ..Default::default()
                 },
             );
+            self.clear_job_activity(job_id);
             self.emit(StudioEvent::JobUpdated {
                 project_id: project_id.to_string(),
                 job_id: job_id.to_string(),
@@ -3202,6 +3213,7 @@ impl StudioEngine {
                 ..Default::default()
             },
         );
+        self.clear_job_activity(job_id);
         self.emit(StudioEvent::JobUpdated {
             project_id: project_id.to_string(),
             job_id: job_id.to_string(),
@@ -3211,15 +3223,14 @@ impl StudioEngine {
             params.get("changeRequestId").and_then(|v| v.as_str()),
             params.get("subtaskId").and_then(|v| v.as_str()),
         ) {
-            let subtask_kind = self
-                .list_cr_subtasks(project_id, cr_id)
-                .ok()
-                .and_then(|sts| sts.into_iter().find(|s| s.id == subtask_id))
+            let cr_detail = self.get_change_request_detail(project_id, cr_id).ok();
+            let subtask_kind = cr_detail
+                .as_ref()
+                .and_then(|(_, sts)| sts.iter().find(|s| s.id == subtask_id))
                 .map(|s| s.kind);
             if subtask_kind != Some(crate::board_store::StudioSubtaskKind::Review) {
-                let ctx = self
-                    .get_change_request_detail(project_id, cr_id)
-                    .ok()
+                let ctx = cr_detail
+                    .as_ref()
                     .map(|(cr, _)| format!("CR {}", cr.issue_key));
                 let _ = self
                     .sync_untrusted_workspace_permissions(
@@ -3229,14 +3240,25 @@ impl StudioEngine {
                     )
                     .await;
             }
-            let still_active = self
-                .get_cr_subtask(project_id, subtask_id)
-                .ok()
-                .flatten()
-                .is_some_and(|st| {
-                    st.status == crate::board_store::StudioSubtaskStatus::Running
-                        && st.job_id.as_deref() == Some(job_id)
-                });
+            let cr_is_terminal = cr_detail.as_ref().is_some_and(|(cr, _)| {
+                matches!(
+                    cr.status,
+                    crate::board_store::StudioChangeRequestStatus::Applied
+                        | crate::board_store::StudioChangeRequestStatus::Cancelled
+                )
+            });
+            let still_active = !cr_is_terminal
+                && self
+                    .get_cr_subtask(project_id, subtask_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|st| {
+                        matches!(
+                            st.status,
+                            crate::board_store::StudioSubtaskStatus::Running
+                                | crate::board_store::StudioSubtaskStatus::Completed
+                        ) && st.job_id.as_deref() == Some(job_id)
+                    });
             if still_active {
                 self.advance_cr_dag_after_subtask(
                     project_id,
@@ -3404,6 +3426,12 @@ impl StudioEngine {
                     ..
                 } => {
                     self.clear_job_activity(job_id);
+                    last_activity_sig = None;
+                    self.emit(StudioEvent::JobActivityUpdated {
+                        project_id: project_id.to_string(),
+                        job_id: job_id.to_string(),
+                        status: "running".to_string(),
+                    });
                     if !current_step_text.trim().is_empty() {
                         last_assistant_message = std::mem::take(&mut current_step_text);
                     } else {
@@ -3627,7 +3655,7 @@ impl StudioEngine {
                     );
                     if changed {
                         last_activity_sig = Some(sig);
-                        self.emit(StudioEvent::JobUpdated {
+                        self.emit(StudioEvent::JobActivityUpdated {
                             project_id: project_id.to_string(),
                             job_id: job_id.to_string(),
                             status: "running".to_string(),
@@ -4719,6 +4747,7 @@ impl StudioEngine {
                 ..Default::default()
             },
         );
+        self.clear_job_activity(job_id);
         self.emit(StudioEvent::JobUpdated {
             project_id: project_id.to_string(),
             job_id: job_id.to_string(),
@@ -4765,6 +4794,10 @@ impl StudioEngine {
             thumbnail_rel_path: None,
             parse_state: StudioParseState::Ok,
         })?;
+        self.emit(StudioEvent::AssetIndexed {
+            project_id: project_id.to_string(),
+            asset_id: record.id.clone(),
+        });
         Ok(record.id)
     }
 }
@@ -5339,7 +5372,9 @@ impl StudioEngine {
             .is_some_and(|p| {
                 matches!(
                     p.tool_profile,
-                    StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                    StudioSessionToolProfile::Readonly
+                        | StudioSessionToolProfile::ReadonlySubagent
+                        | StudioSessionToolProfile::Coordinator
                 )
             })
     }
@@ -5462,21 +5497,32 @@ impl StudioEngine {
         let Ok(job_id) = new_job_id() else {
             return;
         };
-        let _ = self.store().studio().create_job(NewStudioGenerationJob {
-            id: job_id.clone(),
-            project_id: project_id.to_string(),
-            job_kind: StudioJobKind::Eval,
-            worker_role: caller_role_id.to_string(),
-            mcp_server: None,
-            mcp_tool: None,
-            status: StudioJobStatus::Completed,
-            prompt_text: format!("subagent:{subagent_id}"),
-            params_json: "{}".to_string(),
-            seed: None,
-            source_asset_id: None,
-            output_asset_id: None,
-            cost_usd: Some(cost_usd),
-        });
+        if self
+            .store()
+            .studio()
+            .create_job(NewStudioGenerationJob {
+                id: job_id.clone(),
+                project_id: project_id.to_string(),
+                job_kind: StudioJobKind::Eval,
+                worker_role: caller_role_id.to_string(),
+                mcp_server: None,
+                mcp_tool: None,
+                status: StudioJobStatus::Completed,
+                prompt_text: format!("subagent:{subagent_id}"),
+                params_json: "{}".to_string(),
+                seed: None,
+                source_asset_id: None,
+                output_asset_id: None,
+                cost_usd: Some(cost_usd),
+            })
+            .is_ok()
+        {
+            self.emit(StudioEvent::JobUpdated {
+                project_id: project_id.to_string(),
+                job_id,
+                status: StudioJobStatus::Completed.as_str().to_string(),
+            });
+        }
     }
 
     pub(crate) fn resolve_default_coder_role(
@@ -6094,7 +6140,7 @@ mod tests {
             crate::toolset::StudioToolset::new(engine.clone(), &proj.id).with_role_id("artist-2d");
         let res = ts
             .invoke(
-                "studio_escalate",
+                "studio-escalate",
                 &serde_json::json!({
                     "change_request_id": cr.issue_key.to_ascii_lowercase(),
                     "subtask_id": st1.id,
@@ -6207,7 +6253,7 @@ mod tests {
             .with_read_only(true);
         let qa_res = ro
             .invoke(
-                "studio_submit_cr_review",
+                "studio-submit_cr_review",
                 &serde_json::json!({
                     "change_request_id": cr.id,
                     "verdict": "escalate",
@@ -6280,7 +6326,7 @@ mod tests {
 
         let perm_res = ts
             .invoke(
-                "studio_request_permission",
+                "studio-request_permission",
                 &serde_json::json!({
                     "kind": "binary",
                     "target": "uv",
@@ -6369,7 +6415,7 @@ mod tests {
             .unwrap();
         let noncur_res = ts
             .invoke(
-                "studio_request_permission",
+                "studio-request_permission",
                 &serde_json::json!({
                     "kind": "binary",
                     "target": "msdf-atlas-gen",
@@ -6963,15 +7009,15 @@ mod tests {
         let qa_prompt_missing = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
         assert!(qa_prompt_missing.contains("Read-Only Studio QA Charter"));
         assert!(!qa_prompt_missing.contains("Agentic Studio Operating Charter"));
-        assert!(!qa_prompt_missing.contains("studio_request_permission("));
+        assert!(!qa_prompt_missing.contains("studio-request_permission("));
         assert!(qa_prompt_missing.contains("playwright (not configured in MCP Vault)"));
-        assert!(qa_prompt_missing.contains("Headless browser probe (`studio_browser_probe`)"));
+        assert!(qa_prompt_missing.contains("Headless browser probe (`studio-browser_probe`)"));
         let pm_prompt = engine
             .resolve_role_prompt(&proj.id, "product-manager")
             .unwrap();
-        assert!(pm_prompt.contains("Headless browser probe (`studio_browser_probe`)"));
+        assert!(pm_prompt.contains("Headless browser probe (`studio-browser_probe`)"));
         assert!(pm_prompt.contains("static_dir"));
-        assert!(pm_prompt.contains("studio_update_review"));
+        assert!(pm_prompt.contains("studio-update_review"));
 
         fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
         fs::write(
@@ -6984,11 +7030,11 @@ mod tests {
         assert!(
             qa_prompt_untrusted.contains("Untrusted project MCP servers in `.meerai/mcp.json`")
         );
-        assert!(!qa_prompt_untrusted.contains("studio_request_permission("));
+        assert!(!qa_prompt_untrusted.contains("studio-request_permission("));
         let pm_prompt_untrusted = engine
             .resolve_role_prompt(&proj.id, "product-manager")
             .unwrap();
-        assert!(pm_prompt_untrusted.contains("studio_request_permission(kind: \"mcp\""));
+        assert!(pm_prompt_untrusted.contains("studio-request_permission(kind: \"mcp\""));
 
         let (_, hash_opt, _, _) = meerai_mcp::load_workspace_only_config(&proj_dir);
         let mut settings = meerai_common::settings::load_user_settings(engine.store()).unwrap();
@@ -7009,7 +7055,7 @@ mod tests {
             .resolve_role_prompt(&proj.id, "product-manager")
             .unwrap();
         assert!(pm_prompt_configured.contains("Configured MCP servers not allowlisted for `product-manager`: defence-assets, playwright"));
-        assert!(pm_prompt_configured.contains("studio_request_permission(kind: \"mcp\""));
+        assert!(pm_prompt_configured.contains("studio-request_permission(kind: \"mcp\""));
 
         let cr = engine
             .create_change_request(
@@ -7054,10 +7100,10 @@ mod tests {
             )
             .unwrap();
         assert!(job.prompt_text.contains("Read-only QA mode"));
-        assert!(job.prompt_text.contains("studio_verify_change_request"));
+        assert!(job.prompt_text.contains("studio-verify_change_request"));
         assert!(job.prompt_text.contains("save_ephemeral: true"));
-        assert!(job.prompt_text.contains("studio_escalate"));
-        assert!(!job.prompt_text.contains("studio_request_permission"));
+        assert!(job.prompt_text.contains("studio-escalate"));
+        assert!(!job.prompt_text.contains("studio-request_permission"));
 
         let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
         policy.verify_commands = vec!["echo ok".to_string()];
@@ -7178,7 +7224,7 @@ mod tests {
             .with_role_id("ui-designer");
         let first = ts
             .invoke(
-                "studio_publish_deliverable",
+                "studio-handoff",
                 &serde_json::json!({
                     "subtask_id": st.id,
                     "output_paths": ["src/hud/layout.ts"],
@@ -7192,7 +7238,7 @@ mod tests {
 
         let dup = ts
             .invoke(
-                "studio_publish_deliverable",
+                "studio-handoff",
                 &serde_json::json!({
                     "subtask_id": st.id,
                     "output_paths": [],

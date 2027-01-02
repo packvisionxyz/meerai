@@ -87,8 +87,8 @@ struct RunScriptArgs {
     #[schemars(
         description = "Script runtime language: `python` (`python3 -I -c`) or `javascript` (`node -e`)."
     )]
-    #[serde(alias = "lang")]
-    language: ScriptLanguage,
+    #[serde(default, alias = "lang")]
+    language: Option<ScriptLanguage>,
     #[schemars(description = "Inline script source. Provide exactly one of `script` or `path`.")]
     #[serde(alias = "code", default)]
     script: Option<String>,
@@ -97,7 +97,10 @@ struct RunScriptArgs {
     )]
     #[serde(alias = "file", alias = "script_path", default)]
     path: Option<String>,
-    #[schemars(description = "Timeout in milliseconds (default 15000, max 60000).")]
+    #[schemars(
+        range(min = 1, max = 60000),
+        description = "Timeout in milliseconds (default 15000, max 60000)."
+    )]
     #[serde(default, deserialize_with = "meerai_core::lenient::option_u64_value")]
     timeout_ms: Option<u64>,
 }
@@ -249,18 +252,22 @@ impl SearchAsCodeToolset {
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1, MAX_TIMEOUT_MS);
 
-        if let Some(runtime) = self.runtime
-            && args.language != runtime.language()
-        {
-            return failure_run(format!(
-                "{} is not available at startup; use language=\"{}\" instead",
-                args.language.program(),
-                match runtime {
-                    ScriptRuntime::Python => "python",
-                    ScriptRuntime::Javascript => "javascript",
-                }
-            ));
-        }
+        let language = match (args.language, self.runtime) {
+            (Some(lang), Some(runtime)) if lang != runtime.language() => {
+                return failure_run(format!(
+                    "{} is not available at startup; use language=\"{}\" instead",
+                    lang.program(),
+                    runtime.as_str()
+                ));
+            }
+            (Some(lang), _) => lang,
+            (None, Some(runtime)) => runtime.language(),
+            (None, None) => {
+                return failure_run(
+                    "missing required field `language` (`python` or `javascript`)".to_string(),
+                );
+            }
+        };
 
         let source = match (args.script, args.path) {
             (Some(script), None) if !script.trim().is_empty() => ScriptSource::Inline(script),
@@ -292,7 +299,7 @@ impl SearchAsCodeToolset {
             _ => return failure_run("provide `script` or `path`".to_string()),
         };
 
-        let (program, argv): (&str, Vec<String>) = match (args.language, &source) {
+        let (program, argv): (&str, Vec<String>) = match (language, &source) {
             (ScriptLanguage::Python, ScriptSource::Inline(script)) => (
                 "python3",
                 vec![
@@ -398,22 +405,44 @@ impl Toolset for SearchAsCodeToolset {
         static ANY_DEF: OnceLock<ToolDefinition> = OnceLock::new();
         let def = match self.runtime {
             Some(ScriptRuntime::Python) => PY_DEF.get_or_init(|| {
-                definition_for::<RunScriptArgs>(
+                let mut d = definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
                     "Run a short Python analysis script inline or from a file, with secrets scrubbed.",
-                )
+                );
+                if let Some(lang) = d.parameters.pointer_mut("/properties/language") {
+                    *lang = serde_json::json!({
+                        "type": "string",
+                        "enum": ["python"],
+                        "default": "python",
+                        "description": "Script runtime language (`python`)."
+                    });
+                }
+                d
             }),
             Some(ScriptRuntime::Javascript) => JS_DEF.get_or_init(|| {
-                definition_for::<RunScriptArgs>(
+                let mut d = definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
                     "Run a short JavaScript analysis script inline or from a file, with secrets scrubbed.",
-                )
+                );
+                if let Some(lang) = d.parameters.pointer_mut("/properties/language") {
+                    *lang = serde_json::json!({
+                        "type": "string",
+                        "enum": ["javascript"],
+                        "default": "javascript",
+                        "description": "Script runtime language (`javascript`)."
+                    });
+                }
+                d
             }),
             None => ANY_DEF.get_or_init(|| {
-                definition_for::<RunScriptArgs>(
+                let mut d = definition_for::<RunScriptArgs>(
                     RUN_SCRIPT_TOOL,
                     "Run a short Python or JavaScript analysis script inline or from a file, with secrets scrubbed.",
-                )
+                );
+                if let Some(obj) = d.parameters.as_object_mut() {
+                    obj.insert("required".to_string(), serde_json::json!(["language"]));
+                }
+                d
             }),
         };
         vec![def.clone()]
@@ -442,10 +471,11 @@ impl Toolset for SearchAsCodeToolset {
             if let Some(path) = parsed.path.filter(|p| !p.trim().is_empty()) {
                 return Some(path);
             }
-            let lang = match parsed.language {
-                ScriptLanguage::Python => "python",
-                ScriptLanguage::Javascript => "javascript",
-            };
+            let lang = parsed
+                .language
+                .or(self.runtime)
+                .map(ScriptLanguage::as_str)
+                .unwrap_or("script");
             if let Some(script) = parsed.script.filter(|s| !s.trim().is_empty()) {
                 let preview: String = script
                     .lines()

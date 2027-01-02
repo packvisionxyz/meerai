@@ -20,10 +20,10 @@ Load [presets.md](presets.md) for starting numerical presets and [visual-vocabul
 
 Gather real-world visual references for terrain silhouettes, foliage density, rock strata, water clarity, and lighting falloff before building geometry:
 
-- Lock at least one visual reference image under `assets/concepts/` (and optional supporting shots under `assets/concepts/refs/`), generated via `studio_generate_media` or supplied by the operator.
+- Lock at least one visual reference image under `assets/concepts/` (and optional supporting shots under `assets/concepts/refs/`), generated via `studio-generate_media` or supplied by the operator.
 - Name each reference by the camera angle or system it anchors (for example `hero-dawn.jpg`, `water-shore.jpg`).
 - Match observed value contrast and saturation rather than guessing neon defaults. Measure at least one real dimension and work in real meters.
-- Compare milestone captures directly against the locked reference using `studio_compare_renders`.
+- Compare milestone captures directly against the locked reference using `studio-compare_renders`.
 
 ## 3. Layered Build Order
 
@@ -42,10 +42,10 @@ Load [visual-scorecard.md](visual-scorecard.md) for the 10-category critique rub
 
 Expose named camera presets via URL query parameters or debug hooks (`?cam=hero`, `?cam=wide`, `?cam=closeup`, `?cam=overhead`).
 
-- Capture matched before/after frames from identical fixed angles into `studio/renders/` (via `studio_capture_turntable` or headless `studio_browser_probe`).
+- Capture matched before/after frames from identical fixed angles into `studio/renders/` (via `studio-capture_turntable` or headless `studio-browser_probe`).
 - Treat the first finished pass as a draft. For whole-scene passes, run a fresh **blind A/B critique**: pass unlabeled old and new captures plus the look brief (with no builder commentary) and ask for the top 5 defects worst first plus which frame won.
 - Keep the new version only if it wins blind and holds frame budget. Cap polish and critic loops at 2–3 rounds before rebuilding another way or reporting remaining blockers.
-- File anchored review pins (`studio_create_review`) for visual defects before sign-off.
+- File anchored review pins (`studio-create_review`) for visual defects before sign-off.
 
 ## Verification
 

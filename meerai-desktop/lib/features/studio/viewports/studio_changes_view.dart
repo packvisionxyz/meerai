@@ -16,6 +16,9 @@ class StudioChangesView extends StatefulWidget {
     required this.projectId,
     this.workspaceRoot = '',
     this.projectRepos = const [],
+    this.refreshRevision = 0,
+    this.checkpointsRevision = 0,
+    this.reviewsRevision = 0,
     this.initialPath,
     this.bridge,
     this.ideLauncher,
@@ -27,6 +30,9 @@ class StudioChangesView extends StatefulWidget {
   final String projectId;
   final String workspaceRoot;
   final List<StudioProjectRepoInfo> projectRepos;
+  final int refreshRevision;
+  final int checkpointsRevision;
+  final int reviewsRevision;
   final String? initialPath;
   final MeeraiRustBridge? bridge;
   final IdeLauncher? ideLauncher;
@@ -128,11 +134,13 @@ class _StudioChangesViewState extends State<StudioChangesView> {
                         widget.projectId,
                         repo: activeRepo,
                       ),
+                      refreshRevision: widget.checkpointsRevision,
                     ),
             'reviews' => SingleChildScrollView(
               child: ReviewDiffView(
                 client: widget.client,
                 projectId: widget.projectId,
+                refreshRevision: widget.reviewsRevision,
                 onChangeRequestCreated: widget.onChangeRequestCreated,
               ),
             ),
@@ -146,6 +154,7 @@ class _StudioChangesViewState extends State<StudioChangesView> {
                         repo: activeRepo,
                       ),
                       workspaceRoot: activeRoot,
+                      refreshRevision: widget.refreshRevision,
                       initialPath: _selectedRepo == 'primary'
                           ? widget.initialPath
                           : null,

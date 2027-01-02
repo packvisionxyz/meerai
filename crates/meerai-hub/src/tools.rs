@@ -5,7 +5,8 @@ use std::sync::Arc;
 use meerai_agents::RewindScope;
 use meerai_core::env::now_millis;
 use meerai_core::{
-    EffectClass, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec, Toolset, async_trait,
+    EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
+    Toolset, async_trait,
 };
 use meerai_session::{QuestionAnswer, SessionId};
 use meerai_store::{
@@ -50,8 +51,7 @@ const TOOL_WAIT: &str = "hub-wait";
 const TOOL_AMEND: &str = "hub-amend";
 const TOOL_CONTINUE: &str = "hub-continue";
 const TOOL_REWIND: &str = "hub-rewind";
-const TOOL_ANSWER_QUESTION: &str = "hub-answer_question";
-const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
+const TOOL_RESOLVE_QUESTION: &str = "hub-resolve_question";
 const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
 const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
 const TOOL_REQUEST_NETWORK: &str = "hub-request_network";
@@ -102,8 +102,7 @@ enum HubManagerTool {
     Amend,
     Continue,
     Rewind,
-    AnswerQuestion,
-    EscalateQuestion,
+    ResolveQuestion,
     ListPermissionRequests,
     DecidePermissionRequest,
     RequestNetwork,
@@ -156,8 +155,7 @@ impl HubManagerTool {
             TOOL_AMEND => Some(Self::Amend),
             TOOL_CONTINUE => Some(Self::Continue),
             TOOL_REWIND => Some(Self::Rewind),
-            TOOL_ANSWER_QUESTION => Some(Self::AnswerQuestion),
-            TOOL_ESCALATE_QUESTION => Some(Self::EscalateQuestion),
+            TOOL_RESOLVE_QUESTION => Some(Self::ResolveQuestion),
             TOOL_LIST_PERMISSION_REQUESTS => Some(Self::ListPermissionRequests),
             TOOL_DECIDE_PERMISSION_REQUEST => Some(Self::DecidePermissionRequest),
             TOOL_REQUEST_NETWORK => Some(Self::RequestNetwork),
@@ -200,7 +198,6 @@ impl HubManagerTool {
             | Self::Follow
             | Self::Wait
             | Self::ListPermissionRequests
-            | Self::RequestNetwork
             | Self::ListBinaries
             | Self::CheckpointList
             | Self::CheckpointDiff
@@ -226,8 +223,8 @@ impl HubManagerTool {
             | Self::Amend
             | Self::Continue
             | Self::Rewind
-            | Self::AnswerQuestion
-            | Self::EscalateQuestion
+            | Self::ResolveQuestion
+            | Self::RequestNetwork
             | Self::DecidePermissionRequest
             | Self::RequestBinary
             | Self::Stop
@@ -395,7 +392,7 @@ impl HubManagerToolset {
             .unwrap_or(&orch.approval_mode);
         let approval_mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         let approval_mode = if tool_profile == HubToolProfile::Readonly {
-            "ask".to_string()
+            "plan".to_string()
         } else {
             approval_mode
         };
@@ -661,28 +658,18 @@ impl HubManagerToolset {
             #[serde(default)]
             worker_type: Option<String>,
             #[serde(default)]
-            kind: Option<HubTriggerKind>,
-            #[serde(default)]
             trigger_id: Option<String>,
             #[serde(default)]
             spec: Option<String>,
             #[serde(default)]
             prompt: Option<String>,
-            #[serde(default = "default_true")]
-            enabled: bool,
+            #[serde(default)]
+            enabled: Option<bool>,
             #[serde(default, deserialize_with = "deserialize_double_option")]
             timezone: Option<Option<String>>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
-        if let Some(kind) = req.kind
-            && kind != HubTriggerKind::Schedule
-        {
-            return Err(tool_err(
-                "403 forbidden: orchestrator may manage schedule triggers only (no webhooks)"
-                    .to_string(),
-            ));
-        }
         if let Some(tid) = req.trigger_id.as_deref() {
             let existing = self
                 .runner
@@ -709,8 +696,9 @@ impl HubManagerToolset {
                 || req.timezone.is_some()
                 || req.agent_id.is_some()
                 || req.worker_type.is_some();
+            let mut latest = existing;
             if edits {
-                let updated = self
+                latest = self
                     .runner
                     .update_trigger(
                         tid,
@@ -726,13 +714,14 @@ impl HubManagerToolset {
                         },
                     )
                     .map_err(hub_err)?;
-                return json_out(&updated);
             }
-            let updated = self
-                .runner
-                .set_trigger_enabled(tid, req.enabled)
-                .map_err(hub_err)?;
-            return json_out(&updated);
+            if let Some(enabled) = req.enabled {
+                latest = self
+                    .runner
+                    .set_trigger_enabled(tid, enabled)
+                    .map_err(hub_err)?;
+            }
+            return json_out(&latest);
         }
         let (target_agent_id, target_worker_type) = if let Some(wt) = req
             .worker_type
@@ -766,7 +755,7 @@ impl HubManagerToolset {
                 kind: HubTriggerKind::Schedule,
                 spec,
                 prompt,
-                enabled: req.enabled,
+                enabled: req.enabled.unwrap_or(true),
                 auth_mode: None,
                 timezone: req.timezone.and_then(|opt| opt),
             })
@@ -815,11 +804,11 @@ impl HubManagerToolset {
             goal: String,
             #[serde(default)]
             status: Option<HubTaskStatus>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             assigned_agent_id: Option<Option<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             active_run_id: Option<Option<String>>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_double_option")]
             summary: Option<Option<String>>,
         }
         let orch = self.load_orchestrator()?;
@@ -840,16 +829,28 @@ impl HubManagerToolset {
         json_out(&task)
     }
 
-    async fn handle_task_list(&self) -> Result<ToolOutput, ToolError> {
+    async fn handle_task_list(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize, Default)]
+        struct Args {
+            #[serde(default)]
+            limit: Option<usize>,
+        }
         let orch = self.load_orchestrator()?;
-        let tasks = self.runner.list_tasks(&orch.workspace).map_err(hub_err)?;
+        let limit = if args.trim().is_empty() {
+            100
+        } else {
+            parse_args::<Args>(args)?.limit.unwrap_or(100).clamp(1, 500)
+        };
+        let mut tasks = self.runner.list_tasks(&orch.workspace).map_err(hub_err)?;
+        tasks.truncate(limit);
         json_out(&tasks)
     }
 
     async fn handle_task_remove(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
         struct Args {
-            task_id: String,
+            #[serde(alias = "task_id")]
+            id: String,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -857,16 +858,16 @@ impl HubManagerToolset {
             .runner
             .store()
             .hub()
-            .get_task(&req.task_id)
+            .get_task(&req.id)
             .map_err(|e| tool_err(e.to_string()))?
-            .ok_or_else(|| tool_err(format!("task {} not found", req.task_id)))?;
+            .ok_or_else(|| tool_err(format!("task {} not found", req.id)))?;
         if task.workspace != orch.workspace {
             return Err(tool_err(
                 "403 forbidden: cross-workspace task mutation denied".to_string(),
             ));
         }
-        self.runner.delete_task(&req.task_id).map_err(hub_err)?;
-        json_out(&serde_json::json!({ "deleted": true, "task_id": req.task_id }))
+        self.runner.delete_task(&req.id).map_err(hub_err)?;
+        json_out(&serde_json::json!({ "deleted": true, "id": req.id }))
     }
 
     async fn handle_worker_terminate(&self, args: &str) -> Result<ToolOutput, ToolError> {
@@ -1083,19 +1084,8 @@ impl HubManagerToolset {
         }))
     }
 
-    async fn handle_observe(&self, args: &str) -> Result<ToolOutput, ToolError> {
-        #[derive(Deserialize)]
-        struct Args {
-            #[serde(default)]
-            workspace: Option<String>,
-        }
+    async fn handle_observe(&self) -> Result<ToolOutput, ToolError> {
         let orch = self.load_orchestrator()?;
-        if !args.trim().is_empty() {
-            let req: Args = parse_args(args)?;
-            if let Some(ws) = req.workspace.as_deref() {
-                let _ = Self::check_subordinate_workspace(&orch, Some(ws))?;
-            }
-        }
         let observed = self
             .runner
             .observe_workspace(&orch.workspace)
@@ -1260,12 +1250,20 @@ impl HubManagerToolset {
         json_out(&serde_json::json!({ "rewound": true, "restored_prompt": restored }))
     }
 
-    async fn handle_answer_question(&self, args: &str) -> Result<ToolOutput, ToolError> {
+    async fn handle_resolve_question(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum QuestionAction {
+            Answer,
+            Escalate,
+        }
         #[derive(Deserialize)]
         struct Args {
+            action: QuestionAction,
             session_id: String,
             request_id: String,
-            answers: Vec<QuestionAnswer>,
+            #[serde(default)]
+            answers: Option<Vec<QuestionAnswer>>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -1277,42 +1275,33 @@ impl HubManagerToolset {
             .map_err(|e| tool_err(e.to_string()))?
             .ok_or_else(|| tool_err(format!("hub thread {} not found", req.session_id)))?;
         let _ = self.load_worker_in_workspace(&orch, &owner)?;
-        let resp = self
-            .runner
-            .answer_inbox_question(
-                &req.session_id,
-                &req.request_id,
-                AnswerQuestionRequest {
-                    answers: Some(req.answers),
-                    rerun: false,
-                    prompt: None,
-                },
-            )
-            .await
-            .map_err(hub_err)?;
-        json_out(&resp)
-    }
-
-    async fn handle_escalate_question(&self, args: &str) -> Result<ToolOutput, ToolError> {
-        #[derive(Deserialize)]
-        struct Args {
-            session_id: String,
-            request_id: String,
+        match req.action {
+            QuestionAction::Answer => {
+                let answers = req.answers.ok_or_else(|| {
+                    tool_err("answers is required when action is 'answer'".to_string())
+                })?;
+                let resp = self
+                    .runner
+                    .answer_inbox_question(
+                        &req.session_id,
+                        &req.request_id,
+                        AnswerQuestionRequest {
+                            answers: Some(answers),
+                            rerun: false,
+                            prompt: None,
+                        },
+                    )
+                    .await
+                    .map_err(hub_err)?;
+                json_out(&resp)
+            }
+            QuestionAction::Escalate => {
+                self.runner
+                    .supervisor()
+                    .escalate_question(&req.session_id, &req.request_id);
+                json_out(&serde_json::json!({ "escalated": true }))
+            }
         }
-        let orch = self.load_orchestrator()?;
-        let req: Args = parse_args(args)?;
-        let owner = self
-            .runner
-            .store()
-            .hub()
-            .session_owner(&req.session_id)
-            .map_err(|e| tool_err(e.to_string()))?
-            .ok_or_else(|| tool_err(format!("hub thread {} not found", req.session_id)))?;
-        let _ = self.load_worker_in_workspace(&orch, &owner)?;
-        self.runner
-            .supervisor()
-            .escalate_question(&req.session_id, &req.request_id);
-        json_out(&serde_json::json!({ "escalated": true }))
     }
 
     async fn handle_list_permission_requests(&self, args: &str) -> Result<ToolOutput, ToolError> {
@@ -1320,17 +1309,21 @@ impl HubManagerToolset {
         struct Args {
             #[serde(default)]
             status: Option<HubPermissionRequestStatus>,
+            #[serde(default)]
+            limit: Option<usize>,
         }
         let orch = self.load_orchestrator()?;
-        let status = if args.trim().is_empty() {
-            None
+        let (status, limit) = if args.trim().is_empty() {
+            (None, 100)
         } else {
-            parse_args::<Args>(args)?.status
+            let parsed = parse_args::<Args>(args)?;
+            (parsed.status, parsed.limit.unwrap_or(100).clamp(1, 500))
         };
-        let list = self
+        let mut list = self
             .runner
             .list_permission_requests(Some(&orch.workspace), status)
             .map_err(hub_err)?;
+        list.truncate(limit);
         json_out(&list)
     }
 
@@ -2311,309 +2304,803 @@ impl Toolset for HubManagerToolset {
     fn definition(&self) -> Vec<ToolDefinition> {
         let template_ids: Vec<&str> = default_worker_templates().iter().map(|t| t.id).collect();
         let template_list = template_ids.join(", ");
+        let pack_ids: Vec<&str> = crate::connector_packs::official_connector_packs()
+            .iter()
+            .map(|p| p.id)
+            .collect();
+        let capabilities_schema = serde_json::json!({
+            "type": "object",
+            "description": "Worker capability grants clamped to the orchestrator ceiling",
+            "properties": {
+                "mcp_servers": {
+                    "type": "array",
+                    "description": "MCP server permission grants",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "server": { "type": "string", "description": "MCP server name" },
+                            "permission": { "type": "string", "enum": ["deny", "ask", "allow"], "description": "Access level" }
+                        },
+                        "required": ["server", "permission"],
+                        "additionalProperties": false
+                    }
+                },
+                "working_dirs": {
+                    "type": "array",
+                    "description": "Directory access grants",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string", "description": "Directory path" },
+                            "permission": { "type": "string", "enum": ["none", "read", "read_write"], "description": "Access level" }
+                        },
+                        "required": ["path", "permission"],
+                        "additionalProperties": false
+                    }
+                },
+                "subagents": {
+                    "type": "array",
+                    "description": "Subagent permission grants",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "agent_type": { "type": "string", "description": "Subagent preset or custom id" },
+                            "permission": { "type": "string", "enum": ["deny", "ask", "allow"], "description": "Access level" }
+                        },
+                        "required": ["agent_type", "permission"],
+                        "additionalProperties": false
+                    }
+                },
+                "tools": {
+                    "type": "array",
+                    "description": "Tool permission grants",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": { "type": "string", "description": "Tool name or pattern" },
+                            "permission": { "type": "string", "enum": ["deny", "ask", "allow"], "description": "Access level" }
+                        },
+                        "required": ["tool", "permission"],
+                        "additionalProperties": false
+                    }
+                },
+                "env_vars": {
+                    "type": "array",
+                    "description": "Workspace env variable names or grants",
+                    "items": { "type": "string" }
+                },
+                "network": {
+                    "type": "object",
+                    "description": "Network egress allowlist configuration",
+                    "properties": {
+                        "mode": { "type": "string", "description": "Network policy mode" },
+                        "allow_hosts": { "type": "array", "items": { "type": "string" }, "description": "Allowed host patterns" }
+                    },
+                    "additionalProperties": true
+                }
+            },
+            "additionalProperties": false
+        });
+        let nullable_capabilities_schema = serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Replacement capabilities object or null to clear",
+            "properties": capabilities_schema["properties"],
+            "additionalProperties": false
+        });
         vec![
             def(
                 TOOL_AGENT_CREATE,
-                &format!(
-                    "Create a worker, optionally from a template ({template_list}). Capabilities are clamped to the orchestrator ceiling."
-                ),
-                serde_json::json!({"type":"object","properties":{"name":{"type":"string"},"workspace":{"type":"string"},"template":{"type":"string","enum":template_ids},"definition":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":"object","properties":{"mcp_servers":{"type":"array","items":{"type":"object","properties":{"server":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["server","permission"]}},"working_dirs":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"permission":{"type":"string","enum":["none","read","read_write"]}},"required":["path","permission"]}},"subagents":{"type":"array","items":{"type":"object","properties":{"agent_type":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["agent_type","permission"]}},"tools":{"type":"array","items":{"type":"object","properties":{"tool":{"type":"string"},"permission":{"type":"string","enum":["deny","ask","allow"]}},"required":["tool","permission"]}}}},"workspace_isolation":{"type":"string"},"notify_manager":{"type":"string"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"run_deadline_secs":{"type":"integer"}},"required":["name"]}),
+                "Create a subordinate worker. Capabilities are clamped to the orchestrator ceiling.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Worker display name" },
+                        "workspace": { "type": "string", "description": "Optional workspace subdir" },
+                        "template": { "type": "string", "description": format!("Built-in ({template_list}) or custom workspace worker type") },
+                        "definition": { "type": "string", "description": "Optional agent definition id" },
+                        "instructions": { "type": "string", "description": "Additional worker instructions" },
+                        "provider": { "type": "string", "description": "Provider id override" },
+                        "model": { "type": "string", "description": "Model id override" },
+                        "approval_mode": { "type": "string", "enum": ["plan", "ask", "auto"], "description": "Worker approval mode" },
+                        "tool_profile": { "type": "string", "enum": ["full", "content", "support", "readonly"], "description": "Workspace tool profile" },
+                        "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Optional tool allowlist" },
+                        "permissions_yaml": { "type": "string", "description": "Optional tighten-only permissions YAML" },
+                        "capabilities": capabilities_schema,
+                        "workspace_isolation": { "type": "string", "enum": ["shared_lock", "git_worktree"], "description": "Workspace isolation mode" },
+                        "notify_manager": { "type": "string", "enum": ["always", "on_exception", "never"], "description": "When to notify orchestrator" },
+                        "max_cost_usd": { "type": "number", "minimum": 0, "description": "Worker cost cap in USD" },
+                        "cost_window": { "type": "string", "enum": ["lifetime", "daily", "monthly"], "description": "Cost budget window" },
+                        "max_concurrency": { "type": "integer", "minimum": 1, "description": "Max concurrent runs" },
+                        "run_deadline_secs": { "type": "integer", "minimum": 1, "description": "Per-run wall-clock deadline in seconds" }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_AGENT_UPDATE,
                 "Update a subordinate worker config, instructions, capabilities, or state.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"state":{"type":"string"},"instructions":{"type":["string","null"]},"provider":{"type":["string","null"]},"model":{"type":["string","null"]},"approval_mode":{"type":"string"},"tool_profile":{"type":"string"},"capabilities":{"type":["object","null"]},"notify_manager":{"type":"string"},"max_cost_usd":{"type":["number","null"]},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]}},"required":["agent_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Subordinate worker id" },
+                        "state": { "type": "string", "enum": ["active", "paused", "terminated"], "description": "Worker lifecycle state" },
+                        "definition": { "type": ["string", "null"], "description": "Agent definition id or null to clear" },
+                        "instructions": { "type": ["string", "null"], "description": "Worker instructions or null to clear" },
+                        "provider": { "type": ["string", "null"], "description": "Provider id override or null to clear" },
+                        "model": { "type": ["string", "null"], "description": "Model id override or null to clear" },
+                        "approval_mode": { "type": "string", "enum": ["plan", "ask", "auto"], "description": "Worker approval mode" },
+                        "tool_profile": { "type": "string", "enum": ["full", "content", "support", "readonly"], "description": "Workspace tool profile" },
+                        "allowed_tools": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Tool allowlist or null to clear" },
+                        "permissions_yaml": { "type": ["string", "null"], "description": "Tighten-only permissions YAML or null to clear" },
+                        "capabilities": nullable_capabilities_schema,
+                        "workspace_isolation": { "type": "string", "enum": ["shared_lock", "git_worktree"], "description": "Workspace isolation mode" },
+                        "notify_manager": { "type": "string", "enum": ["always", "on_exception", "never"], "description": "When to notify orchestrator" },
+                        "max_cost_usd": { "type": ["number", "null"], "minimum": 0, "description": "Cost cap in USD or null to clear" },
+                        "cost_window": { "type": "string", "enum": ["lifetime", "daily", "monthly"], "description": "Cost budget window" },
+                        "run_deadline_secs": { "type": "integer", "minimum": 1, "description": "Per-run wall-clock deadline in seconds" }
+                    },
+                    "required": ["agent_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_AGENT_REMOVE,
-                "Delete a subordinate worker.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"]}),
+                "Hard-delete a subordinate worker without distilling its memory.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Subordinate worker id to delete" }
+                    },
+                    "required": ["agent_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_WORKER_TERMINATE,
                 "Soft-terminate a subordinate worker and distill its type memory.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"reason":{"type":"string"}},"required":["agent_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Subordinate worker id to terminate" },
+                        "reason": { "type": "string", "description": "Optional termination reason" }
+                    },
+                    "required": ["agent_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TRIGGER_SET,
-                "Create, edit, or toggle a worker schedule trigger. Pass trigger_id to edit; omit edits to toggle.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"trigger_id":{"type":"string"},"kind":{"type":"string"},"spec":{"type":"string"},"timezone":{"type":["string","null"]},"prompt":{"type":"string"},"enabled":{"type":"boolean"}},"required":[]}),
+                "Create, edit, or toggle a schedule trigger. Pass trigger_id to edit or toggle.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Target worker id" },
+                        "worker_type": { "type": "string", "description": "Target worker type id (or \"orchestrator\")" },
+                        "trigger_id": { "type": "string", "description": "Existing schedule trigger id to update or toggle" },
+                        "spec": { "type": "string", "description": "5-field cron expression or \"every <n><s|m|h>\"" },
+                        "timezone": { "type": ["string", "null"], "description": "IANA timezone (for example \"UTC\" or \"America/New_York\") or null" },
+                        "prompt": { "type": "string", "description": "Prompt text sent when the trigger fires" },
+                        "enabled": { "type": "boolean", "description": "Enable or disable the schedule trigger" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TRIGGER_REMOVE,
                 "Delete a worker schedule trigger.",
-                serde_json::json!({"type":"object","properties":{"trigger_id":{"type":"string"}},"required":["trigger_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "trigger_id": { "type": "string", "description": "Schedule trigger id to delete" }
+                    },
+                    "required": ["trigger_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TASK_UPSERT,
-                "Create or update a workspace task in hub_tasks.",
-                serde_json::json!({"type":"object","properties":{"id":{"type":"string"},"title":{"type":"string"},"goal":{"type":"string"},"status":{"type":"string"},"assigned_agent_id":{"type":["string","null"]},"active_run_id":{"type":["string","null"]},"summary":{"type":["string","null"]}}}),
+                "Create or update a workspace task. Pass null to clear nullable fields.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Existing task id to update; omit to create" },
+                        "title": { "type": "string", "description": "Short task title" },
+                        "goal": { "type": "string", "description": "Detailed task goal" },
+                        "status": { "type": "string", "enum": ["open", "in_progress", "blocked", "done", "cancelled"], "description": "Task status" },
+                        "assigned_agent_id": { "type": ["string", "null"], "description": "Assigned worker id or null to clear" },
+                        "active_run_id": { "type": ["string", "null"], "description": "Active run id or null to clear" },
+                        "summary": { "type": ["string", "null"], "description": "Outcome summary or null to clear" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TASK_LIST,
-                "List workspace tasks in hub_tasks.",
-                serde_json::json!({"type":"object","properties":{}}),
+                "List workspace tasks.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Maximum tasks to return" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TASK_REMOVE,
-                "Delete a workspace task from hub_tasks.",
-                serde_json::json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]}),
+                "Delete a workspace task.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Task id to delete" }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_ASSIGN,
-                "Spawn or reuse a worker and enqueue a prompt run. Set wait=true to park until completion.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"worker_type":{"type":"string"},"idle_ttl_secs":{"type":"integer"},"name":{"type":"string"},"template":{"type":"string","enum":template_ids},"prompt":{"type":"string"},"task_id":{"type":"string"},"instructions":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"tool_profile":{"type":"string"},"approval_mode":{"type":"string"},"capabilities":{"type":"object"},"max_cost_usd":{"type":"number"},"cost_window":{"type":"string","enum":["lifetime","daily","monthly"]},"wait":{"type":"boolean","description":"Park and wait until the worker run finishes (default false)."},"wait_timeout_secs":{"type":"integer","description":"Maximum wait seconds when wait=true (5..=1800, default 300)."}},"required":["prompt"]}),
+                "Spawn or reuse a worker and enqueue a prompt run. Set wait=true to park until done.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Existing worker id to reuse" },
+                        "worker_type": { "type": "string", "description": "Spawn an ephemeral worker of this type" },
+                        "idle_ttl_secs": { "type": "integer", "minimum": 1, "description": "Idle TTL for ephemeral worker" },
+                        "name": { "type": "string", "description": "Persistent worker name to create or reuse" },
+                        "template": { "type": "string", "description": format!("Built-in ({template_list}) or custom workspace worker type") },
+                        "definition": { "type": "string", "description": "Optional agent definition id" },
+                        "prompt": { "type": "string", "description": "Task prompt to run" },
+                        "task_id": { "type": "string", "description": "Optional workspace task id to link" },
+                        "instructions": { "type": "string", "description": "Additional instructions when creating a worker" },
+                        "provider": { "type": "string", "description": "Provider id override" },
+                        "model": { "type": "string", "description": "Model id override" },
+                        "tool_profile": { "type": "string", "enum": ["full", "content", "support", "readonly"], "description": "Workspace tool profile" },
+                        "approval_mode": { "type": "string", "enum": ["plan", "ask", "auto"], "description": "Worker approval mode" },
+                        "capabilities": capabilities_schema,
+                        "notify_manager": { "type": "string", "enum": ["always", "on_exception", "never"], "description": "When to notify orchestrator" },
+                        "max_cost_usd": { "type": "number", "minimum": 0, "description": "Worker cost cap in USD" },
+                        "cost_window": { "type": "string", "enum": ["lifetime", "daily", "monthly"], "description": "Cost budget window" },
+                        "wait": { "type": "boolean", "default": false, "description": "Park and wait until the run finishes" },
+                        "wait_timeout_secs": { "type": "integer", "minimum": 5, "maximum": 1800, "default": 300, "description": "Max wait seconds when wait=true" }
+                    },
+                    "required": ["prompt"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_OBSERVE,
-                "Observe agents, tasks, runs, and triggers.",
-                serde_json::json!({"type":"object","properties":{"workspace":{"type":"string"}}}),
+                "Observe agents, tasks, runs, and triggers in this workspace.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_FOLLOW,
                 "Read bounded tail output of a worker thread.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"run_id":{"type":"string"}},"required":["agent_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Worker id" },
+                        "run_id": { "type": "string", "description": "Optional run id; defaults to latest" }
+                    },
+                    "required": ["agent_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_WAIT,
                 "Park and wait until a delegated worker run finishes, then return its tail output.",
-                serde_json::json!({"type":"object","properties":{"agent_id":{"type":"string"},"run_id":{"type":"string"},"timeout_secs":{"type":"integer","description":"Maximum wait seconds (5..=1800, default 300)."}},"required":["agent_id","run_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "agent_id": { "type": "string", "description": "Worker id" },
+                        "run_id": { "type": "string", "description": "Delegated run id" },
+                        "timeout_secs": { "type": "integer", "minimum": 5, "maximum": 1800, "default": 300, "description": "Maximum wait seconds" }
+                    },
+                    "required": ["agent_id", "run_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_AMEND,
                 "Steer, change approval mode, or adjust budget of a running worker.",
-                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"steer":{"type":"string"},"approval_mode":{"type":"string"},"max_session_tokens":{"type":"integer"},"max_cost_usd":{"type":"number"}},"required":["run_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "run_id": { "type": "string", "description": "Active run id" },
+                        "steer": { "type": "string", "description": "Steering message injected into the run" },
+                        "approval_mode": { "type": "string", "enum": ["plan", "ask", "auto"], "description": "Updated approval mode" },
+                        "max_session_tokens": { "type": "integer", "minimum": 1, "description": "Updated session token cap" },
+                        "max_cost_usd": { "type": "number", "minimum": 0, "description": "Updated cost cap in USD" }
+                    },
+                    "required": ["run_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CONTINUE,
                 "Resume an interrupted worker run on its thread.",
-                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"},"prompt":{"type":"string"},"inspected":{"type":"boolean"},"inspection_note":{"type":"string"}},"required":["run_id","prompt"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "run_id": { "type": "string", "description": "Interrupted run id" },
+                        "prompt": { "type": "string", "description": "Follow-up prompt to resume with" },
+                        "inspected": { "type": "boolean", "description": "Whether worker output was inspected first" },
+                        "inspection_note": { "type": "string", "description": "Short note from inspecting prior output" }
+                    },
+                    "required": ["run_id", "prompt"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_REWIND,
-                "Rewind workspace file edits on a worker thread.",
-                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"turn_id":{"type":"string"},"scope":{"type":"string"}},"required":["session_id","turn_id","scope"]}),
+                "Rewind code edits, conversation history, or both on a worker thread (destructive).",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "session_id": { "type": "string", "description": "Worker session id" },
+                        "turn_id": { "type": "string", "description": "Target turn id to rewind to" },
+                        "scope": { "type": "string", "enum": ["both", "code", "conversation"], "description": "What to rewind" }
+                    },
+                    "required": ["session_id", "turn_id", "scope"],
+                    "additionalProperties": false
+                }),
             ),
             def(
-                TOOL_ANSWER_QUESTION,
-                "Answer a parked worker question (never approvals).",
-                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"request_id":{"type":"string"},"answers":{"type":"array","items":{"type":"object"}}},"required":["session_id","request_id","answers"]}),
-            ),
-            def(
-                TOOL_ESCALATE_QUESTION,
-                "Escalate a worker question to the operator inbox.",
-                serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"request_id":{"type":"string"}},"required":["session_id","request_id"]}),
+                TOOL_RESOLVE_QUESTION,
+                "Answer or escalate a parked worker question (never approvals).",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["answer", "escalate"], "description": "Answer directly or escalate to operator inbox" },
+                        "session_id": { "type": "string", "description": "Worker session id" },
+                        "request_id": { "type": "string", "description": "Parked question request id" },
+                        "answers": {
+                            "type": "array",
+                            "description": "Required when action is answer",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "header": { "type": "string", "description": "Question header label" },
+                                    "selected": { "type": "array", "items": { "type": "string" }, "description": "Selected option labels" }
+                                },
+                                "required": ["header", "selected"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["action", "session_id", "request_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_LIST_PERMISSION_REQUESTS,
                 "List worker permission requests.",
-                serde_json::json!({"type":"object","properties":{"status":{"type":"string","enum":["pending_orchestrator","escalated","approved","denied"]}}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "status": { "type": "string", "enum": ["pending_orchestrator", "escalated", "approved", "denied"], "description": "Optional status filter" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100, "description": "Maximum requests to return" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_DECIDE_PERMISSION_REQUEST,
                 "Decide a worker permission request: grant, deny, or ask_user.",
-                serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"granted_level":{"type":"string"},"note":{"type":"string"},"resume_prompt":{"type":"string"}},"required":["request_id","decision"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "request_id": { "type": "string", "description": "Permission request id" },
+                        "decision": { "type": "string", "enum": ["grant", "deny", "ask_user"], "description": "Decision outcome" },
+                        "granted_level": { "type": "string", "description": "Optional granted level override" },
+                        "note": { "type": "string", "description": "Optional decision note" },
+                        "resume_prompt": { "type": "string", "description": "Optional prompt to resume worker with" }
+                    },
+                    "required": ["request_id", "decision"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_STOP,
                 "Cancel an active or queued worker run.",
-                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "run_id": { "type": "string", "description": "Run id to cancel" }
+                    },
+                    "required": ["run_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_RUN_REMOVE,
                 "Delete a finished worker run. Stop active runs first.",
-                serde_json::json!({"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "run_id": { "type": "string", "description": "Finished run id to delete" }
+                    },
+                    "required": ["run_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MESSAGE_ORCHESTRATOR,
-                "Send a bounded message to another workspace orchestrator.",
-                serde_json::json!({"type":"object","properties":{"target_workspace":{"type":"string"},"subject":{"type":"string"},"message":{"type":"string"}},"required":["target_workspace","message"]}),
+                "Send a bounded external message to another workspace orchestrator.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "target_workspace": { "type": "string", "description": "Target workspace path or id" },
+                        "subject": { "type": "string", "description": "Optional message subject" },
+                        "message": { "type": "string", "description": "Message body" }
+                    },
+                    "required": ["target_workspace", "message"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CHECKPOINT_CREATE,
                 "Create a git-backed workspace checkpoint in the shadow repository.",
-                serde_json::json!({"type":"object","properties":{"label":{"type":"string","description":"Short milestone label for this checkpoint."},"reason":{"type":"string","description":"Optional context for why this checkpoint was created."},"snapshot_id":{"type":"string","description":"Optional visual snapshot id linked to this checkpoint."},"tags":{"type":"array","items":{"type":"string"},"description":"Optional tags for this checkpoint."}},"required":["label"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "label": { "type": "string", "description": "Short milestone label for this checkpoint" },
+                        "reason": { "type": "string", "description": "Optional context for why this checkpoint was created" },
+                        "snapshot_id": { "type": "string", "description": "Optional visual snapshot id linked to this checkpoint" },
+                        "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tags for this checkpoint" }
+                    },
+                    "required": ["label"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CHECKPOINT_LIST,
                 "List recent workspace checkpoints.",
-                serde_json::json!({"type":"object","properties":{"limit":{"type":"integer","description":"Maximum checkpoints to return (default 20, max 200)."}}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 20, "description": "Maximum checkpoints to return" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CHECKPOINT_DIFF,
                 "Diff a checkpoint against another checkpoint or the working tree.",
-                serde_json::json!({"type":"object","properties":{"from":{"type":"string","description":"Source checkpoint id or 'latest'."},"to":{"type":"string","description":"Target checkpoint id, 'latest', or 'working_tree' (default)."},"include_patch":{"type":"boolean","description":"Include unified patch text capped at 24 KiB (default false)."}},"required":["from"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string", "description": "Source checkpoint id or 'latest'" },
+                        "to": { "type": "string", "description": "Target checkpoint id, 'latest', or 'working_tree' (default)" },
+                        "include_patch": { "type": "boolean", "default": false, "description": "Include unified patch text capped at 24 KiB" }
+                    },
+                    "required": ["from"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CHECKPOINT_RESTORE,
                 "Restore the workspace to a checkpoint. Refuses while workers run unless force=true.",
-                serde_json::json!({"type":"object","properties":{"checkpoint_id":{"type":"string","description":"Checkpoint id or latest"},"paths":{"type":"array","items":{"type":"string"},"description":"Relative paths for a partial restore"},"reason":{"type":"string","description":"Reason recorded on the safety checkpoint"},"force":{"type":"boolean","description":"Restore even while workers run"}},"required":["checkpoint_id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "checkpoint_id": { "type": "string", "description": "Checkpoint id or latest" },
+                        "paths": { "type": "array", "items": { "type": "string" }, "description": "Relative paths for a partial restore" },
+                        "reason": { "type": "string", "description": "Reason recorded on the safety checkpoint" },
+                        "force": { "type": "boolean", "default": false, "description": "Restore even while workers run" }
+                    },
+                    "required": ["checkpoint_id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_SUGGEST_TOOL,
                 "Check tool availability and suggest setup steps for runtimes, MCP servers, or ACP agents.",
-                serde_json::json!({"type":"object","properties":{"tools":{"type":"array","items":{"type":"string"},"description":"Keywords to check: runtime, MCP, or coding"},"reason":{"type":"string","description":"Why the setup is needed"},"notify_user":{"type":"boolean","description":"Also notify the operator"}}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "tools": { "type": "array", "items": { "type": "string" }, "description": "Keywords to check: runtime, MCP, or coding" },
+                        "reason": { "type": "string", "description": "Why the setup is needed" },
+                        "notify_user": { "type": "boolean", "description": "Also notify the operator" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_ENV_LIST,
                 "List workspace env metadata without secret values.",
-                serde_json::json!({"type":"object","properties":{}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_ENV_GET,
                 "Access a workspace env variable or ask the operator for permission or its value.",
-                serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name (e.g. R2_ACCESS_KEY_ID)."},"reason":{"type":"string","description":"Short explanation of why the workspace needs this value."}},"required":["key"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "Environment variable name (e.g. R2_ACCESS_KEY_ID)" },
+                        "reason": { "type": "string", "description": "Short explanation of why the workspace needs this value" }
+                    },
+                    "required": ["key"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_ENV_SET,
                 "Ask the operator to set a workspace variable or secret.",
-                serde_json::json!({"type":"object","properties":{"key":{"type":"string","description":"Environment variable name matching [A-Z_][A-Z0-9_]*."},"description":{"type":"string","description":"User-facing explanation of what value to provide."},"is_secret":{"type":"boolean","description":"Whether to treat the value as secret (masked in UI and redacted from chat output)."},"target_agent_id":{"type":"string","description":"Optional worker ID to grant access to once the value is set."}},"required":["key"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string", "description": "Environment variable name matching [A-Z_][A-Z0-9_]*" },
+                        "description": { "type": "string", "description": "User-facing explanation of what value to provide" },
+                        "is_secret": { "type": "boolean", "description": "Mask in UI and redact from chat output" },
+                        "target_agent_id": { "type": "string", "description": "Optional worker ID to grant access to once set" }
+                    },
+                    "required": ["key"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_DECIDE_ENV_REQUEST,
                 "Decide a worker env access request: grant, deny, or ask_user.",
-                serde_json::json!({"type":"object","properties":{"request_id":{"type":"string"},"decision":{"type":"string","enum":["grant","deny","ask_user"]},"note":{"type":"string"}},"required":["request_id","decision"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "request_id": { "type": "string", "description": "Env access request id" },
+                        "decision": { "type": "string", "enum": ["grant", "deny", "ask_user"], "description": "Decision outcome" },
+                        "note": { "type": "string", "description": "Optional decision note" }
+                    },
+                    "required": ["request_id", "decision"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_REQUEST_NETWORK,
-                "Ask the operator to whitelist outbound network hosts/domains for this workspace and wait for approval.",
-                serde_json::json!({"type":"object","properties":{"hosts":{"type":"array","items":{"type":"string"},"description":"Hostnames or wildcard domains to whitelist, e.g. [\"graph.facebook.com\", \"*.facebook.com\"]"},"target":{"type":"string","description":"Single hostname alias when requesting one host"},"reason":{"type":"string","description":"Why outbound access to these hosts is needed"}},"required":["reason"]}),
+                "Ask the operator to whitelist outbound network hosts for this workspace and wait for approval.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "hosts": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": { "type": "string" },
+                            "description": "Hostnames or wildcard domains to whitelist"
+                        },
+                        "reason": { "type": "string", "description": "Why outbound access to these hosts is needed" }
+                    },
+                    "required": ["hosts", "reason"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_LIST_BINARIES,
-                "List curated standalone binaries (bun, uv, rg, just) and their availability in .meerai/bin/, Hub cache, or system PATH.",
-                serde_json::json!({"type":"object","properties":{}}),
+                "List curated standalone binaries (bun, uv, rg, just) and their availability.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_REQUEST_BINARY,
-                "Ask the human operator to install a curated standalone binary (bun, uv, rg, just) into .meerai/bin/ and wait for approval.",
-                serde_json::json!({"type":"object","properties":{"binary_id":{"type":"string","enum":["bun","uv","rg","just"],"description":"Curated binary ID"},"reason":{"type":"string","description":"Why this binary is needed"}},"required":["binary_id","reason"]}),
+                "Ask the operator to install a curated binary (bun, uv, rg, just) and wait for approval.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "binary_id": { "type": "string", "enum": ["bun", "uv", "rg", "just"], "description": "Curated binary ID" },
+                        "reason": { "type": "string", "description": "Why this binary is needed" }
+                    },
+                    "required": ["binary_id", "reason"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MCP_AUTH_STATUS,
                 "Check workspace MCP server auth status and refresh expiring tokens.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Server name; checks all when omitted"},"refresh":{"type":"boolean","description":"Refresh tokens and probe connections","default":true}}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "Server name; checks all when omitted" },
+                        "refresh": { "type": "boolean", "default": true, "description": "Refresh tokens and probe connections" }
+                    },
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MCP_AUTH_START,
-                &format!(
-                    "Start OAuth for a workspace HTTP MCP server. {}",
-                    MCP_AUTH_CHAT_RULE
-                ),
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"HTTP MCP server name"}},"required":["server"]}),
+                &format!("Start OAuth for a workspace HTTP MCP server. {MCP_AUTH_CHAT_RULE}"),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "HTTP MCP server name" }
+                    },
+                    "required": ["server"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MCP_AUTH_COMPLETE,
                 "Complete a pending workspace MCP OAuth flow from a pasted redirect URL or code.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"HTTP MCP server name"},"callback_input":{"type":"string","description":"Redirect URL or authorization code"}},"required":["server","callback_input"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "HTTP MCP server name" },
+                        "callback_input": { "type": "string", "description": "Redirect URL or authorization code" }
+                    },
+                    "required": ["server", "callback_input"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MCP_AUTH_STORE,
                 "Store a bearer token or env map for a workspace MCP server in the vault.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"MCP server name"},"auth_type":{"type":"string","enum":["bearer","env"]},"token":{"type":"string","description":"Bearer token when auth_type is bearer"},"env":{"type":"object","additionalProperties":{"type":"string"},"description":"Env map when auth_type is env"}},"required":["server","auth_type"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "MCP server name" },
+                        "auth_type": { "type": "string", "enum": ["bearer", "env"], "description": "Credential storage kind" },
+                        "token": { "type": "string", "description": "Bearer token when auth_type is bearer" },
+                        "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Env map when auth_type is env" }
+                    },
+                    "required": ["server", "auth_type"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_MCP_AUTH_CLEAR,
                 "Remove stored credentials for a workspace MCP server.",
-                serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"MCP server name"}},"required":["server"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "server": { "type": "string", "description": "MCP server name" }
+                    },
+                    "required": ["server"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CONNECTOR_SCHEMA,
-                "Return the complete connector manifest JSON schema, hub_v1 protocol, callback/action rules, and managed-server layout.",
-                serde_json::json!({"type":"object","properties":{}}),
+                "Return the connector manifest JSON schema, hub_v1 protocol, and managed-server layout.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CONNECTOR_LIST,
                 "List workspace connectors with trust and runtime state.",
-                serde_json::json!({"type":"object","properties":{}}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CONNECTOR_CREATE,
                 "Create a workspace connector from a generic manifest (requires operator trust).",
                 serde_json::json!({
-                    "type":"object",
-                    "properties":{
-                        "manifest":{
-                            "type":"object",
-                            "description":"Connector manifest (id, title, transport push|poll, protocol hub_v1|http, base_url or server, secrets, config, poll, inbound, outbound, ui)",
-                            "properties":{
-                                "id":{"type":"string"},
-                                "title":{"type":"string"},
-                                "description":{"type":"string"},
-                                "enabled":{"type":"boolean"},
-                                "transport":{"type":"string","enum":["push","poll"]},
-                                "protocol":{"type":"string","enum":["hub_v1","http"]},
-                                "base_url":{"type":"string"},
-                                "server":{"type":"object"},
-                                "auth":{"type":"object"},
-                                "secrets":{"type":"array","items":{"type":"object"}},
-                                "config":{"type":"array","items":{"type":"object"}},
-                                "poll":{"type":"object"},
-                                "inbound":{"type":"object"},
-                                "outbound":{"type":"object"},
-                                "ui":{"type":"object"}
+                    "type": "object",
+                    "properties": {
+                        "manifest": {
+                            "type": "object",
+                            "description": "Connector manifest matching hub-connector_schema",
+                            "properties": {
+                                "id": { "type": "string", "description": "Connector id" },
+                                "title": { "type": "string", "description": "Display title" },
+                                "description": { "type": "string", "description": "Optional summary" },
+                                "enabled": { "type": "boolean", "description": "Whether connector starts enabled" },
+                                "transport": { "type": "string", "enum": ["push", "poll"], "description": "Delivery transport" },
+                                "protocol": { "type": "string", "enum": ["hub_v1", "http"], "description": "Wire protocol" },
+                                "base_url": { "type": "string", "description": "External base URL" },
+                                "server": { "type": "object", "description": "Managed server spec" },
+                                "auth": { "type": "object", "description": "Auth configuration" },
+                                "secrets": { "type": "array", "items": { "type": "object" }, "description": "Secret declarations" },
+                                "config": { "type": "array", "items": { "type": "object" }, "description": "Non-secret config fields" },
+                                "poll": { "type": "object", "description": "Polling config" },
+                                "inbound": { "type": "object", "description": "Inbound routing config" },
+                                "outbound": { "type": "object", "description": "Outbound delivery config" },
+                                "ui": { "type": "object", "description": "Optional UI hints" }
                             },
-                            "required":["id","title"]
+                            "required": ["id", "title"],
+                            "additionalProperties": false
                         }
                     },
-                    "required":["manifest"]
+                    "required": ["manifest"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_CONNECTOR_UPDATE,
                 "Update a workspace connector enabled flag, merged config, or full manifest.",
                 serde_json::json!({
-                    "type":"object",
-                    "properties":{
-                        "id":{"type":"string","description":"Connector id"},
-                        "enabled":{"type":"boolean","description":"Enable or disable the connector"},
-                        "config":{"type":"object","additionalProperties":{"type":"string"},"description":"Non-secret config patch to merge"},
-                        "manifest":{"type":"object","description":"Full replacement manifest (resets trust)"}
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Connector id" },
+                        "enabled": { "type": "boolean", "description": "Enable or disable the connector" },
+                        "config": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Non-secret config patch to merge" },
+                        "manifest": { "type": "object", "description": "Full replacement manifest (resets trust)" }
                     },
-                    "required":["id"]
+                    "required": ["id"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_CONNECTOR_INSTALL_PACK,
                 "Install or update an official workspace connector pack (resets trust).",
                 serde_json::json!({
-                    "type":"object",
-                    "properties":{
-                        "pack_id":{"type":"string","description":"Official pack id (e.g. telegram)"},
-                        "overwrite":{"type":"boolean","description":"Update existing connector files (default false)"}
+                    "type": "object",
+                    "properties": {
+                        "pack_id": { "type": "string", "enum": pack_ids, "description": "Official connector pack id" },
+                        "overwrite": { "type": "boolean", "default": false, "description": "Update existing connector files" }
                     },
-                    "required":["pack_id"]
+                    "required": ["pack_id"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_CONNECTOR_TEST,
                 "Probe a workspace connector endpoint with its stored secret.",
-                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Connector id" }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_CONNECTOR_SEND,
-                "Send an on-demand message through a trusted, enabled workspace connector. Explicit chat_id overrides must match configured chat_id or allowed_chats (unless sender_policy is open).",
+                "Send an external message via a trusted connector. chat_id overrides must match allowed_chats.",
                 serde_json::json!({
-                    "type":"object",
-                    "properties":{
-                        "id":{"type":"string","description":"Connector id"},
-                        "text":{"type":"string","description":"Message body text"},
-                        "title":{"type":"string","description":"Optional message title"},
-                        "chat_id":{"type":"string","description":"Optional target chat id (defaults to connector chat_id)"},
-                        "thread_key":{"type":"string","description":"Optional thread key for follow-up routing"}
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Connector id" },
+                        "text": { "type": "string", "description": "Message body text" },
+                        "title": { "type": "string", "description": "Optional message title" },
+                        "chat_id": { "type": "string", "description": "Optional target chat id" },
+                        "thread_key": { "type": "string", "description": "Optional thread key for follow-up routing" }
                     },
-                    "required":["id","text"]
+                    "required": ["id", "text"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_CONNECTOR_REMOVE,
                 "Delete a workspace connector manifest and stop its task.",
-                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Connector id"}},"required":["id"]}),
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Connector id" }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                }),
             ),
             def(
                 TOOL_TOOL_UPSERT,
-                "Create or update a workspace custom tool and trust it.",
-                serde_json::json!({"type":"object","properties":{"id":{"type":"string","description":"Tool id"},"description":{"type":"string","description":"Tool description"},"command":{"type":"string","description":"Executable to run"},"args":{"type":"array","items":{"type":"string"},"description":"Command arguments"},"effect":{"type":"string","enum":["read","write","external"],"description":"Effect class"},"parameters":{"type":"object","description":"JSON schema for tool parameters"}},"required":["id","description","command"]}),
+                "Create or update a workspace custom tool (requires operator trust before execution).",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Tool id" },
+                        "description": { "type": "string", "description": "Tool description" },
+                        "command": { "type": "string", "description": "Executable to run" },
+                        "args": { "type": "array", "items": { "type": "string" }, "description": "Command arguments" },
+                        "effect": { "type": "string", "enum": ["read", "write", "execute", "external"], "description": "Effect class" },
+                        "parameters": { "type": "object", "description": "JSON schema for tool parameters" }
+                    },
+                    "required": ["id", "description", "command"],
+                    "additionalProperties": false
+                }),
             ),
         ]
     }
@@ -2628,9 +3115,67 @@ impl Toolset for HubManagerToolset {
             .unwrap_or(EffectClass::Write)
     }
 
+    fn effect_of_call(&self, fn_name: &str, args: &str) -> EffectClass {
+        if fn_name == TOOL_SUGGEST_TOOL {
+            let parsed = serde_json::from_str::<serde_json::Value>(args).ok();
+            let has_items = parsed.as_ref().is_some_and(|v| {
+                v.get("tools")
+                    .and_then(|t| t.as_array())
+                    .is_some_and(|a| !a.is_empty())
+                    || v.get("reason")
+                        .and_then(|r| r.as_str())
+                        .is_some_and(|s| !s.trim().is_empty())
+            });
+            let notify = parsed
+                .as_ref()
+                .and_then(|v| v.get("notify_user").and_then(|b| b.as_bool()))
+                .unwrap_or(has_items);
+            return if notify {
+                EffectClass::Write
+            } else {
+                EffectClass::Read
+            };
+        }
+        self.effect_of(fn_name)
+    }
+
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        let _ = fn_name;
-        None
+        let tool = HubManagerTool::from_name(fn_name)?;
+        let (action, resource_arg) = match tool {
+            HubManagerTool::AgentRemove
+            | HubManagerTool::WorkerTerminate
+            | HubManagerTool::TriggerRemove
+            | HubManagerTool::TaskRemove
+            | HubManagerTool::RunRemove
+            | HubManagerTool::ConnectorRemove
+            | HubManagerTool::McpAuthClear => (PermissionAction::Edit, None),
+            HubManagerTool::CheckpointRestore | HubManagerTool::Rewind => {
+                (PermissionAction::Edit, None)
+            }
+            HubManagerTool::MessageOrchestrator
+            | HubManagerTool::ConnectorTest
+            | HubManagerTool::ConnectorSend
+            | HubManagerTool::McpAuthStart => (PermissionAction::WebFetch, None),
+            HubManagerTool::TaskList
+            | HubManagerTool::Observe
+            | HubManagerTool::Follow
+            | HubManagerTool::Wait
+            | HubManagerTool::ListPermissionRequests
+            | HubManagerTool::ListBinaries
+            | HubManagerTool::CheckpointList
+            | HubManagerTool::CheckpointDiff
+            | HubManagerTool::SuggestTool
+            | HubManagerTool::EnvList
+            | HubManagerTool::EnvGet
+            | HubManagerTool::McpAuthStatus
+            | HubManagerTool::ConnectorSchema
+            | HubManagerTool::ConnectorList => (PermissionAction::Read, None),
+            _ => (PermissionAction::Edit, None),
+        };
+        Some(ToolPermissionSpec {
+            action,
+            resource_arg,
+        })
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
@@ -2644,17 +3189,16 @@ impl Toolset for HubManagerToolset {
             HubManagerTool::TriggerSet => self.handle_trigger_set(args).await,
             HubManagerTool::TriggerRemove => self.handle_trigger_remove(args).await,
             HubManagerTool::TaskUpsert => self.handle_task_upsert(args).await,
-            HubManagerTool::TaskList => self.handle_task_list().await,
+            HubManagerTool::TaskList => self.handle_task_list(args).await,
             HubManagerTool::TaskRemove => self.handle_task_remove(args).await,
             HubManagerTool::Assign => self.handle_assign(args).await,
-            HubManagerTool::Observe => self.handle_observe(args).await,
+            HubManagerTool::Observe => self.handle_observe().await,
             HubManagerTool::Follow => self.handle_follow(args).await,
             HubManagerTool::Wait => self.handle_wait(args).await,
             HubManagerTool::Amend => self.handle_amend(args).await,
             HubManagerTool::Continue => self.handle_continue(args).await,
             HubManagerTool::Rewind => self.handle_rewind(args).await,
-            HubManagerTool::AnswerQuestion => self.handle_answer_question(args).await,
-            HubManagerTool::EscalateQuestion => self.handle_escalate_question(args).await,
+            HubManagerTool::ResolveQuestion => self.handle_resolve_question(args).await,
             HubManagerTool::ListPermissionRequests => {
                 self.handle_list_permission_requests(args).await
             }
@@ -2798,8 +3342,4 @@ fn hub_err(err: HubError) -> ToolError {
         HubError::Forbidden(msg) => tool_err(format!("403 forbidden: {msg}")),
         other => tool_err(other.to_string()),
     }
-}
-
-fn default_true() -> bool {
-    true
 }

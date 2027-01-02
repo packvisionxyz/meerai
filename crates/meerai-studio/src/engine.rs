@@ -24,7 +24,7 @@ use crate::scaffold::{
     render_workers_guide, template_version_for, write_file_atomic,
 };
 
-const EVENT_CHANNEL_CAPACITY: usize = 128;
+const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudioEngineConfig {
@@ -49,6 +49,11 @@ pub enum StudioEvent {
         server: String,
     },
     JobUpdated {
+        project_id: String,
+        job_id: String,
+        status: String,
+    },
+    JobActivityUpdated {
         project_id: String,
         job_id: String,
         status: String,
@@ -445,6 +450,7 @@ impl StudioEngine {
         secrets: Arc<dyn SecretStore>,
     ) -> Result<Self, StudioError> {
         let _ = store.studio().recover_interrupted_jobs()?;
+        let _ = store.studio().recover_interrupted_threads()?;
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Ok(Self {
             inner: Arc::new(StudioEngineInner {

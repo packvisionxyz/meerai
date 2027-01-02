@@ -35,9 +35,9 @@ Load [post-chain-and-shots.md](post-chain-and-shots.md) for focal-length guidanc
 
 ## 4. Visual Audit and Export
 
-- Capture one hero frame per shot into `studio/renders/` via `studio_browser_probe`. Compare before/after edits from identical fixed cameras using a blind A/B critique (unlabeled frames plus look brief, top 5 defects worst first) on major passes.
+- Capture one hero frame per shot into `studio/renders/` via `studio-browser_probe`. Compare before/after edits from identical fixed cameras using a blind A/B critique (unlabeled frames plus look brief, top 5 defects worst first) on major passes.
 - Check transitions for camera snaps, fog pops, missing LODs, shadow acne, deprecated APIs (`THREE.Clock`, `PCFSoftShadowMap`), or double-gamma textures against [bug-catalogue-and-materials.md](bug-catalogue-and-materials.md).
-- Raise anchored pins via `studio_create_review` for remaining defects before sign-off.
+- Raise anchored pins via `studio-create_review` for remaining defects before sign-off.
 - Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) into `.meerai/tmp/frames/` when exporting 1080p/4K video via opt-in `ffmpeg`.
 
 ## Verification

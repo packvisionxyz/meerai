@@ -15,7 +15,7 @@ Build deterministic, jitter-free rigid-body physics matching Studio's pure-Rust 
 
 1. Author `.physics.json` worlds under `assets/physics/` using masks and joints from [rapier-patterns.md](rapier-patterns.md).
 2. Preview bodies, colliders, and trajectories inside Studio Preview (`?kind=physics`).
-3. Run `studio_apply_codegen` to keep `src/generated/physics.ts` synchronized with indexed `.physics.json` files.
+3. Run `studio-apply_codegen` to keep `src/generated/physics.ts` synchronized with indexed `.physics.json` files.
 
 ## Verification
 

@@ -675,14 +675,34 @@ impl StudioEngine {
             | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => rx,
         };
         tokio::spawn(async move {
+            let sync_status = |next_status: StudioThreadStatus| {
+                if let Ok(Some(thread)) = engine.store().studio().get_thread(&thread_id)
+                    && thread.status != next_status
+                {
+                    let _ = engine.store().studio().update_thread(
+                        &thread_id,
+                        StudioThreadPatch {
+                            status: Some(next_status),
+                            ..Default::default()
+                        },
+                    );
+                    engine.emit(StudioEvent::ThreadUpdated {
+                        project_id: project_id.clone(),
+                        thread_id: thread_id.clone(),
+                        status: next_status.as_str().to_string(),
+                        title: None,
+                    });
+                }
+            };
             loop {
                 let (ev_sid, event) = tokio::select! {
                     msg = rx.recv() => match msg {
                         Ok(item) => item,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            if engine.registry().session_summary(&session_id).is_none() {
+                            let Some(summary) = engine.registry().session_summary(&session_id) else {
                                 break;
-                            }
+                            };
+                            sync_status(thread_status_from_session(summary.status));
                             continue;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -699,9 +719,10 @@ impl StudioEngine {
                         }
                         Ok(_) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            if engine.registry().session_summary(&session_id).is_none() {
+                            let Some(summary) = engine.registry().session_summary(&session_id) else {
                                 break;
-                            }
+                            };
+                            sync_status(thread_status_from_session(summary.status));
                             continue;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -938,6 +959,16 @@ impl StudioEngine {
                     }
                     _ => {}
                 }
+            }
+            if let Ok(Some(thread)) = engine.store().studio().get_thread(&thread_id)
+                && matches!(
+                    thread.status,
+                    StudioThreadStatus::Running
+                        | StudioThreadStatus::WaitingApproval
+                        | StudioThreadStatus::WaitingQuestion
+                )
+            {
+                sync_status(StudioThreadStatus::Idle);
             }
             engine.unmark_session_forwarded(session_id.as_str());
         });
@@ -1595,9 +1626,37 @@ impl StudioEngine {
                 parsed_scope,
             )
             .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        let thread_id = self
+            .store()
+            .studio()
+            .find_thread_by_session(session_id)
+            .ok()
+            .flatten()
+            .filter(|t| t.project_id == project_id)
+            .map(|t| t.id);
+        if let Some(ref tid) = thread_id
+            && let Some(summary) = self
+                .registry()
+                .session_summary(&SessionId::from_raw(session_id))
+        {
+            let next_status = thread_status_from_session(summary.status);
+            let _ = self.store().studio().update_thread(
+                tid,
+                StudioThreadPatch {
+                    status: Some(next_status),
+                    ..Default::default()
+                },
+            );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: tid.clone(),
+                status: next_status.as_str().to_string(),
+                title: None,
+            });
+        }
         self.emit(StudioEvent::ApprovalResolved {
             project_id: project_id.to_string(),
-            thread_id: None,
+            thread_id,
             session_id: session_id.to_string(),
             request_id: request_id.to_string(),
         });
@@ -1620,9 +1679,37 @@ impl StudioEngine {
                 (!cancel).then_some(answers),
             )
             .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        let thread_id = self
+            .store()
+            .studio()
+            .find_thread_by_session(session_id)
+            .ok()
+            .flatten()
+            .filter(|t| t.project_id == project_id)
+            .map(|t| t.id);
+        if let Some(ref tid) = thread_id
+            && let Some(summary) = self
+                .registry()
+                .session_summary(&SessionId::from_raw(session_id))
+        {
+            let next_status = thread_status_from_session(summary.status);
+            let _ = self.store().studio().update_thread(
+                tid,
+                StudioThreadPatch {
+                    status: Some(next_status),
+                    ..Default::default()
+                },
+            );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: tid.clone(),
+                status: next_status.as_str().to_string(),
+                title: None,
+            });
+        }
         self.emit(StudioEvent::QuestionResolved {
             project_id: project_id.to_string(),
-            thread_id: None,
+            thread_id,
             session_id: session_id.to_string(),
             request_id: request_id.to_string(),
         });
@@ -2198,6 +2285,28 @@ impl StudioEngine {
             return Ok(());
         };
         let _ = self.registry().cancel_turn(&session_id);
+        if let Some(thread) = self
+            .store()
+            .studio()
+            .find_thread_by_session(session_id.as_str())
+            .ok()
+            .flatten()
+            .filter(|t| t.project_id == project_id)
+        {
+            let _ = self.store().studio().update_thread(
+                &thread.id,
+                StudioThreadPatch {
+                    status: Some(StudioThreadStatus::Idle),
+                    ..Default::default()
+                },
+            );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: thread.id,
+                status: StudioThreadStatus::Idle.as_str().to_string(),
+                title: None,
+            });
+        }
         Ok(())
     }
 
@@ -2221,9 +2330,35 @@ impl StudioEngine {
                 parsed_scope,
             )
             .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        let thread_id = self
+            .store()
+            .studio()
+            .find_thread_by_session(session_id.as_str())
+            .ok()
+            .flatten()
+            .filter(|t| t.project_id == project_id)
+            .map(|t| t.id);
+        if let Some(ref tid) = thread_id
+            && let Some(summary) = self.registry().session_summary(&session_id)
+        {
+            let next_status = thread_status_from_session(summary.status);
+            let _ = self.store().studio().update_thread(
+                tid,
+                StudioThreadPatch {
+                    status: Some(next_status),
+                    ..Default::default()
+                },
+            );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: tid.clone(),
+                status: next_status.as_str().to_string(),
+                title: None,
+            });
+        }
         self.emit(StudioEvent::ApprovalResolved {
             project_id: project_id.to_string(),
-            thread_id: None,
+            thread_id,
             session_id: session_id.to_string(),
             request_id: request_id.to_string(),
         });

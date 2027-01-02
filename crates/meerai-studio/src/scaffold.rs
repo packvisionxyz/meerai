@@ -798,7 +798,7 @@ Repository instructions for every agent operating in this workspace (both standa
 ## Code & Communication Style\n\n\
 {style_rules}\n\n\
 ## Working Independently in Agent Mode (`meerai`) vs Studio Mode\n\n\
-- This repository must work standalone in Agent mode without requiring Studio-only tools (`studio_*`).\n\
+- This repository must work standalone in Agent mode without requiring Studio-only tools (`studio-*`).\n\
 - In **Agent mode**, use normal file, shell, test, and MCP tools (project MCP servers live in `.meerai/mcp.json` when configured).\n\
 - In **Studio mode**, Director, Product Manager, workers, and QA reviewers follow this file alongside `CONSTITUTION.md` and track work in `studio/plan.json` and `studio/reviews.json`.\n\
 - Prefer `.meerai/bin/<tool>` when present; otherwise use standard tools on `PATH`.\n\
@@ -815,7 +815,7 @@ Repository instructions for every agent operating in this workspace (both standa
 - `docs/` — Project specs, structure, and worker guides.\n\n\
 ## Prerequisites & Setup\n\n\
 {prerequisites}\n\n\
-For Studio Director setup: call `studio_inspect_environment` to verify host toolchains first. Request missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")`, and give the operator exact install instructions for missing system tools.\n\n\
+For Studio Director setup: call `studio-inspect_environment` to verify host toolchains first. Request missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio-request_permission(kind: \"binary\")`, and give the operator exact install instructions for missing system tools.\n\n\
 ## Common Commands\n\n\
 {commands}\n\n\
 ## Git & Hygiene\n\n\
@@ -936,9 +936,9 @@ External MCPs stay optional; workers build code, Three.js, SVG, shaders, and DSP
     }
     out.push_str(
         "\n## Built-In Tools & Preview\n\n\
-- `studio_validate_shader` — Validates WGSL, GLSL, and `.vfx.json` assets with `naga`.\n\
-- `studio_capture_turntable` — Renders 6-angle turntables into `studio/renders/`.\n\
-- `studio_migrate_project` — Upgrades older Studio projects with a safety checkpoint.\n\
+- `studio-validate_shader` — Validates WGSL, GLSL, and `.vfx.json` assets with `naga`.\n\
+- `studio-capture_turntable` — Renders 6-angle turntables into `studio/renders/`.\n\
+- `studio-migrate_project` — Upgrades older Studio projects with a safety checkpoint.\n\
 - Preview Web App — `/api/studio/projects/<project_id>/preview` (Sound, Effect, 3D Model, 2D/Spine, Tilemap, Scene).\n\
 \n## Modify Workers, Models & MCPs\n\n\
 - **Models & tier defaults:** Project Settings -> Models & Routing.\n\
@@ -946,7 +946,7 @@ External MCPs stay optional; workers build code, Three.js, SVG, shaders, and DSP
 - **MCP servers:** Project Settings -> MCPs & Tools -> Open MCP Vault, or `.meerai/mcp.json`.\n\
 - **Custom role instructions:** `studio/prompts/<role_id>.md` (used for both built-in and custom roles).\n\
 - **Custom roles:** `studio/roles/<role_id>.yml` (`role_id`, `label`, `discipline_group`, `summary`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`). Put instructions in `studio/prompts/<role_id>.md`.\n\
-- **Media endpoints (`studio_generate_media`):** Studio Settings -> Media Providers.\n",
+- **Media endpoints (`studio-generate_media`):** Studio Settings -> Media Providers.\n",
     );
     out
 }
@@ -1029,6 +1029,6 @@ mod tests {
             assert!(text.contains("Emscripten (emcc)"));
             assert!(text.contains("**just**"));
         }
-        assert!(agents.contains("studio_inspect_environment"));
+        assert!(agents.contains("studio-inspect_environment"));
     }
 }

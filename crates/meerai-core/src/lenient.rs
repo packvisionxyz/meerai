@@ -65,6 +65,32 @@ pub fn u32_value<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
 pub fn option_u32_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     option_number(d)
 }
+pub fn option_f64_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    match Option::<Value>::deserialize(deserializer_or_value(d))? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("expected a finite number, got {n}"))),
+        Some(Value::String(text)) => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(Some)
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!("expected a finite number, got '{text}'"))
+            }),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "expected a number, got {other}"
+        ))),
+    }
+}
+
+fn deserializer_or_value<'de, D: Deserializer<'de>>(d: D) -> D {
+    d
+}
 
 fn is_argument_wrapper(key: &str) -> bool {
     matches!(

@@ -1538,6 +1538,11 @@ pub enum StudioSseEvent {
         job_id: String,
         status: String,
     },
+    JobActivityUpdated {
+        project_id: String,
+        job_id: String,
+        status: String,
+    },
     ThreadUpdated {
         project_id: String,
         thread_id: String,
@@ -1648,6 +1653,7 @@ pub enum StudioSseEvent {
         status: String,
     },
     ProvidersUpdated,
+    ResyncRequired,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -56,7 +56,7 @@ Cap automatic retakes at **3 rounds**. Match each failed gate to the targeted pr
 
 ## 5. Packaging, Packed-Alpha Video, and Pivot Table
 
-- **Primary atlas:** Pack lossless PNG atlases (`<= 4096 px`) with `studio_pack_atlas` (padding `2`, extrude `1`). Emit `.sprite.json` with shared `anchor_px` and event markers.
+- **Primary atlas:** Pack lossless PNG atlases (`<= 4096 px`) with `studio-pack_atlas` (padding `2`, extrude `1`). Emit `.sprite.json` with shared `anchor_px` and event markers.
 - **Animated video sprites (optional mobile/large FX):**
   - VP9-alpha WebM for Chromium/Firefox; side-by-side **packed-alpha H.264 MP4** for Safari/iOS WebGL compositing.
   - Closed GOP aligned to loop length. Tiers: `actor 320@24`, `prop 384@12`, `fx 512@30`.
@@ -64,8 +64,8 @@ Cap automatic retakes at **3 rounds**. Match each failed gate to the targeted pr
 
 | Runtime / Format | Pivot / Anchor Convention | Conversion from `anchor_px = (ax, ay)` on `(w, h)` |
 | --- | --- | --- |
-| `studio_pack_atlas` (TexturePacker JSON) | Normalized top-left | `(ax / w, ay / h)` |
-| `studio_pack_atlas` (libGDX `.atlas`) | Bottom-left pixel offsets | `(ax, h - ay)` |
+| `studio-pack_atlas` (TexturePacker JSON) | Normalized top-left | `(ax / w, ay / h)` |
+| `studio-pack_atlas` (libGDX `.atlas`) | Bottom-left pixel offsets | `(ax, h - ay)` |
 | Aseprite JSON | Slice pivot (top-left px) | `(ax, ay)` |
 | Phaser / PixiJS | Normalized top-left | `(ax / w, ay / h)` |
 | Godot 4 `SpriteFrames` / `AnimatedSprite3D` | Center offset | `(ax - w / 2, ay - h / 2)` (flip Y for 3D) |

@@ -95,7 +95,8 @@ fn build_definition_fn(derived: &ToolsetDerive) -> proc_macro2::TokenStream {
                         r#type: "function".to_string(),
                         name: #fn_name.to_string(),
                         description: #description.to_string(),
-                        parameters: #args_struct_ident::json_schema(generator).into(),
+                        parameters: serde_json::to_value(generator.root_schema_for::<#args_struct_ident>())
+                            .unwrap_or_else(|_| serde_json::json!({ "type": "object", "properties": {} })),
                     }
                 }
             } else {
@@ -119,6 +120,7 @@ fn build_definition_fn(derived: &ToolsetDerive) -> proc_macro2::TokenStream {
             let generator = &mut schemars::SchemaGenerator::new(
                 schemars::generate::SchemaSettings::draft07().with(|s| {
                     s.meta_schema = None;
+                    s.inline_subschemas = true;
                 }),
             );
 

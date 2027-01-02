@@ -83,9 +83,11 @@ pub fn build_workspace_toolsets_for_profile(
         read_only,
         tool_profile,
         None,
+        meerai_tools::WebEscalationProfile::Agent,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_workspace_toolsets_for_profile_with_network(
     code_tools: &CodeTools,
     repo_map: &RepoMapToolset,
@@ -94,6 +96,7 @@ pub fn build_workspace_toolsets_for_profile_with_network(
     read_only: bool,
     tool_profile: Option<HubToolProfile>,
     network_policy_resolver: Option<meerai_tools::SharedNetworkPolicyResolver>,
+    web_escalation_profile: meerai_tools::WebEscalationProfile,
 ) -> Vec<Box<dyn Toolset>> {
     let script_runtime = sac.runtime();
     let effective_read_only = read_only
@@ -139,7 +142,7 @@ pub fn build_workspace_toolsets_for_profile_with_network(
             Some(HubToolProfile::Support | HubToolProfile::Readonly)
         );
     if allow_web {
-        let mut web = WebTools::new();
+        let mut web = WebTools::new().with_escalation_profile(web_escalation_profile);
         if let Some(resolver) = network_policy_resolver {
             web = web.with_network_policy_resolver(resolver);
         }
@@ -342,6 +345,7 @@ impl CapabilityToolsToolset {
     fn allowed(&self, fn_name: &str) -> bool {
         if fn_name == "question-ask"
             || fn_name == "hub-request_permission"
+            || fn_name == "hub_worker-load_tool"
             || fn_name == "hub-list_binaries"
             || fn_name == "hub-env_get"
             || fn_name == "hub-env_set"
@@ -635,11 +639,11 @@ fn match_blocked_mcp_script<'a>(
 fn blocked_mcp_script_message(target: &StudioMcpScriptTarget) -> String {
     match target.access {
         StudioMcpScriptAccess::Untrusted => format!(
-            "Blocked: cannot execute MCP script '{}' (`{}`). View/edit/test allowed. Server is untrusted; call `studio_request_permission(kind: \"mcp\", target: \"{}\")`.",
+            "Blocked: cannot execute MCP script '{}' (`{}`). View/edit/test allowed. Server is untrusted; call `studio-request_permission(kind: \"mcp\", target: \"{}\")`.",
             target.entry_path, target.server_name, target.server_name
         ),
         StudioMcpScriptAccess::NotAllowlisted => format!(
-            "Blocked: cannot execute MCP script '{}' (`{}`). View/edit/test allowed. Server is not allowlisted; call `studio_request_permission(kind: \"mcp\", target: \"{}\")`, then `mcp_search`.",
+            "Blocked: cannot execute MCP script '{}' (`{}`). View/edit/test allowed. Server is not allowlisted; call `studio-request_permission(kind: \"mcp\", target: \"{}\")`, then `mcp_search`.",
             target.entry_path, target.server_name, target.server_name
         ),
         StudioMcpScriptAccess::Allowed => format!(
@@ -751,7 +755,7 @@ mod tests {
         )
         .unwrap();
         assert!(blocked_mcp_script_message(untrusted).contains("untrusted"));
-        assert!(blocked_mcp_script_message(untrusted).contains("studio_request_permission"));
+        assert!(blocked_mcp_script_message(untrusted).contains("studio-request_permission"));
 
         let not_allowed =
             match_blocked_mcp_script("bun run tools/mcp/rules/server.ts", &targets).unwrap();

@@ -8,7 +8,8 @@ use crate::tools::{
 };
 
 pub const DEFAULT_FULL_BUDGET_TOKENS: usize = 800;
-pub const DEFAULT_MAX_LOADED_TOOLS: usize = 12;
+pub const DEFAULT_INDEX_BUDGET_CHARS: usize = 8_192;
+pub const DEFAULT_MAX_LOADED_TOOLS: usize = 20;
 pub const DEFAULT_MAX_LOADED_TOKENS: usize = 4_000;
 const INDEX_ENTRY_CHARS: usize = 80;
 const CHARS_PER_TOKEN: usize = 4;
@@ -16,8 +17,15 @@ const LOADER_DESCRIPTION_HEADER: &str =
     "Load the parameter schema for one tool before calling it.\n\nAvailable tools:\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyIndexMode {
+    Auto { full_budget_tokens: usize },
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LazyPolicy {
-    pub full_budget_tokens: usize,
+    pub index_mode: LazyIndexMode,
+    pub index_budget_chars: usize,
     pub max_loaded_tools: usize,
     pub max_loaded_tokens: usize,
 }
@@ -25,7 +33,10 @@ pub struct LazyPolicy {
 impl Default for LazyPolicy {
     fn default() -> Self {
         Self {
-            full_budget_tokens: DEFAULT_FULL_BUDGET_TOKENS,
+            index_mode: LazyIndexMode::Auto {
+                full_budget_tokens: DEFAULT_FULL_BUDGET_TOKENS,
+            },
+            index_budget_chars: DEFAULT_INDEX_BUDGET_CHARS,
             max_loaded_tools: DEFAULT_MAX_LOADED_TOOLS,
             max_loaded_tokens: DEFAULT_MAX_LOADED_TOKENS,
         }
@@ -54,6 +65,15 @@ impl LazyToolset {
         Self::with_policy(inner, loader_name, LazyPolicy::default())
     }
 
+    pub fn always_indexed(inner: Box<dyn Toolset>) -> Self {
+        let loader_name = format!("{}-load_tool", inner.name());
+        let policy = LazyPolicy {
+            index_mode: LazyIndexMode::Always,
+            ..LazyPolicy::default()
+        };
+        Self::with_policy(inner, loader_name, policy)
+    }
+
     pub fn with_policy(
         inner: Box<dyn Toolset>,
         loader_name: impl Into<String>,
@@ -61,7 +81,10 @@ impl LazyToolset {
     ) -> Self {
         let definitions = inner.definition();
         let total: usize = definitions.iter().map(tool_tokens).sum();
-        let indexed = total > policy.full_budget_tokens;
+        let indexed = match policy.index_mode {
+            LazyIndexMode::Always => true,
+            LazyIndexMode::Auto { full_budget_tokens } => total > full_budget_tokens,
+        };
         let cache = OnceLock::new();
         let _ = cache.set(definitions);
         Self {
@@ -113,8 +136,7 @@ impl LazyToolset {
     fn loader_definition(&self, all: &[ToolDefinition]) -> ToolDefinition {
         let budget = self
             .policy
-            .full_budget_tokens
-            .saturating_mul(CHARS_PER_TOKEN)
+            .index_budget_chars
             .saturating_sub(LOADER_DESCRIPTION_HEADER.len());
         let listing = render_index(all, budget);
         ToolDefinition {
@@ -135,38 +157,55 @@ impl LazyToolset {
         }
     }
 
+    fn touch_loaded(&self, fn_name: &str) {
+        if !self.indexed {
+            return;
+        }
+        let mut loaded = self.write_loaded();
+        if let Some(pos) = loaded.order.iter().position(|n| n == fn_name) {
+            let item = loaded.order.remove(pos);
+            loaded.order.push(item);
+        }
+    }
+
     fn load_schema(&self, requested: &str) -> ToolObservation {
         let all = self.all_definitions();
         let Some(definition) = all.iter().find(|item| item.name == requested) else {
             return ToolObservation::error(format!("no tool named '{requested}'"));
         };
         let name = definition.name.clone();
+        let cost = tool_tokens(definition);
         {
-            let loaded = self.read_loaded();
+            let mut loaded = self.write_loaded();
             if loaded.names.contains(&name) {
+                if let Some(pos) = loaded.order.iter().position(|n| n == &name) {
+                    let item = loaded.order.remove(pos);
+                    loaded.order.push(item);
+                }
                 return ToolObservation::success(format!(
                     "Schema for {name} is already loaded. Call it directly."
                 ));
             }
-            if loaded.names.len() >= self.policy.max_loaded_tools {
+            if cost > self.policy.max_loaded_tokens {
                 return ToolObservation::error(format!(
-                    "cannot load {name}: {} schemas are already loaded (limit {}).",
-                    loaded.names.len(),
-                    self.policy.max_loaded_tools
+                    "cannot load {name}: it needs about {cost} tokens (limit {}).",
+                    self.policy.max_loaded_tokens
                 ));
             }
+            while (loaded.names.len() >= self.policy.max_loaded_tools
+                || loaded.tokens + cost > self.policy.max_loaded_tokens)
+                && !loaded.order.is_empty()
+            {
+                let evicted = loaded.order.remove(0);
+                loaded.names.remove(&evicted);
+                if let Some(evicted_def) = all.iter().find(|item| item.name == evicted) {
+                    loaded.tokens = loaded.tokens.saturating_sub(tool_tokens(evicted_def));
+                }
+            }
+            loaded.tokens += cost;
+            loaded.names.insert(name.clone());
+            loaded.order.push(name.clone());
         }
-        let cost = tool_tokens(definition);
-        let mut loaded = self.write_loaded();
-        if loaded.tokens + cost > self.policy.max_loaded_tokens {
-            return ToolObservation::error(format!(
-                "cannot load {name}: it needs about {cost} tokens and {} of {} are already used",
-                loaded.tokens, self.policy.max_loaded_tokens
-            ));
-        }
-        loaded.tokens += cost;
-        loaded.names.insert(name.clone());
-        loaded.order.push(name.clone());
         ToolObservation::success(format!(
             "Loaded {name}. Its parameters are now available; call it directly.\n\n{}",
             serde_json::json!({
@@ -302,6 +341,7 @@ impl Toolset for LazyToolset {
         if self.is_loader(fn_name) {
             return Ok(ToolOutput::from(self.load_from_args(args)));
         }
+        self.touch_loaded(fn_name);
         self.inner.invoke(fn_name, args).await
     }
 
@@ -315,6 +355,7 @@ impl Toolset for LazyToolset {
                 images: Vec::new(),
             });
         }
+        self.touch_loaded(fn_name);
         self.inner.invoke_structured(fn_name, args).await
     }
 
@@ -479,5 +520,40 @@ mod tests {
         assert!(definitions[0].description.contains("fake-tool_0"));
         assert!(lazy.contain("fake-load_tool"));
         assert!(!lazy.contain("fake-tool_0"));
+    }
+
+    #[test]
+    fn always_indexed_lists_many_tools_and_evicts_lru() {
+        let lazy = LazyToolset::with_policy(
+            Box::new(FakeInner::new(60, 20)),
+            "fake-load_tool",
+            LazyPolicy {
+                index_mode: LazyIndexMode::Always,
+                index_budget_chars: DEFAULT_INDEX_BUDGET_CHARS,
+                max_loaded_tools: 2,
+                max_loaded_tokens: 4_000,
+            },
+        );
+        assert!(lazy.is_indexed());
+        let index = &lazy.definition()[0].description;
+        assert!(index.contains("fake-tool_59"));
+        assert!(!index.contains("…more tools available"));
+
+        assert_eq!(
+            lazy.load_schema("fake-tool_0").status,
+            crate::ObservationStatus::Success
+        );
+        assert_eq!(
+            lazy.load_schema("fake-tool_1").status,
+            crate::ObservationStatus::Success
+        );
+        lazy.touch_loaded("fake-tool_0");
+        assert_eq!(
+            lazy.load_schema("fake-tool_2").status,
+            crate::ObservationStatus::Success
+        );
+        assert!(lazy.contain("fake-tool_0"));
+        assert!(!lazy.contain("fake-tool_1"));
+        assert!(lazy.contain("fake-tool_2"));
     }
 }

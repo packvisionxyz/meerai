@@ -813,14 +813,36 @@ impl StudioRepo<'_> {
                 .execute(
                     "UPDATE studio_generation_jobs
                      SET status = ?1, completed_at_ms = ?2
-                     WHERE status = ?3",
+                     WHERE status IN (?3, ?4)",
                     params![
                         StudioJobStatus::Interrupted.as_str(),
                         now,
                         StudioJobStatus::Running.as_str(),
+                        StudioJobStatus::Queued.as_str(),
                     ],
                 )
                 .context("recover interrupted studio_generation_jobs")?;
+            Ok(count)
+        })
+    }
+
+    pub fn recover_interrupted_threads(&self) -> Result<usize> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            let count = tx
+                .execute(
+                    "UPDATE studio_threads
+                     SET status = ?1, updated_at_ms = ?2
+                     WHERE status IN (?3, ?4, ?5)",
+                    params![
+                        StudioThreadStatus::Idle.as_str(),
+                        now,
+                        StudioThreadStatus::Running.as_str(),
+                        StudioThreadStatus::WaitingApproval.as_str(),
+                        StudioThreadStatus::WaitingQuestion.as_str(),
+                    ],
+                )
+                .context("recover interrupted studio_threads")?;
             Ok(count)
         })
     }

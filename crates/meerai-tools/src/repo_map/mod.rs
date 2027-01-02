@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use ignore::WalkBuilder;
-use meerai_core::{ToolError, ToolOutput, ToolRun, async_trait};
-use schemars::JsonSchema as _;
+use meerai_core::{
+    EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
+    ToolRun, Toolset, async_trait,
+};
 
-use crate::code::{CodeTools, failure_run, success_run};
+use crate::code::{CodeTools, definition_for, failure_run, parse_args, success_run};
 use extract::{FileTags, SourceLang, extract_tags};
 use rank::{normalize_rel, rank_files, render_repo_map};
 
@@ -57,15 +59,7 @@ struct RepoMapCache {
     parse_count: usize,
 }
 
-#[derive(Clone, Debug, meerai_macros::Toolset)]
-#[toolset(
-    name = "retrieval",
-    tool(
-        name = "Repo Map",
-        description = "Build an AST-based repository map of symbols ranked by cross-file references within a token budget.",
-        params = RepoMapArgs,
-    )
-)]
+#[derive(Clone, Debug)]
 pub struct RepoMapToolset {
     workspace_root: PathBuf,
     readable_roots: Vec<PathBuf>,
@@ -75,6 +69,7 @@ pub struct RepoMapToolset {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 struct RepoMapArgs {
     #[schemars(
+        range(min = 200, max = 4000),
         description = "Approximate token budget for the rendered repo map (200..=4000, default 1500)."
     )]
     #[serde(
@@ -281,8 +276,42 @@ fn discover_source_files(root: &Path) -> Vec<(PathBuf, String, SourceLang, FileS
 }
 
 #[async_trait]
-impl RetrievalInvoke for RepoMapToolset {
-    async fn repo_map(&self, args: &RepoMapArgs) -> Result<ToolOutput, ToolError> {
-        Ok(self.build_repo_map(args).await.output)
+impl Toolset for RepoMapToolset {
+    fn name(&self) -> String {
+        "retrieval".to_string()
+    }
+
+    fn definition(&self) -> Vec<ToolDefinition> {
+        vec![definition_for::<RepoMapArgs>(
+            "retrieval-repo_map",
+            "Build an AST-based repository map of symbols ranked by cross-file references within a token budget.",
+        )]
+    }
+
+    fn contain(&self, fn_name: &str) -> bool {
+        fn_name == "retrieval-repo_map"
+    }
+
+    fn effect_of(&self, _fn_name: &str) -> EffectClass {
+        EffectClass::Read
+    }
+
+    fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
+        (fn_name == "retrieval-repo_map").then_some(ToolPermissionSpec {
+            action: PermissionAction::Read,
+            resource_arg: None,
+        })
+    }
+
+    fn should_spill_output(&self, _fn_name: &str) -> bool {
+        true
+    }
+
+    async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        if fn_name != "retrieval-repo_map" {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        }
+        let parsed: RepoMapArgs = parse_args(args)?;
+        Ok(self.build_repo_map(&parsed).await.output)
     }
 }

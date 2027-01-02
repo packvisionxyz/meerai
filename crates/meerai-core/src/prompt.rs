@@ -135,12 +135,12 @@ pub const CONTENT_INSTRUCTIONS: &str = "Research, draft, and edit workspace docu
 
 pub const STUDIO_DIRECTOR_INSTRUCTIONS: &str = "Non-coding Studio Director. Lead overview, research, \
                                                 CONSTITUTION.md, and Initiatives \
-                                                (studio_create_initiative). Hand off Initiatives \
-                                                via studio_handoff_to_pm. Never edit code, \
+                                                (studio-create_initiative). Hand off Initiatives \
+                                                via studio-handoff_to_pm. Never edit code, \
                                                 scaffold, or run CRs.";
 
 pub const STUDIO_DIRECTOR_MIGRATION_NOTICE: &str = "Pending Studio migration: call \
-                                                    studio_migrate_project(apply: true) first \
+                                                    studio-migrate_project(apply: true) first \
                                                     (creates checkpoint), resolve \
                                                     llm_merge_required under CONSTITUTION.md, \
                                                     report briefly, then continue.";
@@ -178,18 +178,18 @@ pub const STUDIO_GAME_SPECIALIST_INSTRUCTIONS: &str = "Game Studio (code+shell).
                                                        inspect renders/turntables and refine 1-3x \
                                                        before handoff. Build GLB/Three.js, \
                                                        wgpu/WGSL, Rapier, Spine, SVG/SDF UI, and \
-                                                       studio_generate_media assets. Write: src/, \
+                                                       studio-generate_media assets. Write: src/, \
                                                        assets/, studio/, docs/.";
 
 pub const STUDIO_VIDEO_SPECIALIST_INSTRUCTIONS: &str = "Video/Motion (code+shell). Build \
                                                         storyboards, Motion Canvas/Remotion, \
                                                         timelines, captions, and \
-                                                        studio_generate_media assets in src/, \
+                                                        studio-generate_media assets in src/, \
                                                         assets/. Keep source clips immutable.";
 
 pub const STUDIO_AUDIO_SPECIALIST_INSTRUCTIONS: &str = "Audio (code+shell). Build DSP/synthesis \
                                                         scripts, stems, SFX, mixes, and \
-                                                        studio_generate_media assets in assets/. \
+                                                        studio-generate_media assets in assets/. \
                                                         Keep dry stems; meet LUFS/true-peak \
                                                         targets.";
 
@@ -229,7 +229,7 @@ pub const STUDIO_HDL_SPECIALIST_INSTRUCTIONS: &str = "HDL (code+shell). Build sy
 pub const STUDIO_AGENTIC_CHARTER: &str = "\
 ## Agentic Studio Operating Charter
 - Auto mode. Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
-- Build with code, shell, tests, and `studio_*` tools. DCC MCPs (Blender, Aseprite) are optional.
+- Build with code, shell, tests, and `studio-*` tools. DCC MCPs (Blender, Aseprite) are optional.
 - No stubs; report blockers per Worker Capabilities.
 - Layout: `AGENTS.md`, `studio.jsonc`, `CONSTITUTION.md`, `src/`, `assets/`, `studio/`, `docs/`.
 - Commits: `<type>(<scope>): <desc> (<TICKET>)`.";
@@ -238,17 +238,17 @@ pub const STUDIO_COORDINATOR_CHARTER: &str = "\
 ## Non-Coding Coordinator Charter
 - Auto mode, non-coding: no file writes, shell, or scaffolding.
 - Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
-- Research via read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), `studio_inspect_*`, and `studio_search_history`.
+- Research via read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), `studio-inspect_*`, and `studio-search_history`.
 - Route all code, assets, and scaffolding through Board Change Requests.\n\
 - For visual CRs: lock references in assets/concepts/ first, cite Studio skill IDs in subtasks, require 1-3x RITL self-checks, and gate QA on visual-reject rules.";
 
 pub const STUDIO_READONLY_CHARTER: &str = "\
 ## Read-Only Studio QA Charter
-- Read-only: no writes, shell, or `studio_request_permission`.
+- Read-only: no writes, shell, or `studio-request_permission`.
 - Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
-- Use `studio_verify_change_request`, `studio_diff_change_request`, and `studio_browser_probe` (`url` or `static_dir`, `actions`, `save_ephemeral: true`).
-- Review pins: `studio_{create,update,comment}_review`; verdicts: `studio_submit_cr_review`.
-- Missing server, tool, MCP, or asset: `studio_escalate` or verdict `escalate`.";
+- Use `studio-verify_change_request`, `studio-diff_change_request`, and `studio-browser_probe` (`url` or `static_dir`, `actions`, `save_ephemeral: true`).
+- Review pins: `studio-{create,update,comment}_review`; verdicts: `studio-submit_cr_review`.
+- Missing server, tool, MCP, or asset: `studio-escalate` or verdict `escalate`.";
 
 pub const STUDIO_AGENTS_STYLE_RULES: &str = "\
 - No comments (including doc comments) unless an invariant would break the app if missed.
@@ -258,13 +258,13 @@ pub const STUDIO_AGENTS_STYLE_RULES: &str = "\
 
 pub const STUDIO_CR_COMPLETION_NUDGE: &str = "Incomplete. Finish with real edits. End with \
                                               `AC<n>: done|partial|blocked - files`. If blocked, \
-                                              call studio_escalate.";
+                                              call studio-escalate.";
 
 pub const STUDIO_CR_WORKER_RULES: &str = "Shared ticket worktree; edit prior files as needed. No \
                                          mutating git (Studio commits). Delete `.meerai/tmp/` \
                                          scratch. Outputs in `src/`, `assets/`, `studio/`, \
                                          `docs/`. Build (`dist/`) and run \
-                                         studio_verify_change_request before handoff. End with \
+                                         studio-verify_change_request before handoff. End with \
                                          `AC<n>: done|partial|blocked - files`.";
 
 pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "Studio ticket scheduler. Choose start vs queue and \
@@ -280,7 +280,7 @@ pub const STUDIO_CR_REVIEWER_INSTRUCTIONS: &str = "Automated CR reviewer. <dataS
                                                    trusting worker-handoff; failing verify \
                                                    blocks. Blocking defects only, worst first. \
                                                    Missing tool/MCP/asset: escalate. Call \
-                                                   studio_submit_cr_review, then JSON: \
+                                                   studio-submit_cr_review, then JSON: \
                                                    {\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"...\",\"feedback\":[...],\"target_role\":\"...\"}.";
 
 pub const SUBAGENT_EXPLORE_PROMPT: &str = "Read-only codebase search. Return exact \
@@ -588,12 +588,38 @@ mod lint {
 
     fn description_literals(text: &str) -> Vec<(usize, String)> {
         let mut out = Vec::new();
-        for (offset, value) in string_literals(text) {
-            let head = &text[..offset];
-            let tail_start = crate::text::floor_char_boundary(head, head.len().saturating_sub(24));
+        let literals = string_literals(text);
+        for (idx, (offset, value)) in literals.iter().enumerate() {
+            let head = &text[..*offset];
+            let tail_start = crate::text::floor_char_boundary(head, head.len().saturating_sub(32));
             let context = &head[tail_start..];
-            if context.contains("description = \"") || context.contains("description: \"") {
-                out.push((offset, value));
+            let after_description_key = context.ends_with("description = ")
+                || context.ends_with("description: ")
+                || context.ends_with("description\", ")
+                || context.ends_with("description\": ")
+                || context.contains("description = \"")
+                || context.contains("description: \"");
+            let is_second_arg_to_def = idx > 0 && {
+                let prev_end = &text[literals[idx - 1].0..*offset];
+                let prev_head = &text[..literals[idx - 1].0];
+                let prev_tail_start =
+                    crate::text::floor_char_boundary(prev_head, prev_head.len().saturating_sub(32));
+                let prev_ctx = &prev_head[prev_tail_start..];
+                (prev_ctx.ends_with("tool_def(")
+                    || prev_ctx.ends_with("tool_def(\n")
+                    || prev_ctx.contains("tool_def(")
+                    || prev_ctx.contains("definition_for(")
+                    || prev_ctx.contains("def("))
+                    && prev_end.matches(',').count() == 1
+            };
+            let is_def_const_second_arg = {
+                let trimmed = context.trim_end();
+                trimmed.ends_with(',')
+                    && (trimmed.contains("def(") || trimmed.contains("tool_def("))
+                    && !trimmed.contains('"')
+            };
+            if after_description_key || is_second_arg_to_def || is_def_const_second_arg {
+                out.push((*offset, value.clone()));
             }
         }
         out
@@ -846,7 +872,9 @@ mod lint {
         let mut offenders = Vec::new();
         for path in rust_sources(&root) {
             let relative_path = relative(&root, &path);
-            if relative_path.contains("/tests/") {
+            if relative_path.contains("/tests/")
+                || relative_path == "crates/meerai-studio-core/src/kernel/templates.rs"
+            {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {

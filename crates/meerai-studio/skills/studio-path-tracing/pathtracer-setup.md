@@ -31,4 +31,4 @@ Never call `setScene(scene, camera)` every animation frame—rebuilding the BVH 
 
 - **Fireflies on glossy glass:** Raise `filterGlossyFactor` (`0.2–0.5`) and ensure environment maps have finite HDR maxima.
 - **Black triangles:** Verify outward winding normals and avoid zero-area faces before BVH build.
-- **Never freezing headless capture:** Await `samples >= target` with an explicit frame cap in `studio_browser_probe` or offline render scripts.
+- **Never freezing headless capture:** Await `samples >= target` with an explicit frame cap in `studio-browser_probe` or offline render scripts.

@@ -77,7 +77,7 @@ pub(crate) fn parse_read_args(args: &str) -> Result<ReadFileArgs, ToolError> {
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<ReadFileArgs>(
         name,
-        "Read one file (text, image, video) or batch up to 10 file/range reads via `files`.",
+        "Read one file (text, image, video) or batch up to 10 reads via `files`. Use `code-inspect_video` for custom video ranges/frames.",
     )
 }
 

@@ -13,11 +13,13 @@ class ConstitutionView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.manifest,
+    this.refreshRevision = 0,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final StudioManifestDoc? manifest;
+  final int refreshRevision;
 
   @override
   State<ConstitutionView> createState() => _ConstitutionViewState();
@@ -39,7 +41,8 @@ class _ConstitutionViewState extends State<ConstitutionView> {
   @override
   void didUpdateWidget(covariant ConstitutionView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.projectId != widget.projectId) {
+    if (oldWidget.projectId != widget.projectId ||
+        oldWidget.refreshRevision != widget.refreshRevision) {
       unawaited(_load());
     }
   }

@@ -386,6 +386,16 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   int crDetailRevision = 0;
   int needsReviewRevision = 0;
   int projectRevision = 0;
+  int threadsRevision = 0;
+  int runsRevision = 0;
+  int workspaceRevision = 0;
+  int constitutionRevision = 0;
+  int workersRevision = 0;
+  int mcpRevision = 0;
+  int reviewsRevision = 0;
+  int checkpointsRevision = 0;
+  int evalRunsRevision = 0;
+  int linksRevision = 0;
   final ValueNotifier<int> providersRevision = ValueNotifier<int>(0);
 
   void bumpBoardRevision() {
@@ -412,6 +422,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   int _dirSeq = 0;
   int _previewSeq = 0;
   final CoalescedRefresh _runningJobsRefresh = CoalescedRefresh();
+  final CoalescedRefresh _assetsRefresh = CoalescedRefresh();
+  final CoalescedRefresh _projectsRefresh = CoalescedRefresh();
+  final CoalescedRefresh _workspaceDirRefresh = CoalescedRefresh();
   String assetFilter = '';
   final List<StudioAssetTab> openTabs = [];
   String? activeAssetId;
@@ -626,6 +639,30 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
   }
 
+  void _resyncAll() {
+    boardRevision++;
+    crDetailRevision++;
+    needsReviewRevision++;
+    projectRevision++;
+    threadsRevision++;
+    runsRevision++;
+    workspaceRevision++;
+    constitutionRevision++;
+    workersRevision++;
+    mcpRevision++;
+    reviewsRevision++;
+    checkpointsRevision++;
+    evalRunsRevision++;
+    linksRevision++;
+    providersRevision.value++;
+    unawaited(_reloadProjects());
+    unawaited(_loadActiveManifest());
+    unawaited(refreshProjectRepos());
+    unawaited(_loadAssets());
+    unawaited(refreshRunningJobs());
+    safeNotify();
+  }
+
   void _subscribeSse() {
     final client = _client;
     if (client == null) return;
@@ -634,13 +671,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         .subscribeEvents(
           onOpen: (isReconnect) {
             if (isReconnect && !isDisposed) {
-              boardRevision++;
-              crDetailRevision++;
-              needsReviewRevision++;
-              projectRevision++;
-              providersRevision.value++;
-              unawaited(refreshRunningJobs());
-              safeNotify();
+              _resyncAll();
             }
           },
         )
@@ -657,9 +688,45 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     final data = rawData is Map ? rawData : null;
     final projectId =
         data?['project_id']?.toString() ?? data?['projectId']?.toString();
+    final currentProjectId = activeProject?.id;
+
+    if (type == 'resync_required') {
+      _resyncAll();
+      return;
+    }
+    if (type == 'providers_updated') {
+      providersRevision.value++;
+      safeNotify();
+      return;
+    }
+    if (type == 'mcp_config_updated') {
+      mcpRevision++;
+      projectRevision++;
+      safeNotify();
+      return;
+    }
+    if (type == 'project_updated') {
+      unawaited(_reloadProjects());
+      if (projectId == null ||
+          currentProjectId == null ||
+          projectId == currentProjectId) {
+        projectRevision++;
+        unawaited(_loadActiveManifest());
+        unawaited(refreshProjectRepos());
+      }
+      safeNotify();
+      return;
+    }
+    if (type == 'project_removed') {
+      unawaited(_reloadProjects(removedProjectId: projectId));
+      projectRevision++;
+      safeNotify();
+      return;
+    }
+
     if (projectId != null &&
-        activeProjectId != null &&
-        projectId != activeProjectId) {
+        currentProjectId != null &&
+        projectId != currentProjectId) {
       return;
     }
     switch (type) {
@@ -672,6 +739,11 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         boardRevision++;
         crDetailRevision++;
         needsReviewRevision++;
+        runsRevision++;
+        unawaited(refreshRunningJobs());
+        safeNotify();
+      case 'job_activity_updated':
+        runsRevision++;
         unawaited(refreshRunningJobs());
         safeNotify();
       case 'change_request_updated':
@@ -680,27 +752,63 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         if (status != 'log') {
           boardRevision++;
           needsReviewRevision++;
+          runsRevision++;
+          unawaited(refreshRunningJobs());
         }
+        safeNotify();
+      case 'thread_updated':
+        threadsRevision++;
+        needsReviewRevision++;
         safeNotify();
       case 'approval_requested':
       case 'approval_resolved':
       case 'question_requested':
       case 'question_resolved':
-      case 'thread_updated':
       case 'permission_requested':
       case 'permission_updated':
         needsReviewRevision++;
+        threadsRevision++;
+        boardRevision++;
+        runsRevision++;
         safeNotify();
       case 'asset_indexed':
       case 'asset_removed':
         unawaited(_loadAssets());
-      case 'project_updated':
+      case 'workspace_changed':
+        workspaceRevision++;
+        if (!dirLoading) {
+          unawaited(
+            _workspaceDirRefresh.trigger(
+              () => navigateDir(currentDir, notifyStart: false),
+              shouldContinue: () => !isDisposed,
+            ),
+          );
+        }
+        safeNotify();
+      case 'constitution_updated':
+        constitutionRevision++;
         projectRevision++;
         unawaited(_loadActiveManifest());
-        unawaited(refreshProjectRepos());
         safeNotify();
-      case 'providers_updated':
-        providersRevision.value++;
+      case 'worker_config_updated':
+        workersRevision++;
+        projectRevision++;
+        safeNotify();
+      case 'review_created':
+      case 'review_updated':
+        reviewsRevision++;
+        needsReviewRevision++;
+        safeNotify();
+      case 'checkpoint_created':
+        checkpointsRevision++;
+        workspaceRevision++;
+        safeNotify();
+      case 'eval_run_updated':
+        evalRunsRevision++;
+        safeNotify();
+      case 'project_link_updated':
+        linksRevision++;
+        projectRevision++;
         safeNotify();
     }
   }
@@ -747,8 +855,16 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       final seq = _projectSeq;
       final targetId = activeProjectId;
       await Future.wait([
-        _loadActiveManifest(expectedSeq: seq, expectedProjectId: targetId),
-        _loadAssets(expectedSeq: seq, expectedProjectId: targetId),
+        _loadActiveManifest(
+          expectedSeq: seq,
+          expectedProjectId: targetId,
+          notify: false,
+        ),
+        _loadAssets(
+          expectedSeq: seq,
+          expectedProjectId: targetId,
+          notify: false,
+        ),
         if (targetId != null) navigateDir(currentDir, notifyStart: false),
       ]);
       if (isDisposed || seq != _projectSeq) return;
@@ -798,9 +914,17 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
     safeNotify();
     await Future.wait([
-      _loadActiveManifest(expectedSeq: seq, expectedProjectId: projectId),
+      _loadActiveManifest(
+        expectedSeq: seq,
+        expectedProjectId: projectId,
+        notify: false,
+      ),
       refreshProjectRepos(),
-      _loadAssets(expectedSeq: seq, expectedProjectId: projectId),
+      _loadAssets(
+        expectedSeq: seq,
+        expectedProjectId: projectId,
+        notify: false,
+      ),
       navigateDir('', notifyStart: false),
     ]);
     if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
@@ -1173,14 +1297,56 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     safeNotify();
   }
 
+  Future<void> _reloadProjects({String? removedProjectId}) async {
+    if (_client == null) return;
+    return _projectsRefresh.trigger(
+      () async {
+        final currentClient = _client;
+        if (currentClient == null || isDisposed) return;
+        try {
+          final fetched = await currentClient.listProjects();
+          if (isDisposed) return;
+          projects = fetched;
+          final currentId = activeProjectId;
+          final removedActive =
+              removedProjectId != null && currentId == removedProjectId;
+          if (removedActive ||
+              (currentId != null && !projects.any((p) => p.id == currentId)) ||
+              (currentId == null && projects.isNotEmpty)) {
+            final nextId = projects.isEmpty ? null : projects.first.id;
+            if (nextId == null) {
+              activeProjectId = null;
+              activeManifest = null;
+              assets = const [];
+              runningJobs = const [];
+              openTabs.clear();
+              activeAssetId = null;
+              openFileTabs.clear();
+              activeFilePath = null;
+              _dirtyFilePaths.clear();
+              _resetFileBrowser();
+            } else {
+              await selectProject(nextId);
+              return;
+            }
+          }
+          safeNotify();
+        } catch (_) {}
+      },
+      shouldContinue: () => !isDisposed,
+    );
+  }
+
   Future<void> _loadActiveManifest({
     int? expectedSeq,
     String? expectedProjectId,
+    bool notify = true,
   }) async {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) {
       activeManifest = null;
+      if (notify) safeNotify();
       return;
     }
     final seq = expectedSeq ?? _projectSeq;
@@ -1191,11 +1357,13 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         return;
       }
       activeManifest = manifest;
+      if (notify) safeNotify();
     } catch (_) {
       if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
         return;
       }
       activeManifest = null;
+      if (notify) safeNotify();
     }
   }
 
@@ -1216,11 +1384,18 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         if (currentClient == null || currentProject == null) return;
         try {
           final targetId = currentProject.id;
-          final fetched = await currentClient.listJobs(targetId, limit: 30);
+          final fetched = await currentClient.listJobs(targetId, limit: 100);
           if (isDisposed || activeProjectId != targetId) return;
-          runningJobs = fetched
-              .where((j) => j.status == 'running')
-              .toList(growable: false);
+          final active = fetched
+              .where((j) => j.status == 'running' || j.status == 'queued')
+              .toList();
+          active.sort((a, b) {
+            final aRank = a.status == 'running' ? 0 : 1;
+            final bRank = b.status == 'running' ? 0 : 1;
+            if (aRank != bRank) return aRank.compareTo(bRank);
+            return b.createdAtMs.compareTo(a.createdAtMs);
+          });
+          runningJobs = active;
           safeNotify();
         } catch (_) {}
       },
@@ -1231,26 +1406,40 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   Future<void> _loadAssets({
     int? expectedSeq,
     String? expectedProjectId,
+    bool notify = true,
   }) async {
     final client = _client;
     final project = activeProject;
     if (client == null || project == null) {
       assets = const [];
+      if (notify) safeNotify();
       return;
     }
     final seq = expectedSeq ?? _projectSeq;
     final projectId = expectedProjectId ?? project.id;
-    try {
-      final loaded = await client.listAssets(projectId);
-      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
-        return;
+    Future<void> run() async {
+      final currentClient = _client;
+      if (currentClient == null || isDisposed) return;
+      try {
+        final loaded = await currentClient.listAssets(projectId);
+        if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+          return;
+        }
+        assets = loaded;
+        if (notify) safeNotify();
+      } catch (_) {
+        if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
+          return;
+        }
+        assets = const [];
+        if (notify) safeNotify();
       }
-      assets = loaded;
-    } catch (_) {
-      if (isDisposed || seq != _projectSeq || activeProjectId != projectId) {
-        return;
-      }
-      assets = const [];
     }
+
+    if (expectedSeq != null) {
+      await run();
+      return;
+    }
+    return _assetsRefresh.trigger(run, shouldContinue: () => !isDisposed);
   }
 }

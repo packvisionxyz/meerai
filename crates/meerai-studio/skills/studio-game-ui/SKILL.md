@@ -31,7 +31,7 @@ See [hud-and-touch-layouts.md](hud-and-touch-layouts.md) for genre placements, t
 
 ## Verification
 
-1. Capture desktop (`1280x720`) and mobile (`390x844`) states via `studio_browser_probe` across `title`, `playing`, `paused`, and `gameover` over bright, dark, and busy scenes.
+1. Capture desktop (`1280x720`) and mobile (`390x844`) states via `studio-browser_probe` across `title`, `playing`, `paused`, and `gameover` over bright, dark, and busy scenes.
 2. Inspect inline captures yourself across `1–2` polish rounds to remove overlapping translucent panel seams, clipped badges, or low-contrast floating labels before handoff.
 3. Check zero horizontal overflow, unobstructed center sightlines, touch target sizes, longest-string fit, and color-independent readability.
 4. Report captured screens, polish rounds run, reference links used, and any untested input devices or foldable states.

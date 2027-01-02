@@ -10,26 +10,32 @@ pub(crate) struct InspectVideoArgs {
     pub(crate) path: String,
 
     #[schemars(description = "Start timestamp in seconds (>= 0). Defaults to 0.")]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "meerai_core::lenient::option_f64_value")]
     start_sec: Option<f64>,
 
     #[schemars(description = "End timestamp in seconds (> start_sec). Defaults to duration.")]
-    #[serde(default)]
+    #[serde(default, deserialize_with = "meerai_core::lenient::option_f64_value")]
     end_sec: Option<f64>,
 
-    #[schemars(description = "Maximum number of frames to sample (1-8). Defaults to 6.")]
+    #[schemars(
+        range(min = 1, max = 8),
+        description = "Maximum number of frames to sample (1-8). Defaults to 6."
+    )]
     #[serde(default, deserialize_with = "meerai_core::lenient::option_usize_value")]
     max_frames: Option<usize>,
 
-    #[schemars(description = "Maximum frame width in pixels (256-1280). Defaults to 960.")]
-    #[serde(default)]
+    #[schemars(
+        range(min = 256, max = 1280),
+        description = "Maximum frame width in pixels (256-1280). Defaults to 960."
+    )]
+    #[serde(default, deserialize_with = "meerai_core::lenient::option_u32_value")]
     max_width: Option<u32>,
 }
 
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<InspectVideoArgs>(
         name,
-        "Probe a local video with ffprobe and sample bounded JPEG frames for visual inspection.",
+        "Probe a video with ffprobe and sample JPEG frames for custom time ranges or frame counts.",
     )
 }
 

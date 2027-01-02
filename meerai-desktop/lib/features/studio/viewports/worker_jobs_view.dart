@@ -66,6 +66,10 @@ class WorkerJobsView extends StatefulWidget {
     this.onOpenMcpVault,
     this.showLaunchpad = true,
     this.showJobs = true,
+    this.runsRevision = 0,
+    this.workersRevision = 0,
+    this.mcpRevision = 0,
+    this.providersRevision = 0,
   });
 
   final StudioApiClient? client;
@@ -83,6 +87,10 @@ class WorkerJobsView extends StatefulWidget {
   final VoidCallback? onOpenMcpVault;
   final bool showLaunchpad;
   final bool showJobs;
+  final int runsRevision;
+  final int workersRevision;
+  final int mcpRevision;
+  final int providersRevision;
 
   @override
   State<WorkerJobsView> createState() => _WorkerJobsViewState();
@@ -122,6 +130,17 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
         widget.client != null) {
       _stopJobPolling();
       unawaited(_reload());
+    } else if (widget.client != null &&
+        (oldWidget.workersRevision != widget.workersRevision ||
+            oldWidget.mcpRevision != widget.mcpRevision ||
+            oldWidget.providersRevision != widget.providersRevision ||
+            !identical(oldWidget.client, widget.client))) {
+      unawaited(_reload());
+    } else if (widget.showJobs &&
+        widget.client != null &&
+        widget.initialJobs == null &&
+        oldWidget.runsRevision != widget.runsRevision) {
+      unawaited(_reloadJobsOnly());
     }
   }
 
@@ -192,7 +211,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
       setState(() => _jobs = jobs);
       _syncJobPolling();
     } catch (_) {
-      _stopJobPolling();
+      _syncJobPolling();
     } finally {
       _jobsPollInFlight = false;
     }

@@ -38,4 +38,4 @@ Use Blender only when connected as an optional MCP server (`blender`) or install
 
 ## 4. Post-Export Studio Verification
 
-After exporting to `assets/models/<name>.glb`, run `studio_inspect_3d` and `studio_capture_turntable` so Studio indexes the asset and captures 6 verification angles under `studio/renders/`.
+After exporting to `assets/models/<name>.glb`, run `studio-inspect_3d` and `studio-capture_turntable` so Studio indexes the asset and captures 6 verification angles under `studio/renders/`.

@@ -1676,10 +1676,7 @@ impl StudioEngine {
                 .store()
                 .studio()
                 .delete_subtask_logs(project_id, &cr.id, &subtask.id);
-            let _ = self
-                .store()
-                .studio()
-                .delete_jobs_by_ids(project_id, &work.job_ids);
+            self.delete_jobs_and_emit(project_id, &work.job_ids);
             self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
             let (updated_cr, paused) = self.pause_cr_if_idle(project_id, cr)?;
             self.emit(StudioEvent::ChangeRequestUpdated {
@@ -1726,10 +1723,7 @@ impl StudioEngine {
             .filter(|s| !s.is_empty())
             .unwrap_or("operator");
         let work = self.cleanup_subtask_runtime_work(project_id, &cr.id, &subtask)?;
-        let _ = self
-            .store()
-            .studio()
-            .delete_jobs_by_ids(project_id, &work.job_ids);
+        self.delete_jobs_and_emit(project_id, &work.job_ids);
         self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
         let updated_subtask = self
             .update_cr_subtask(
@@ -1888,47 +1882,34 @@ impl StudioEngine {
         }
         let mut halted_active = false;
         if let Some(next_status) = patch.status {
-            let moving_away_from_active = (prev.status == StudioChangeRequestStatus::InProgress
-                && matches!(
-                    next_status,
-                    StudioChangeRequestStatus::Planned
-                        | StudioChangeRequestStatus::Queued
-                        | StudioChangeRequestStatus::Paused
-                        | StudioChangeRequestStatus::InReview
-                ))
+            let moving_away_from_active = (matches!(
+                prev.status,
+                StudioChangeRequestStatus::InProgress
+                    | StudioChangeRequestStatus::InReview
+                    | StudioChangeRequestStatus::Queued
+            ) && matches!(
+                next_status,
+                StudioChangeRequestStatus::Draft
+                    | StudioChangeRequestStatus::Planned
+                    | StudioChangeRequestStatus::Blocked
+                    | StudioChangeRequestStatus::Paused
+                    | StudioChangeRequestStatus::Cancelled
+                    | StudioChangeRequestStatus::Applied
+            )) || (prev.status
+                == StudioChangeRequestStatus::InProgress
+                && next_status == StudioChangeRequestStatus::InReview)
                 || (prev.status == StudioChangeRequestStatus::InReview
-                    && matches!(
-                        next_status,
-                        StudioChangeRequestStatus::Planned
-                            | StudioChangeRequestStatus::Queued
-                            | StudioChangeRequestStatus::Paused
-                    ));
+                    && next_status == StudioChangeRequestStatus::Queued);
             if moving_away_from_active {
-                let jobs = self.list_cr_jobs(project_id, cr_id)?;
-                for job in jobs {
-                    if matches!(
-                        job.status,
-                        meerai_store::StudioJobStatus::Queued
-                            | meerai_store::StudioJobStatus::Running
-                    ) {
-                        let _ = self.cancel_job(project_id, &job.id);
-                        halted_active = true;
-                    }
-                }
-                let subtasks = self.list_cr_subtasks(project_id, cr_id)?;
-                for st in subtasks {
-                    if st.status == StudioSubtaskStatus::Running {
-                        let _ = self.update_cr_subtask(
-                            project_id,
-                            &st.id,
-                            StudioCrSubtaskPatch {
-                                status: Some(StudioSubtaskStatus::Paused),
-                                ..Default::default()
-                            },
-                        );
-                        halted_active = true;
-                    }
-                }
+                let next_st = if matches!(
+                    next_status,
+                    StudioChangeRequestStatus::Cancelled | StudioChangeRequestStatus::Applied
+                ) {
+                    StudioSubtaskStatus::Cancelled
+                } else {
+                    StudioSubtaskStatus::Paused
+                };
+                halted_active = self.cancel_active_cr_work(project_id, cr_id, next_st)?;
             }
         }
         let updated = self
@@ -3195,16 +3176,29 @@ impl StudioEngine {
             }
         }
         for tid in &unique_threads {
-            if let Ok(Some(thread)) = self.store().studio().get_thread(tid)
-                && let Some(sid) = thread
+            let mut thread_project_id: Option<String> = None;
+            if let Ok(Some(thread)) = self.store().studio().get_thread(tid) {
+                thread_project_id = Some(thread.project_id.clone());
+                if let Some(sid) = thread
                     .session_id
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-            {
-                session_ids.insert(sid.to_string());
+                {
+                    self.unmark_session_forwarded(sid);
+                    session_ids.insert(sid.to_string());
+                }
             }
-            let _ = self.store().studio().delete_thread(tid);
+            if matches!(self.store().studio().delete_thread(tid), Ok(true))
+                && let Some(pid) = thread_project_id
+            {
+                self.emit(StudioEvent::ThreadUpdated {
+                    project_id: pid,
+                    thread_id: tid.clone(),
+                    status: "deleted".to_string(),
+                    title: None,
+                });
+            }
         }
         for sid in session_ids {
             let session_id = meerai_session::SessionId::from_raw(sid);
@@ -4481,10 +4475,7 @@ impl StudioEngine {
             .store()
             .studio()
             .delete_subtask_logs(project_id, cr_id, &subtask.id);
-        let _ = self
-            .store()
-            .studio()
-            .delete_jobs_by_ids(project_id, &job_ids);
+        self.delete_jobs_and_emit(project_id, &job_ids);
         self.cleanup_job_sessions(&st_jobs, &thread_ids);
         let updated_subtask = self
             .update_cr_subtask(
@@ -4696,10 +4687,7 @@ impl StudioEngine {
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
         let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
-        let _ = self
-            .store()
-            .studio()
-            .delete_jobs_by_ids(project_id, &job_ids);
+        self.delete_jobs_and_emit(project_id, &job_ids);
         self.cleanup_job_sessions(&jobs, &thread_ids);
         if let Ok(removed) = self.store_delete_reviews_for_asset(project_id, cr_id)
             && removed > 0
@@ -4713,6 +4701,10 @@ impl StudioEngine {
         if cr.repo_alias.is_none() {
             let _ = self.reindex_project(project_id);
         }
+        self.emit(StudioEvent::WorkspaceChanged {
+            project_id: project_id.to_string(),
+            paths: Vec::new(),
+        });
         self.append_cr_log(
             project_id,
             &updated.id,
@@ -4780,12 +4772,64 @@ impl StudioEngine {
         }
     }
 
-    fn cleanup_cr_records(&self, project_id: &str, cr_id: &str, work: &CrRuntimeWork) {
-        let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
-        let _ = self
+    fn delete_jobs_and_emit(&self, project_id: &str, job_ids: &[String]) {
+        if job_ids.is_empty() {
+            return;
+        }
+        if let Ok(deleted) = self
             .store()
             .studio()
-            .delete_jobs_by_ids(project_id, &work.job_ids);
+            .delete_jobs_by_ids(project_id, job_ids)
+            && deleted > 0
+        {
+            for job_id in job_ids {
+                self.clear_job_activity(job_id);
+                self.emit(StudioEvent::JobUpdated {
+                    project_id: project_id.to_string(),
+                    job_id: job_id.clone(),
+                    status: "deleted".to_string(),
+                });
+            }
+        }
+    }
+
+    fn cancel_active_cr_work(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        next_subtask_status: StudioSubtaskStatus,
+    ) -> Result<bool, StudioError> {
+        let mut halted = false;
+        let jobs = self.list_cr_jobs(project_id, cr_id)?;
+        for job in jobs {
+            if matches!(
+                job.status,
+                meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+            ) {
+                let _ = self.cancel_job(project_id, &job.id);
+                halted = true;
+            }
+        }
+        let subtasks = self.list_cr_subtasks(project_id, cr_id)?;
+        for st in subtasks {
+            if st.status == StudioSubtaskStatus::Running {
+                let _ = self.update_cr_subtask(
+                    project_id,
+                    &st.id,
+                    StudioCrSubtaskPatch {
+                        status: Some(next_subtask_status),
+                        ..Default::default()
+                    },
+                );
+                halted = true;
+            }
+        }
+        Ok(halted)
+    }
+
+    fn cleanup_cr_records(&self, project_id: &str, cr_id: &str, work: &CrRuntimeWork) {
+        let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
+        self.delete_jobs_and_emit(project_id, &work.job_ids);
         self.cleanup_job_sessions(&work.jobs, &work.thread_ids);
         if let Ok(removed) = self.store_delete_reviews_for_asset(project_id, cr_id)
             && removed > 0
@@ -5192,11 +5236,22 @@ impl StudioEngine {
                             project_id,
                             &st.id,
                             StudioCrSubtaskPatch {
-                                status: Some(StudioSubtaskStatus::Running),
-                                handoff_note: clear_handoff,
+                                status: Some(StudioSubtaskStatus::Failed),
+                                handoff_note: Some(Some(
+                                    "Failed to dispatch subtask worker job.".to_string(),
+                                )),
                                 actor: Some("scheduler".to_string()),
                                 ..Default::default()
                             },
+                        );
+                        self.append_cr_log_for_task(
+                            project_id,
+                            &updated.id,
+                            "error",
+                            "scheduler",
+                            format!("Failed to dispatch worker job for subtask '{}'", st.title),
+                            None,
+                            Some(st.id.clone()),
                         );
                     }
                     break;
@@ -5275,7 +5330,7 @@ impl StudioEngine {
         })
     }
 
-    fn mark_stale_job_interrupted(&self, job_id: &str) {
+    fn mark_stale_job_interrupted(&self, project_id: &str, job_id: &str) {
         if let Ok(Some(job)) = self.store().studio().get_job(job_id)
             && matches!(
                 job.status,
@@ -5291,6 +5346,14 @@ impl StudioEngine {
                     ..Default::default()
                 },
             );
+            self.clear_job_activity(job_id);
+            self.emit(StudioEvent::JobUpdated {
+                project_id: project_id.to_string(),
+                job_id: job_id.to_string(),
+                status: meerai_store::StudioJobStatus::Interrupted
+                    .as_str()
+                    .to_string(),
+            });
         }
     }
 
@@ -5343,7 +5406,7 @@ impl StudioEngine {
 
             for st in &orphaned_running {
                 if let Some(jid) = st.job_id.as_deref() {
-                    self.mark_stale_job_interrupted(jid);
+                    self.mark_stale_job_interrupted(project_id, jid);
                 }
                 let _ = self.update_cr_subtask(
                     project_id,
@@ -5440,7 +5503,7 @@ impl StudioEngine {
 
             for st in &orphaned_reviews {
                 if let Some(jid) = st.job_id.as_deref() {
-                    self.mark_stale_job_interrupted(jid);
+                    self.mark_stale_job_interrupted(project_id, jid);
                 }
                 let _ = self.update_cr_subtask(
                     project_id,
@@ -5754,7 +5817,7 @@ impl StudioEngine {
             .unwrap_or_default();
         if !visual_refs.is_empty() {
             prompt_parts.push(format!(
-                "Visual references & baselines (inspect and compare against live builds with studio_compare_renders before approving):\n- {}",
+                "Visual references & baselines (inspect and compare against live builds with studio-compare_renders before approving):\n- {}",
                 visual_refs.join("\n- ")
             ));
         }
@@ -5901,6 +5964,7 @@ impl StudioEngine {
                         .to_string(),
                 ));
             }
+            let _ = self.cancel_active_cr_work(project_id, cr_id, StudioSubtaskStatus::Cancelled);
             let report = meerai_host::worktree::apply_worktree_to_workspace_with_checkpoint_dir(
                 &wt_data_dir,
                 self.data_dir(),
@@ -6067,6 +6131,7 @@ impl StudioEngine {
             .write_ticket_history_summary(project_id, &updated.id)
             .ok();
 
+        let mut workspace_emitted = false;
         if auto_commit && is_git_repo(&root) {
             if let Ok(subtasks) = self.list_cr_subtasks(project_id, cr_id) {
                 for st in subtasks {
@@ -6144,8 +6209,9 @@ impl StudioEngine {
                         );
                         self.emit(StudioEvent::WorkspaceChanged {
                             project_id: project_id.to_string(),
-                            paths: touched_paths,
+                            paths: touched_paths.clone(),
                         });
+                        workspace_emitted = true;
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -6161,6 +6227,12 @@ impl StudioEngine {
             }
         }
 
+        if !workspace_emitted {
+            self.emit(StudioEvent::WorkspaceChanged {
+                project_id: project_id.to_string(),
+                paths: touched_paths,
+            });
+        }
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -6184,6 +6256,7 @@ impl StudioEngine {
             ));
         }
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let _ = self.cancel_active_cr_work(project_id, cr_id, StudioSubtaskStatus::Paused);
         let next_brief = if cr.brief.is_empty() {
             format!("Changes requested:\n- {feedback}")
         } else {
@@ -7970,7 +8043,7 @@ mod tests {
         let review_res = rt
             .block_on(
                 ro_toolset.invoke(
-                    "studio_submit_cr_review",
+                    "studio-submit_cr_review",
                     &serde_json::json!({
                         "change_request_id": cr.id,
                         "verdict": "request_changes",

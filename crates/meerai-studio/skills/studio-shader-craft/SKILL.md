@@ -33,13 +33,13 @@ Author clean, modular, budget-aware shaders and zero-asset procedural VFX across
 
 - When targeting 2D games, Canvas HUDs, or external engines (Godot, Unity, Unreal) without porting custom shaders, render deterministic transparent PNG flipbooks (`4x4`, `6x6`, or `8x8` grids) on a fixed timestep.
 - For pixel-art FX, cool and shrink sparks/slashes across a hot-to-cold palette ramp instead of fading via partial alpha. Align effect spawn time to gameplay contact with `spawnAt = hitAt - impactMs`.
-- Save matching JSON timing metadata (`fps`, `cols`, `rows`, `frameCount`, `loop`) next to each flipbook sheet, or pack individual frames with `studio_pack_atlas`. Use `studio-2d-sprites` for chroma keying, alpha hygiene, and sprite-sheet slicing.
+- Save matching JSON timing metadata (`fps`, `cols`, `rows`, `frameCount`, `loop`) next to each flipbook sheet, or pack individual frames with `studio-pack_atlas`. Use `studio-2d-sprites` for chroma keying, alpha hygiene, and sprite-sheet slicing.
 
 ## Verification
 
-1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run the project build (`bun run build` or `just web`) to catch TSL/WGSL/TypeScript errors.
+1. Validate standalone WGSL/GLSL/VFX assets with `studio-validate_shader` (`naga`-backed) and run the project build (`bun run build` or `just web`) to catch TSL/WGSL/TypeScript errors.
 2. Check shader syntax, uniform naming, division-by-zero and NaN guards (`pow(max(x, 1e-4), p)`/`sqrt(max(x, 0.0))`/safe `normalize`), and loop bounds.
-3. Run a **4-frame time-sweep RITL pass** using `studio_probe_shader` (2x2 time-sweep PNG) or `studio_browser_probe(filmstrip_frames: 4..6)` spanning anticipation, peak impact, and dissipation. Inspect alpha seams, muddy lit particles, z-fighting, distant foliage shimmer, and bloom blowout across `1–2` self-refinement rounds before handoff.
+3. Run a **4-frame time-sweep RITL pass** using `studio-probe_shader` (2x2 time-sweep PNG) or `studio-browser_probe(filmstrip_frames: 4..6)` spanning anticipation, peak impact, and dissipation. Inspect alpha seams, muddy lit particles, z-fighting, distant foliage shimmer, and bloom blowout across `1–2` self-refinement rounds before handoff.
 4. Report validated assets, GPU tier ceilings from [vfx-budgets.md](vfx-budgets.md), refinement passes run, and any unverified target GPUs.
 
 ## References

@@ -20,9 +20,9 @@ Never leave hero surfaces at uniform constant roughness or albedo:
 
 ## 3. Iterative Visual-Reference QA Loop
 
-1. Capture hero, wide, closeup, and overhead frames into `studio/renders/` via `studio_browser_probe` (or `studio_capture_turntable` for mesh specs).
+1. Capture hero, wide, closeup, and overhead frames into `studio/renders/` via `studio-browser_probe` (or `studio-capture_turntable` for mesh specs).
 2. Inspect silhouette separation, horizon contrast, contact shadows, specular roll-off, and color grade against the look brief.
-3. Log concrete visual defects as anchored pins via `studio_create_review` (include camera preset and timestamp).
+3. Log concrete visual defects as anchored pins via `studio-create_review` (include camera preset and timestamp).
 4. Adjust lighting, fog, roughness, or grading curves in small targeted passes and re-capture until every blocker pin clears.
 
 ## 4. Deterministic Offline 4K Frame Export

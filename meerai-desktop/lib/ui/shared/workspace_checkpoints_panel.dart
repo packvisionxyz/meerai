@@ -187,10 +187,12 @@ class WorkspaceCheckpointsPanel extends StatefulWidget {
     super.key,
     required this.adapter,
     this.embedded = false,
+    this.refreshRevision = 0,
   });
 
   final WorkspaceCheckpointsAdapter adapter;
   final bool embedded;
+  final int refreshRevision;
 
   @override
   State<WorkspaceCheckpointsPanel> createState() =>
@@ -222,6 +224,8 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
       _worktreeDiffs.clear();
       _expandedCheckpoints.clear();
       _expandedWorktrees.clear();
+      unawaited(_reload());
+    } else if (oldWidget.refreshRevision != widget.refreshRevision) {
       unawaited(_reload());
     }
   }

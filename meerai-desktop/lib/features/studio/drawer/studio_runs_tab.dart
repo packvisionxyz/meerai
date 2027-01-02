@@ -305,6 +305,7 @@ StudioRunPresentation resolveStudioRunPresentation(
   final statusLower = job.status.trim().toLowerCase();
   final statusTone = switch (statusLower) {
     'failed' => AppTone.destructive,
+    'interrupted' => AppTone.warning,
     'completed' => AppTone.success,
     'running' => AppTone.info,
     _ => AppTone.neutral,
@@ -314,6 +315,7 @@ StudioRunPresentation resolveStudioRunPresentation(
     'queued' => 'Queued',
     'completed' => 'Completed',
     'failed' => 'Failed',
+    'interrupted' => 'Interrupted',
     'cancelled' || 'canceled' => 'Cancelled',
     _ => _titleCase(statusLower).isEmpty ? 'Queued' : _titleCase(statusLower),
   };
@@ -1393,7 +1395,7 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
       setState(() => _jobs = jobs);
       _syncPolling();
     } catch (_) {
-      _stopPolling();
+      _syncPolling();
     } finally {
       _jobsPollInFlight = false;
     }
@@ -1467,7 +1469,11 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
             _StudioRunFilter.active =>
               status == 'queued' || status == 'running',
             _StudioRunFilter.completed => status == 'completed',
-            _StudioRunFilter.failed => status == 'failed',
+            _StudioRunFilter.failed =>
+              status == 'failed' ||
+              status == 'interrupted' ||
+              status == 'cancelled' ||
+              status == 'canceled',
           };
           if (!matchesFilter) return false;
           if (query.isEmpty) return true;
@@ -1493,7 +1499,15 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
         .where((j) => j.status == 'queued' || j.status == 'running')
         .length;
     final completedCount = _jobs.where((j) => j.status == 'completed').length;
-    final failedCount = _jobs.where((j) => j.status == 'failed').length;
+    final failedCount = _jobs
+        .where(
+          (j) =>
+              j.status == 'failed' ||
+              j.status == 'interrupted' ||
+              j.status == 'cancelled' ||
+              j.status == 'canceled',
+        )
+        .length;
     final filtered = _filteredJobs();
     final hasFilters =
         _filter != _StudioRunFilter.all || _searchCtrl.text.trim().isNotEmpty;

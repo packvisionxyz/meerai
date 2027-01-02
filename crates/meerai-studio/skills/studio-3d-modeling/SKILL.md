@@ -12,7 +12,7 @@ Build clean, game-ready and staging-ready 3D meshes across Three.js, Rust `wgpu`
 ## 2. Representation and Reference Lock
 
 - **Reference lock first:** Lock `1–3` concept images or blueprints in `assets/concepts/` (and a 5-color palette) before writing geometry.
-- **Prefer high-level tools over raw vertex arrays:** Default to parametric modeling—headless Blender `bpy` modifiers ([blender-bpy-bridge.md](blender-bpy-bridge.md)), `sculta` CAD CLI (`studio_request_permission(kind: "binary", target: "sculta")` or `bunx sculta-3d`), Three.js `LatheGeometry`/`ExtrudeGeometry`/`TubeGeometry`, or `studio_generate_media(modality: "3d")` remeshed to `.glb`. Avoid hand-typing raw `Vec<Vertex>` triangle buffers for hero or organic assets unless `CONSTITUTION.md` strictly forbids external asset files.
+- **Prefer high-level tools over raw vertex arrays:** Default to parametric modeling—headless Blender `bpy` modifiers ([blender-bpy-bridge.md](blender-bpy-bridge.md)), `sculta` CAD CLI (`studio-request_permission(kind: "binary", target: "sculta")` or `bunx sculta-3d`), Three.js `LatheGeometry`/`ExtrudeGeometry`/`TubeGeometry`, or `studio-generate_media(modality: "3d")` remeshed to `.glb`. Avoid hand-typing raw `Vec<Vertex>` triangle buffers for hero or organic assets unless `CONSTITUTION.md` strictly forbids external asset files.
 
 ## 3. 3-Scale Silhouette and Ground Continuity Grammar
 
@@ -28,20 +28,20 @@ Build clean, game-ready and staging-ready 3D meshes across Three.js, Rust `wgpu`
 3. **Compute normals cleanly:** Recompute smooth or creased normals explicitly; split sharp edges exceeding `35–45 deg` so specular highlights do not pillow.
 4. **Calibrate materials:** Pack PBR materials within calibrated metallic/roughness ranges from [topology-and-pbr.md](topology-and-pbr.md).
 5. **Export deterministically:** Run `bun` scripts with `GLTFExporter` (or `uv run` scripts under `.meerai/tmp/`) into `assets/models/`.
-6. **Reference-image reconstruction:** When rebuilding a 2D concept or photo as procedural Three.js TypeScript, follow the 6-stage quality-gated pipeline in [img2threejs-workflow.md](img2threejs-workflow.md) and inspect both the reference and turntable PNGs with `studio_inspect_image` or `studio_compare_renders`.
+6. **Reference-image reconstruction:** When rebuilding a 2D concept or photo as procedural Three.js TypeScript, follow the 6-stage quality-gated pipeline in [img2threejs-workflow.md](img2threejs-workflow.md) and inspect both the reference and turntable PNGs with `studio-inspect_image` or `studio-compare_renders`.
 7. **Single-GPU queue:** On a single machine, run heavy GPU jobs (renders, bakes, generation) one at a time in a queue.
 
 ## 5. Authoring RITL and Per-Asset Turntable Sign-Off
 
-- Inspect every hero asset in isolation before placing it in the scene using `studio_inspect_3d(render_contact_sheet: true, render_mode: "beauty"|"clay"|"wireframe")` and `studio_capture_turntable`.
-- Compare renders side by side against `assets/concepts/` via `studio_compare_renders`. Fix silhouette, contact, or z-fighting defects first and run `1–3` self-critique refinement passes before opening a CR.
+- Inspect every hero asset in isolation before placing it in the scene using `studio-inspect_3d(render_contact_sheet: true, render_mode: "beauty"|"clay"|"wireframe")` and `studio-capture_turntable`.
+- Compare renders side by side against `assets/concepts/` via `studio-compare_renders`. Fix silhouette, contact, or z-fighting defects first and run `1–3` self-critique refinement passes before opening a CR.
 
 ## Verification
 
-1. Run `studio_inspect_3d` on every exported `.glb`/`.obj`/`.ply`/`.spz` to check triangle counts, geometry health, bounds, normals, and animation clips against budgets.
-2. Run `studio_capture_turntable` with `asset_id` to inspect 6-angle shaded contact sheets (`beauty`, `clay`, `wireframe`) in `studio/renders/`.
+1. Run `studio-inspect_3d` on every exported `.glb`/`.obj`/`.ply`/`.spz` to check triangle counts, geometry health, bounds, normals, and animation clips against budgets.
+2. Run `studio-capture_turntable` with `asset_id` to inspect 6-angle shaded contact sheets (`beauty`, `clay`, `wireframe`) in `studio/renders/`.
 3. Confirm ground contact in code (not by eye alone), bevel catchlights, zero inverted normals or coplanar z-fighting, 3-scale silhouette readability, and continuous background grounding. For screenshot-only reviews, separate visible defects from unverified hypotheses without inventing counts.
-4. Register verified meshes via `studio_apply_codegen` (or Rust `gltf` loader). Report asset provenance, triangle counts, refinement passes, and any contact or LOD gaps.
+4. Register verified meshes via `studio-apply_codegen` (or Rust `gltf` loader). Report asset provenance, triangle counts, refinement passes, and any contact or LOD gaps.
 
 ## References
 

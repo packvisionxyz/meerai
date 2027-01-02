@@ -2,7 +2,7 @@
 
 ## 1. Canvas-Pixel Health Heuristics
 
-When inspecting captured screenshots automatically via Studio's built-in Rust oracle tools (`studio_browser_probe`, `studio_inspect_image`, `studio_compare_renders`, `studio_inspect_3d`, `studio_probe_shader`, `studio_inspect_audio`), check these signals to catch silent rendering and DSP failures:
+When inspecting captured screenshots automatically via Studio's built-in Rust oracle tools (`studio-browser_probe`, `studio-inspect_image`, `studio-compare_renders`, `studio-inspect_3d`, `studio-probe_shader`, `studio-inspect_audio`), check these signals to catch silent rendering and DSP failures:
 
 | Metric | Healthy Range | Failure Signal | Likely Cause |
 | --- | --- | --- | --- |
@@ -43,4 +43,4 @@ Include in the final Change Request handoff note:
 - **Probe:** desktop and mobile screenshot paths under `studio/renders/`, console error count (`0`), failed request count (`0`).
 - **Metrics:** non-bg ratio, luminance mean, entropy, draw calls, triangles, `p50`/`p95`/`p99`/worst frame time, hitch count.
 - **Playtest:** seed, ticks executed, state transitions verified (`title -> playing -> paused -> gameover -> title`), save-corruption check.
-- **Open pins and gaps:** remaining `studio_create_review` items (`0` blockers) and any untested devices or human checks.
+- **Open pins and gaps:** remaining `studio-create_review` items (`0` blockers) and any untested devices or human checks.

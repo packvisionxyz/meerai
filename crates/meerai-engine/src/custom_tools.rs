@@ -107,6 +107,7 @@ impl Toolset for CustomWorkspaceToolset {
                 parameters: tool.parameters.clone().unwrap_or_else(|| {
                     serde_json::json!({
                         "type": "object",
+                        "properties": {},
                         "additionalProperties": true
                     })
                 }),
@@ -120,8 +121,11 @@ impl Toolset for CustomWorkspaceToolset {
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
         match self.find_tool(fn_name).map(|t| t.effect) {
+            Some(CustomToolEffect::Read) => EffectClass::Read,
+            Some(CustomToolEffect::Write) => EffectClass::Write,
+            Some(CustomToolEffect::Execute) => EffectClass::Execute,
             Some(CustomToolEffect::External) => EffectClass::External,
-            _ => EffectClass::Execute,
+            None => EffectClass::Execute,
         }
     }
 

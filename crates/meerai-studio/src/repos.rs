@@ -562,7 +562,9 @@ impl StudioEngine {
                         DirAccessLevel::Read
                     } else if !matches!(
                         tool_profile,
-                        StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                        StudioSessionToolProfile::Readonly
+                            | StudioSessionToolProfile::ReadonlySubagent
+                            | StudioSessionToolProfile::Coordinator
                     ) && repo.access_mode == StudioRepoAccessMode::ReadWrite
                     {
                         DirAccessLevel::ReadWrite
@@ -578,7 +580,9 @@ impl StudioEngine {
                     }
                     if !matches!(
                         tool_profile,
-                        StudioSessionToolProfile::Readonly | StudioSessionToolProfile::Coordinator
+                        StudioSessionToolProfile::Readonly
+                            | StudioSessionToolProfile::ReadonlySubagent
+                            | StudioSessionToolProfile::Coordinator
                     ) && repo.access_mode == StudioRepoAccessMode::ReadWrite
                     {
                         DirAccessLevel::ReadWrite

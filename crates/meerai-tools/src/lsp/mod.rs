@@ -154,6 +154,7 @@ struct GetDiagnosticsArgs {
     #[schemars(
         description = "Path to the source file (workspace-relative or absolute inside workspace)."
     )]
+    #[serde(alias = "file", alias = "file_path")]
     path: String,
 }
 
@@ -557,7 +558,7 @@ impl Toolset for LspToolset {
             LspTool::GetDiagnostics => parse_args::<GetDiagnosticsArgs>(args)
                 .ok()
                 .map(|a| a.path)
-                .or_else(|| alias_field(args, &["path"])),
+                .or_else(|| alias_field(args, &["path", "file", "file_path"])),
         }
     }
 

@@ -9,7 +9,7 @@ Use this skill for site grading, GeoJSON parcels and alignments, structural calc
 
 ## Verification
 
-- Run `studio_inspect_geojson`, `studio_inspect_dxf`, `studio_evaluate_calc_sheet`, and `studio_evaluate_boq` on every generated artifact.
+- Run `studio-inspect_geojson`, `studio-inspect_dxf`, `studio-evaluate_calc_sheet`, and `studio-evaluate_boq` on every generated artifact.
 - Confirm closed polygon rings, explicit CRS/units/datum, utilization `demand / capacity <= 1.0`, and zero unresolved warnings.
 
 ## References

@@ -73,7 +73,8 @@ impl meerai_core::Toolset for SkillToolset {
                         "description": "Optional supporting file name from the skill listing"
                     }
                 },
-                "required": ["id"]
+                "required": ["id"],
+                "additionalProperties": false
             }),
         }]
     }

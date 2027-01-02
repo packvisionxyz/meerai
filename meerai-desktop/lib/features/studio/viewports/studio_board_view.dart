@@ -356,6 +356,8 @@ class StudioBoardView extends StatefulWidget {
     this.projectRepos = const [],
     this.refreshRevision = 0,
     this.detailRefreshRevision = 0,
+    this.runsRevision = 0,
+    this.workersRevision = 0,
     this.onRequestAiEdit,
   });
 
@@ -364,6 +366,8 @@ class StudioBoardView extends StatefulWidget {
   final List<StudioProjectRepoInfo> projectRepos;
   final int refreshRevision;
   final int detailRefreshRevision;
+  final int runsRevision;
+  final int workersRevision;
   final void Function(String prompt, {String? roleId, String? contextLabel})?
   onRequestAiEdit;
 
@@ -682,11 +686,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       _expandedCardIds.clear();
       unawaited(_load());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
+        oldWidget.workersRevision != widget.workersRevision ||
         !identical(oldWidget.client, widget.client)) {
       _detailRefreshNotifier.value++;
       unawaited(_load(silent: true));
     } else if (oldWidget.detailRefreshRevision !=
-        widget.detailRefreshRevision) {
+            widget.detailRefreshRevision ||
+        oldWidget.runsRevision != widget.runsRevision) {
       _detailRefreshNotifier.value++;
     }
   }
@@ -2309,7 +2315,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final showSubtaskArea =
         !isDone && (subtasks.isNotEmpty || _addingSubtaskCrId == cr.id);
     final calloutSubtask = subtasks
-        .where((s) => s.status == 'failed' || s.status == 'running')
+        .where(
+          (s) =>
+              s.status == 'failed' ||
+              s.status == 'running' ||
+              s.status == 'waiting_approval' ||
+              s.status == 'waiting_question',
+        )
         .firstOrNull;
 
     final hasDirtySubtask = subtasks.any(

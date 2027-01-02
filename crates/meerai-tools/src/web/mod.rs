@@ -33,12 +33,21 @@ const SEARCH_ENDPOINTS: [&str; 2] = [
     "https://lite.duckduckgo.com/lite/",
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WebEscalationProfile {
+    #[default]
+    Agent,
+    Hub,
+    Studio,
+}
+
 #[derive(Clone)]
 pub struct WebTools {
     client: Option<Client>,
     allow_private_networks: bool,
     search_endpoints: Vec<String>,
     network_policy_resolver: Option<crate::world::SharedNetworkPolicyResolver>,
+    escalation_profile: WebEscalationProfile,
 }
 
 impl Default for WebTools {
@@ -57,7 +66,13 @@ impl WebTools {
                 .map(|endpoint| endpoint.to_string())
                 .collect(),
             network_policy_resolver: None,
+            escalation_profile: WebEscalationProfile::Agent,
         }
+    }
+
+    pub fn with_escalation_profile(mut self, profile: WebEscalationProfile) -> Self {
+        self.escalation_profile = profile;
+        self
     }
 
     pub fn with_client(mut self, client: Client) -> Self {
@@ -89,12 +104,20 @@ impl WebTools {
         self.network_policy_resolver.is_some()
     }
 
-    pub(super) fn network_escalation_hint(target: &str) -> String {
+    pub(super) fn network_escalation_hint(&self, target: &str) -> String {
         let suggested = meerai_core::network::suggest_network_url_pattern(target)
             .unwrap_or_else(|_| target.to_string());
-        format!(
-            "URL host '{target}' is blocked or inaccessible. If needed to finish the task, escalate: in Studio call studio_request_permission (kind=\"network\", target=\"{suggested}\") or studio_escalate; in Hub call hub-request_permission (kind=\"network\", target=\"{suggested}\", level=\"allow\") or hub-request_network."
-        )
+        match self.escalation_profile {
+            WebEscalationProfile::Agent => format!(
+                "URL host '{target}' is blocked or inaccessible under the current network policy."
+            ),
+            WebEscalationProfile::Hub => format!(
+                "URL host '{target}' is blocked or inaccessible. If needed to finish the task, call hub-request_permission (kind=\"network\", target=\"{suggested}\", level=\"allow\") or hub-request_network."
+            ),
+            WebEscalationProfile::Studio => format!(
+                "URL host '{target}' is blocked or inaccessible. If needed to finish the task, call studio-request_permission (kind=\"network\", target=\"{suggested}\") or studio-escalate."
+            ),
+        }
     }
 
     pub(super) fn with_escalation_hint(&self, run: ToolRun, url: &Url) -> ToolRun {
@@ -102,7 +125,7 @@ impl WebTools {
             return run;
         }
         let target = url.host_str().unwrap_or(url.as_str());
-        crate::code::shell::append_network_hint(run, Self::network_escalation_hint(target))
+        crate::code::shell::append_network_hint(run, self.network_escalation_hint(target))
     }
 
     pub(super) fn check_network_policy(&self, url: &Url, deny_only: bool) -> Option<ToolRun> {
@@ -116,7 +139,7 @@ impl WebTools {
                 failure_run(format!(
                     "Blocked outbound network request to {url}: outbound network egress is disabled by the network policy."
                 )),
-                Self::network_escalation_hint(target),
+                self.network_escalation_hint(target),
             )),
             NetworkPolicy::AllowHosts { allow_groups } => {
                 if deny_only {
@@ -131,7 +154,7 @@ impl WebTools {
                         failure_run(format!(
                             "Blocked outbound network request to {url}: host '{target}' is not in the network allowlist."
                         )),
-                        Self::network_escalation_hint(target),
+                        self.network_escalation_hint(target),
                     ))
                 }
             }
@@ -243,11 +266,11 @@ impl Toolset for WebTools {
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
         match bare_name(fn_name).and_then(WebTool::from_bare_name)? {
             WebTool::Fetch => {
-                let parsed: FetchArgs = serde_json::from_str(args).ok()?;
+                let parsed: FetchArgs = parse_args(args).ok()?;
                 fetch::canonical_url(&parsed.url)
             }
             WebTool::Search => {
-                let parsed: SearchArgs = serde_json::from_str(args).ok()?;
+                let parsed: SearchArgs = parse_args(args).ok()?;
                 Some(parsed.query.trim().to_string())
             }
         }

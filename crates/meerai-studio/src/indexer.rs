@@ -292,11 +292,22 @@ impl StudioEngine {
         }
         let diagnostics_json = serde_json::Value::Array(diags).to_string();
 
-        let asset_id = self
+        let existing = self
             .store()
             .studio()
-            .get_asset_by_path(project_id, rel_str)?
-            .map(|existing| existing.id)
+            .get_asset_by_path(project_id, rel_str)?;
+        if let Some(ref record) = existing
+            && record.kind == kind
+            && record.content_sha256 == sha
+            && record.size_bytes == file_size as i64
+            && record.metadata_json == metadata_json
+            && record.diagnostics_json == diagnostics_json
+            && record.parse_state == parse_state
+        {
+            return Ok(Some(parse_state));
+        }
+        let asset_id = existing
+            .map(|record| record.id)
             .unwrap_or_else(|| deterministic_asset_id(project_id, rel_str));
         let record = self.store().studio().upsert_asset(UpsertStudioAsset {
             id: asset_id,
@@ -432,6 +443,10 @@ impl StudioEngine {
         self.emit(StudioEvent::AssetIndexed {
             project_id: project_id.to_string(),
             asset_id: asset.id.clone(),
+        });
+        self.emit(StudioEvent::WorkspaceChanged {
+            project_id: project_id.to_string(),
+            paths: vec![asset.rel_path.clone()],
         });
         Ok(StudioDocumentData {
             project_id: project_id.to_string(),
@@ -733,6 +748,10 @@ impl StudioEngine {
                 .unwrap_or_default();
             let _ = self.index_single_file(project_id, &written_path, &normalized, &budgets);
         }
+        self.emit(StudioEvent::WorkspaceChanged {
+            project_id: project_id.to_string(),
+            paths: vec![normalized.clone()],
+        });
 
         Ok(StudioTextFile {
             project_id: project.id,
@@ -1558,5 +1577,15 @@ mod tests {
             .expect("gitignored studio render should be indexed");
         assert_eq!(render.parse_state, StudioParseState::Ok);
         assert!(!render.diagnostics_json.contains("budget_max_texture_px"));
+
+        let mut rx = engine.subscribe();
+        let _summary2 = engine.reindex_project(&project.id).unwrap();
+        let mut redundant_indexed = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, crate::engine::StudioEvent::AssetIndexed { .. }) {
+                redundant_indexed += 1;
+            }
+        }
+        assert_eq!(redundant_indexed, 0);
     }
 }

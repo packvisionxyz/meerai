@@ -1328,11 +1328,11 @@ mod tests {
             .with_role_id("critic-qa")
             .with_read_only(true);
         let defs = ro_ts.definition();
-        assert!(defs.iter().any(|d| d.name == "studio_search_history"));
-        assert!(defs.iter().any(|d| d.name == "studio_get_history"));
+        assert!(defs.iter().any(|d| d.name == "studio-search_history"));
+        assert!(defs.iter().any(|d| d.name == "studio-get_history"));
 
         let out = ro_ts
-            .invoke("studio_search_history", r#"{"query":"zenithblue"}"#)
+            .invoke("studio-search_history", r#"{"query":"zenithblue"}"#)
             .await
             .unwrap();
         let ToolOutput::Text(text) = out else {
@@ -1345,7 +1345,7 @@ mod tests {
 
         let doc_out = ro_ts
             .invoke(
-                "studio_get_history",
+                "studio-get_history",
                 &serde_json::json!({ "issue_key": cr_a.issue_key }).to_string(),
             )
             .await

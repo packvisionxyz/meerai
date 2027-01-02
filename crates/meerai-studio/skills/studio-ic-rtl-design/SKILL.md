@@ -10,7 +10,7 @@ Use this skill for synthesizable Verilog/SystemVerilog RTL, self-checking testbe
 
 ## Verification
 
-- Run `studio_inspect_rtl`, `studio_inspect_sdc`, `studio_inspect_vcd`, and `studio_inspect_ic_layout` on generated artifacts.
+- Run `studio-inspect_rtl`, `studio-inspect_sdc`, `studio-inspect_vcd`, and `studio-inspect_ic_layout` on generated artifacts.
 - When approved and installed, run `verilator --lint-only -Wall` and Yosys synthesis frontend checks with zero latch/width warnings.
 
 ## References

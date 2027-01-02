@@ -1,6 +1,6 @@
 # Deterministic Post-Processing Pipelines for Generated Media
 
-Step-by-step deterministic cleanup commands for outputs returned by `studio_generate_media`. Run intermediates inside `.meerai/tmp/`.
+Step-by-step deterministic cleanup commands for outputs returned by `studio-generate_media`. Run intermediates inside `.meerai/tmp/`.
 
 ## 1. Raster Padding Detection and Recenter
 
@@ -90,4 +90,4 @@ For multi-frame character sprite sets, video-to-sprite extraction, border-ring d
 
 - Set `pose_mode: "t-pose"` or `"a-pose"` for humanoid characters destined for skeletal rigging.
 - Format prompts as `[Subject], [Material/Style], [Details], [Setting/Context]` under **800 characters** using 3–5 concrete material/style descriptors. Omit full scenes, camera directions, and abstract aura filler.
-- Verify every exported `.glb` with `studio_inspect_3d` and `studio_capture_turntable`.
+- Verify every exported `.glb` with `studio-inspect_3d` and `studio-capture_turntable`.

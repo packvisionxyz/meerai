@@ -35,8 +35,8 @@ Six-stage, quality-gated pipeline (adapted from `img2threejs`) for reconstructin
 ## Stage 6 — Optimization and Visual Self-Correction
 
 1. Merge static meshes that share a material while keeping animated parts separate.
-2. Export or inspect counts via `studio_inspect_3d` against the asset budget in [topology-and-pbr.md](topology-and-pbr.md).
-3. Render matched angles via `studio_capture_turntable` (or `studio_browser_probe(static_dir: "dist")`).
+2. Export or inspect counts via `studio-inspect_3d` against the asset budget in [topology-and-pbr.md](topology-and-pbr.md).
+3. Render matched angles via `studio-capture_turntable` (or `studio-browser_probe(static_dir: "dist")`).
 4. Visually inspect the reference image alongside the rendered PNGs using `code-read_file`.
 5. Fix identity-defining silhouette or proportion defects first; polish micro-detail and surface wear only after silhouette passes.
 6. Run the checks again after each pass and report remaining visual gaps honestly.

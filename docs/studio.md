@@ -84,12 +84,12 @@ flowchart LR
 
 ### 2.4 Governance, Collaboration & Extensibility
 
-- **Agentic Operating Mode:** Workers default to `approval_mode = "auto"` with `STUDIO_AGENTIC_CHARTER` (`crates/meerai-core/src/prompt.rs`), following `AGENTS.md` + `CONSTITUTION.md` via code, shell (`code-shell`, `sac-*`, `custom-*` in both `Creative` and `Full`), procedural Three.js/SVG/Canvas/WGSL/DSP, and `studio_*` tools. Native sessions load root/subtree `AGENTS.md`; ACP sessions use `resolve_acp_role_prompt` (or `resolve_acp_role_prompt_for_repo` in multi-repo); one-shot prompts get capped excerpts. External DCC MCPs (`blender`, `aseprite`, `comfyui`) are optional. `ask`/`plan` overrides, `tool_profile` denies, path guards, sensitive-file rules, and worker/`project_max_cost_usd` caps remain enforced.
-- **PM Feasibility & Blocked Tickets:** Before `studio_plan_change_request`, `product-manager` checks feasibility, `depends_on`, `owned_paths`, repo readiness (`build_project_readiness_context`), and hard requirements (`information`, `mcp`, `tool`, `asset`, `connection`, `media_provider`, `decision`, `other`). Tickets with open `requirement_blockers` (or targeting `unmapped` / `read_only` repos) stay isolated in `blocked` status; moving them to `queued`/`in_progress` returns `409 Conflict` until resolved (`POST .../blockers/:blocker_id/resolve`). Agents may append blockers, never resolve them.
+- **Agentic Operating Mode:** Workers default to `approval_mode = "auto"` with `STUDIO_AGENTIC_CHARTER` (`crates/meerai-core/src/prompt.rs`), following `AGENTS.md` + `CONSTITUTION.md` via code, shell (`code-shell`, `sac-*`, `custom-*` in both `Creative` and `Full`), procedural Three.js/SVG/Canvas/WGSL/DSP, and `studio-*` tools. Native sessions load root/subtree `AGENTS.md`; ACP sessions use `resolve_acp_role_prompt` (or `resolve_acp_role_prompt_for_repo` in multi-repo); one-shot prompts get capped excerpts. External DCC MCPs (`blender`, `aseprite`, `comfyui`) are optional. `ask`/`plan` overrides, `tool_profile` denies, path guards, sensitive-file rules, and worker/`project_max_cost_usd` caps remain enforced.
+- **PM Feasibility & Blocked Tickets:** Before `studio-plan_change_request`, `product-manager` checks feasibility, `depends_on`, `owned_paths`, repo readiness (`build_project_readiness_context`), and hard requirements (`information`, `mcp`, `tool`, `asset`, `connection`, `media_provider`, `decision`, `other`). Tickets with open `requirement_blockers` (or targeting `unmapped` / `read_only` repos) stay isolated in `blocked` status; moving them to `queued`/`in_progress` returns `409 Conflict` until resolved (`POST .../blockers/:blocker_id/resolve`). Agents may append blockers, never resolve them.
 - **Multi-Thread Chat & Needs Review:** Switching roles on an unstarted thread updates it in place (`PATCH /api/studio/projects/:id/threads/:tid`); on an active session it opens a new thread. Threads survive daemon restarts. Composer exposes live Approval Mode (`Auto`/`Ask`/`Plan`) and Role chips. `ApprovalRequested` / `QuestionAsked` emit SSE frames to inline cards and the **Needs Review** drawer.
 - **Automated Reviewer Loop & Scoped Auto-Commit:**
   - Defaults in `automation_policy_json`: `autonomous`, `auto_commit = true`, `max_review_rounds = 3`, `reviewer_role = "critic-qa"`.
-  - In `autonomous`/`review_only`, AI reviews serialize into one active **In Review** queue per repo (`reviewQueuePosition`), running a `review` subtask with `studio_diff_change_request` and `studio_submit_cr_review` (allowed in `readonly`).
+  - In `autonomous`/`review_only`, AI reviews serialize into one active **In Review** queue per repo (`reviewQueuePosition`), running a `review` subtask with `studio-diff_change_request` and `studio-submit_cr_review` (allowed in `readonly`).
   - `request_changes` checks normalized finding fingerprints for repeated stalls (immediate escalation) or dispatches `fix` up to `max_review_rounds`, then escalates (`escalated`). Untrusted handoffs, diffs, and feedback wrap in `<dataSource:*>` tags. Non-review CR workers are instructed not to run mutating Git commands.
   - `approve` in `autonomous` applies and commits only ticket-touched files (+ `studio/plan.json`, `studio/reviews.json` for primary-repo commits) via an in-memory Git index in `meerai-host::diff::commit_workspace_changes`. Auto-commit runs only on completed applied tickets and project schema migrations.
   - Conventional Commits (`crates/meerai-studio/src/commit.rs`): `StudioCommitRule::RequireScopeAndTicket` (`<type>(<scope>): <description> (<TICKET>)`) for ticket/manual commits; `RequireScope` for system auto-commits. Commit history is derived via `scan_workspace_ticket_commits`, never persisted in board JSON.
@@ -109,7 +109,7 @@ flowchart LR
 
 ### 2.5 Hybrid Execution, Watcher, Git Diff & Real Domain Execution
 
-- **Hybrid CR Execution & 3-Way Worktree Merge:** Tickets support cycle-checked `depends_on` and `owned_paths` globs for `schedule-bulk` / `studio_schedule_backlog`, `orchestrate-todo` / `studio_orchestrate_todo`, and parallel drain up to `MAX_PARALLEL_CRS = 3` (per repo). `execution_mode = auto` resolves to `git_worktree` (`<repo_root>/.meerai/worktrees/<cr_id>`, `git2::merge_file` 3-way merge, `409 Conflict` on overlapping/delete-vs-modify/binary/symlink conflicts) in eligible Git repos, else `checkpoint_direct`. Subtasks within one ticket run sequentially in the shared worktree.
+- **Hybrid CR Execution & 3-Way Worktree Merge:** Tickets support cycle-checked `depends_on` and `owned_paths` globs for `schedule-bulk` / `studio-schedule_backlog`, `orchestrate-todo` / `studio-orchestrate_todo`, and parallel drain up to `MAX_PARALLEL_CRS = 3` (per repo). `execution_mode = auto` resolves to `git_worktree` (`<repo_root>/.meerai/worktrees/<cr_id>`, `git2::merge_file` 3-way merge, `409 Conflict` on overlapping/delete-vs-modify/binary/symlink conflicts) in eligible Git repos, else `checkpoint_direct`. Subtasks within one ticket run sequentially in the shared worktree.
 - **Pin-to-CR Loop:** `POST .../change-requests/from-review/:rid` converts a review pin into a CR carrying `source_review_id`; applying it auto-resolves the pin before staging `studio/reviews.json`.
 - **Debounced File Watcher & Budgets:** Pure-`tokio` watcher (multi-root `<alias>:<rel>`) reindexes added/modified/removed files, checks `manifest.budgets` (`max_asset_bytes`, `max_texture_px`) into `studio_assets.diagnostics_json`, and emits `WorkspaceChanged`.
 - **Working Tree Git `Changes`:** `GET /changes`, `GET /changes/diff`, `POST /changes/stage`, `POST /changes/commit` wrap `meerai_host::diff` with path traversal guards (optional `?repo=<alias>`). `studio_snapshots` link to shared `checkpoint_id` values.
@@ -120,12 +120,12 @@ flowchart LR
 
 `StudioToolset` is lazy-wrapped and module-filtered:
 
-- **Kernel & media/build:** `studio_read_constitution`, `studio_checkpoint_*`, `studio_generate_media` (OpenAI `/images/{generations,edits}`, Gemini `:generateContent`, or procedural fallback), `studio_inspect_3d` (`.glb`/`.obj`/`.ply`/`.spz`, world-space `geometry_health`, optional ephemeral 6-angle contact sheet with `beauty`/`clay`/`wireframe`/`normal`/`depth`), `studio_validate_shader` (`naga` WGSL/GLSL + `.vfx.json`), `studio_probe_shader` (`naga` + optional isolated 2x2 headless time sweep with `temporal_delta`), `studio_inspect_image` (pixel health, dark-block voids, optional `crop`/`grid_overlay` + inline image), `studio_compare_renders` (SSIM/PSNR/palette L1, optional `crop`/`grid_overlay` + 3-panel `REF | ACTUAL | DIFF` sheet), `studio_inspect_audio` (DSP health, 4-band balance, `f0` pitch + 1024-pt 2D log-frequency spectrogram PNG), `studio_inspect_template` (lists starter template files, statuses, contents, and line diffs against the project for LLM-driven migration), `studio_migrate_project` (checks `studio_schema_version` plus starter `template_version` from `crates/meerai-studio/templates/versions.json`; supports `acknowledge_template_version` and `merged_paths` to create a single scoped git commit for Director-merged work; surfaced on project open via `GET /api/studio/projects/{id}/migration` and `POST /api/studio/projects/{id}/migrate`, Studio UI banner, and first Director session turn), `studio_browser_probe` (loopback-only CDP, inline screenshots/contact sheets, `pixel_health`, optional `grid_overlay`, `filmstrip` + onion skin, `capture_audio_ms` live WebAudio tap, `inspectScene()` spatial/HUD audit, `static_dir` guidance injected for all roles), `studio_inspect_video` (ffprobe + bounded JPEGs), `studio_list_snapshots`, `studio_capture_turntable` (6-angle `studio/renders/` + labeled contact sheet), `studio_apply_codegen`, `studio_pack_atlas`, `studio_render_pixel_spec`, `studio_extract_sprite_sheet`. See [studio-multimodal-verification.md](studio-multimodal-verification.md) for oracle thresholds, non-vision guard, Evidence Gate, and caps.
-- **Board, PM & multi-repo:** `studio_list_board` (Initiatives, Epics, CRs), `studio_list_repos`, `studio_create_initiative`, `studio_update_initiative` (Initiative `goals`, `non_goals`, `constraints`), `studio_delete_initiative`, `studio_list_epics`, `studio_create_epic`, `studio_update_epic`, `studio_delete_epic`, `studio_handoff_to_pm` (Director only; creates PM planning thread and stops in Backlog/Planned/Blocked), `studio_update_change_request` (`epic_id`), `studio_control_change_request`, `studio_cancel_change_request` (writes history summary, removes worktree/sessions/logs/pins; refuses applied CRs), `studio_delete_change_request` (permanently deletes CR + active jobs/worktree/sessions/logs/pins), `studio_create_subtask` (optional `role_id`, `prompt_text`, `status`, `depends_on`, `kind`; refuses applied CRs), `studio_control_subtask` (`start`, `pause` → `paused`, `stop` → `cancelled`/`Stopped`, `resume`, `reset`, `cancel` by ID or issue key; `pause`/`stop` keep `job_id` so the session can resume, and parent ticket status stays synced with subtask state), `studio_delete_subtask` (deletes subtask + active jobs/logs/sessions, removes from sibling `depends_on`; refuses applied CRs), `studio_schedule_backlog`, `studio_orchestrate_todo` (PM-owned).
-- **QA & reviews:** `studio_diff_change_request`, `studio_verify_change_request` (auto-runs pre-QA against target repo `verify_commands`), `studio_submit_cr_review` (`approve`, `request_changes`, `escalate`) — all allowed in `readonly`. `studio_list_reviews` (optional `status`) and `studio_comment_review` allowed for all roles; `studio_create_review` allowed in `readonly`; `studio_update_review` restricted to `readonly` reviewers, `product-manager`, `director`, and configured `reviewer_role`.
-- **Director, handoff & escalation:** `studio_plan_change_request`, `studio_assign_worker` (passes `worktree_path`), `studio_check_worker`, `studio_message_worker`, `studio_request_qa`, `studio_publish_deliverable`, `studio_handoff`, `studio_request_permission` (`network`/`binary`/`mcp`, blocked in `readonly`; auto-escalates active CR when `blocking` is `true`, default; non-curated binaries skip install request and escalate as `missing_tool` with `curated: false`, `permissionRequestCreated: false`), `studio_escalate` (sets `InReview`, `verdict: escalated`, creates Blocker pin, skips auto-QA; accepts `category`, `missing_items`, `suggested_fix`; infers CR if omitted).
-- **Inspection, binaries & lazy history:** `studio_list_binaries` (resolution source `project`/`studio_cache`/`system`/`none` and `.meerai/bin/` path), `studio_search_history(query, status?, limit?)` (all profiles incl. `readonly`; searches `studio/history/*.md` and `decision`/`error` rows only; wrapped in `<dataSource:ticket-history>`), `studio_get_history(issue_key)` (reads one `studio/history/<ISSUE_KEY>.md`, 16 KB cap, `<dataSource:ticket-history>`).
-- **Domain inspectors (AEC, EDA, HDL):** `studio_inspect_ifc`, `studio_inspect_dxf`, `studio_inspect_geojson`, `studio_evaluate_calc_sheet`, `studio_evaluate_boq`, `studio_inspect_schematic`, `studio_inspect_spice`, `studio_inspect_pcb`, `studio_inspect_gerber`, `studio_inspect_rtl`, `studio_inspect_vcd`, `studio_inspect_sdc`, `studio_inspect_ic_layout`.
+- **Kernel & media/build:** `studio-read_constitution`, `studio_checkpoint_*`, `studio-generate_media` (OpenAI `/images/{generations,edits}`, Gemini `:generateContent`, or procedural fallback), `studio-inspect_3d` (`.glb`/`.obj`/`.ply`/`.spz`, world-space `geometry_health`, optional ephemeral 6-angle contact sheet with `beauty`/`clay`/`wireframe`/`normal`/`depth`), `studio-validate_shader` (`naga` WGSL/GLSL + `.vfx.json`), `studio-probe_shader` (`naga` + optional isolated 2x2 headless time sweep with `temporal_delta`), `studio-inspect_image` (pixel health, dark-block voids, optional `crop`/`grid_overlay` + inline image), `studio-compare_renders` (SSIM/PSNR/palette L1, optional `crop`/`grid_overlay` + 3-panel `REF | ACTUAL | DIFF` sheet), `studio-inspect_audio` (DSP health, 4-band balance, `f0` pitch + 1024-pt 2D log-frequency spectrogram PNG), `studio-inspect_template` (lists starter template files, statuses, contents, and line diffs against the project for LLM-driven migration), `studio-migrate_project` (checks `studio_schema_version` plus starter `template_version` from `crates/meerai-studio/templates/versions.json`; supports `acknowledge_template_version` and `merged_paths` to create a single scoped git commit for Director-merged work; surfaced on project open via `GET /api/studio/projects/{id}/migration` and `POST /api/studio/projects/{id}/migrate`, Studio UI banner, and first Director session turn), `studio-browser_probe` (loopback-only CDP, inline screenshots/contact sheets, `pixel_health`, optional `grid_overlay`, `filmstrip` + onion skin, `capture_audio_ms` live WebAudio tap, `inspectScene()` spatial/HUD audit, `static_dir` guidance injected for all roles), `studio-inspect_video` (ffprobe + bounded JPEGs), `studio-list_snapshots`, `studio-capture_turntable` (6-angle `studio/renders/` + labeled contact sheet), `studio-apply_codegen`, `studio-pack_atlas`, `studio-render_pixel_spec`, `studio-extract_sprite_sheet`. See [studio-multimodal-verification.md](studio-multimodal-verification.md) for oracle thresholds, non-vision guard, Evidence Gate, and caps.
+- **Board, PM & multi-repo:** `studio-list_board` (Initiatives, Epics, CRs), `studio-list_repos`, `studio-create_initiative`, `studio-update_initiative` (Initiative `goals`, `non_goals`, `constraints`), `studio-delete_initiative`, `studio-list_board`, `studio-create_epic`, `studio-update_epic`, `studio-delete_epic`, `studio-handoff_to_pm` (Director only; creates PM planning thread and stops in Backlog/Planned/Blocked), `studio-update_change_request` (`epic_id`), `studio-control_change_request`, `studio-control_change_request` (writes history summary, removes worktree/sessions/logs/pins; refuses applied CRs), `studio-delete_change_request` (permanently deletes CR + active jobs/worktree/sessions/logs/pins), `studio-create_subtask` (optional `role_id`, `prompt_text`, `status`, `depends_on`, `kind`; refuses applied CRs), `studio-control_subtask` (`start`, `pause` → `paused`, `stop` → `cancelled`/`Stopped`, `resume`, `reset`, `cancel` by ID or issue key; `pause`/`stop` keep `job_id` so the session can resume, and parent ticket status stays synced with subtask state), `studio-delete_subtask` (deletes subtask + active jobs/logs/sessions, removes from sibling `depends_on`; refuses applied CRs), `studio-schedule_backlog`, `studio-orchestrate_todo` (PM-owned).
+- **QA & reviews:** `studio-diff_change_request`, `studio-verify_change_request` (auto-runs pre-QA against target repo `verify_commands`), `studio-submit_cr_review` (`approve`, `request_changes`, `escalate`) — all allowed in `readonly`. `studio-list_reviews` (optional `status`) and `studio-comment_review` allowed for all roles; `studio-create_review` allowed in `readonly`; `studio-update_review` restricted to `readonly` reviewers, `product-manager`, `director`, and configured `reviewer_role`.
+- **Director, handoff & escalation:** `studio-plan_change_request`, `studio-control_subtask` (passes `worktree_path`), `studio-check_worker`, `studio-message_worker`, `studio-request_qa`, `studio-handoff`, `studio-handoff`, `studio-request_permission` (`network`/`binary`/`mcp`, blocked in `readonly`; auto-escalates active CR when `blocking` is `true`, default; non-curated binaries skip install request and escalate as `missing_tool` with `curated: false`, `permissionRequestCreated: false`), `studio-escalate` (sets `InReview`, `verdict: escalated`, creates Blocker pin, skips auto-QA; accepts `category`, `missing_items`, `suggested_fix`; infers CR if omitted).
+- **Inspection, binaries & lazy history:** `studio-list_binaries` (resolution source `project`/`studio_cache`/`system`/`none` and `.meerai/bin/` path), `studio-search_history(query, status?, limit?)` (all profiles incl. `readonly`; searches `studio/history/*.md` and `decision`/`error` rows only; wrapped in `<dataSource:ticket-history>`), `studio-get_history(issue_key)` (reads one `studio/history/<ISSUE_KEY>.md`, 16 KB cap, `<dataSource:ticket-history>`).
+- **Domain inspectors (AEC, EDA, HDL):** `studio-inspect_ifc`, `studio-inspect_dxf`, `studio-inspect_geojson`, `studio-evaluate_calc_sheet`, `studio-evaluate_boq`, `studio-inspect_schematic`, `studio-inspect_spice`, `studio-inspect_pcb`, `studio-inspect_gerber`, `studio-inspect_rtl`, `studio-inspect_vcd`, `studio-inspect_sdc`, `studio-inspect_ic_layout`.
 
 ### 2.7 `/api/studio/*` Endpoints & SSE Events
 
@@ -164,31 +164,31 @@ All roles default to `approval_mode = "auto"` inside the project directory. `coo
 
 Board hierarchy in `studio/plan.json` has 4 levels: **Initiative** (`initiatives[]`; includes `goals`, `non_goals`, `constraints`) → optional **Epic** (`epics[]`; owned by PM) → **Change Request** (`epic_id` optional; inherits Initiative `initiative_id` from Epic when omitted) → **Subtask**.
 
-`readonly` roles have no `code-write_file`, `code-edit_file`, `code-shell`, or custom tools, and read-only memory. They keep the operator's `approval_mode` so reviewers (`critic-qa`, `code-reviewer`, `drc-reviewer`, `signoff-reviewer`) can run `studio_verify_change_request` and `studio_submit_cr_review` without an MCP allowlist; only `plan` mode makes them passive. Worker spend caps (`max_cost_usd`) count all jobs of a role in the project (`attentionReason = budget_exceeded` when exceeded).
+`readonly` roles have no `code-write_file`, `code-edit_file`, `code-shell`, or custom tools, and read-only memory. They keep the operator's `approval_mode` so reviewers (`critic-qa`, `code-reviewer`, `drc-reviewer`, `signoff-reviewer`) can run `studio-verify_change_request` and `studio-submit_cr_review` without an MCP allowlist; only `plan` mode makes them passive. Worker spend caps (`max_cost_usd`) count all jobs of a role in the project (`attentionReason = budget_exceeded` when exceeded).
 
 #### Shared
 
 | Role ID | Profile | Tier & Focus | Optional MCPs / Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
-| `director` | `coordinator` | `director` (overview, strategy, Initiatives) | `context7` | Native-only, non-coding. Owns `CONSTITUTION.md`, Initiatives (`studio_create_initiative`), `studio_migrate_project`, read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), and `studio_handoff_to_pm`. Cannot execute CRs or scaffold directly. |
-| `product-manager` | `coordinator` | `director` (Epics, CRs, orchestration) | None | Native-only, non-coding. Primary auto-scheduler LLM. Receives Initiatives, consults read-only subagents, creates Epics/CRs/subtasks (stops in `Backlog`/`Planned`/`Blocked` for manual start), and orchestrates CR execution (`studio_execute_change_request`, `studio_schedule_backlog`, `studio_orchestrate_todo`, `studio_assign_worker`). |
-| `critic-qa` | `readonly` | `critic` (vision, strict QA) | `playwright` | `studio_browser_probe`, `studio_inspect_{video,3d}`, `studio_validate_shader`, `studio_list_snapshots`, `studio_{create,comment,update}_review` |
+| `director` | `coordinator` | `director` (overview, strategy, Initiatives) | `context7` | Native-only, non-coding. Owns `CONSTITUTION.md`, Initiatives (`studio-create_initiative`), `studio-migrate_project`, read-only subagents (`explore`, `research`, `plan`, `review`, `studio:<role_id>`), and `studio-handoff_to_pm`. Cannot execute CRs or scaffold directly. |
+| `product-manager` | `coordinator` | `director` (Epics, CRs, orchestration) | None | Native-only, non-coding. Primary auto-scheduler LLM. Receives Initiatives, consults read-only subagents, creates Epics/CRs/subtasks (stops in `Backlog`/`Planned`/`Blocked` for manual start), and orchestrates CR execution (`studio-control_change_request`, `studio-schedule_backlog`, `studio-orchestrate_todo`, `studio-control_subtask`). |
+| `critic-qa` | `readonly` | `critic` (vision, strict QA) | `playwright` | `studio-browser_probe`, `studio_inspect_{video,3d}`, `studio-validate_shader`, `studio-list_snapshots`, `studio_{create,comment,update}_review` |
 
 #### Game (`game`)
 
 | Role ID | Profile | Tier & Focus | Optional MCPs / Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
 | `storyteller` | `creative` | `fast`/`director` (narrative) | None | Dialogue/quest JSON in `assets/narrative/` |
-| `artist-2d` | `creative` | `builder` (SVG/Canvas, vision) | `image-gen`, `comfyui`, `pixellab`, `aseprite` (editor) | SVG, Canvas generators, `studio_pack_atlas` |
-| `artist-3d` | `creative` | `builder` (spatial math, Three.js) | `trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender` (editor) | `BufferGeometry`, `GLTFExporter` `.glb`, `studio_capture_turntable` |
-| `tech-artist-3d` | `creative` | `builder` (UVs, LODs) | `blender` (editor) | `studio_inspect_3d`, GLTF/Three.js scripts |
+| `artist-2d` | `creative` | `builder` (SVG/Canvas, vision) | `image-gen`, `comfyui`, `pixellab`, `aseprite` (editor) | SVG, Canvas generators, `studio-pack_atlas` |
+| `artist-3d` | `creative` | `builder` (spatial math, Three.js) | `trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender` (editor) | `BufferGeometry`, `GLTFExporter` `.glb`, `studio-capture_turntable` |
+| `tech-artist-3d` | `creative` | `builder` (UVs, LODs) | `blender` (editor) | `studio-inspect_3d`, GLTF/Three.js scripts |
 | `animator` | `creative` | `builder` (kinematics, state machines) | `blender` (editor) | Three.js animation, Spine JSON, `.animsm.json` |
-| `gfx-vfx` | `creative` | `builder` (shader math) | `comfyui` | WGSL/GLSL, TSL (`*.tsl.ts`), `.vfx.json`, `studio_validate_shader` |
+| `gfx-vfx` | `creative` | `builder` (shader math) | `comfyui` | WGSL/GLSL, TSL (`*.tsl.ts`), `.vfx.json`, `studio-validate_shader` |
 | `audio-designer` | `creative` | `builder`/`fast` | `kokoro`, `elevenlabs`, `stable-audio` | Node/Python WAV synthesis, offline DSP |
 | `level-designer` | `creative` | `builder` (spatial layout, pacing) | None | `.map2d.json`, `.tmj`, `.ldtk`, `.map3d.json` |
 | `ui-designer` | `creative` | `builder` (MSDF Canvas UI) | `image-gen` | Canvas UI `.screen.json`, SVG icons |
 | `physics-engineer` | `full` | `builder` (deterministic math) | None | Rapier 2D/3D `.physics.json` & TS rigs |
-| `gameplay-coder` | `full` | `builder` (TS, Three.js) | `context7` | `src/`, `studio_apply_codegen`, automated tests |
+| `gameplay-coder` | `full` | `builder` (TS, Three.js) | `context7` | `src/`, `studio-apply_codegen`, automated tests |
 
 #### Video & Motion (`video`, `motion`)
 
@@ -207,7 +207,7 @@ Board hierarchy in `studio/plan.json` has 4 levels: **Initiative** (`initiatives
 | --- | --- | --- | --- | --- |
 | `composer` | `creative` | `builder`/`fast` | `ace-step`, `stable-audio`, `suno` | MIDI/ABC, WebAudio/Python synth stems |
 | `foley-artist` | `creative` | `fast`/`builder` | `elevenlabs`, `stable-audio` | Procedural WAV noise/envelope synthesis |
-| `voice-director` | `creative` | `fast`/`director` | `kokoro`, `chatterbox`, `elevenlabs`, `cartesia` | Timed script cues, `studio_generate_media(modality: "tts")` |
+| `voice-director` | `creative` | `fast`/`director` | `kokoro`, `chatterbox`, `elevenlabs`, `cartesia` | Timed script cues, `studio-generate_media(modality: "tts")` |
 | `mixing-engineer` | `creative` | `builder` (DSP, LUFS) | None | Offline WAV bounce, EQ/compressor DSP, LUFS |
 | `podcast-editor` | `creative` | `fast`/`builder` | `whisper` | Non-destructive transcript ripple-cut JSON |
 
@@ -219,7 +219,7 @@ Board hierarchy in `studio/plan.json` has 4 levels: **Initiative** (`initiatives
 | `ui-ux-designer` | `creative` | `builder` (vision, layouts) | `penpot`, `figma` (read/sync) | Artboard JSON, wireframes |
 | `illustrator` | `creative` | `builder` (vision, vector) | `image-gen`, `comfyui` | Procedural SVG illustrations |
 | `icon-smith` | `creative` | `builder` (vector paths) | `image-gen` | Hand-authored SVG icon families |
-| `accessibility-auditor` | `readonly` | `critic` (WCAG AA/AAA, vision) | `playwright` | `studio_browser_probe`, contrast/focus/touch-target audits |
+| `accessibility-auditor` | `readonly` | `critic` (WCAG AA/AAA, vision) | `playwright` | `studio-browser_probe`, contrast/focus/touch-target audits |
 | `design-coder` | `full` | `builder` (Flutter, React, SwiftUI, Compose) | `playwright` | Multi-target token & component codegen |
 
 #### Dev (`dev`)
@@ -228,7 +228,7 @@ Board hierarchy in `studio/plan.json` has 4 levels: **Initiative** (`initiatives
 | --- | --- | --- | --- | --- |
 | `dev` | `full` | `builder` (fullstack, tests) | `context7`, `playwright` | Direct code, shell, test runner |
 | `api-architect` | `full` | `director` (architecture, schemas) | `context7` | OpenAPI/JSON schemas, migrations, specs |
-| `frontend-engineer` | `full` | `builder` (UI, TS/Flutter) | `context7`, `playwright` | UI, tokens, `studio_browser_probe` E2E |
+| `frontend-engineer` | `full` | `builder` (UI, TS/Flutter) | `context7`, `playwright` | UI, tokens, `studio-browser_probe` E2E |
 | `backend-engineer` | `full` | `builder` (APIs, DB, auth) | `context7` | HTTP/RPC APIs, persistence, RBAC, tests |
 | `devops-release` | `full` | `builder` (CI/CD, containers) | `context7` | Docker, CI workflows, release scripts |
 | `prompt-architect` | `creative` | `director`/`builder` | `context7` | Prompt templates, schemas, Arena runs |
@@ -241,7 +241,7 @@ Board hierarchy in `studio/plan.json` has 4 levels: **Initiative** (`initiatives
 
 | Role ID | Profile | Tier & Focus | Optional MCPs / Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
-| `product-stager` | `creative` | `builder` (lighting, PBR) | `blender` (editor), `trellis`, `meshy` | Three.js rigs, colorways, `studio_capture_turntable` |
+| `product-stager` | `creative` | `builder` (lighting, PBR) | `blender` (editor), `trellis`, `meshy` | Three.js rigs, colorways, `studio-capture_turntable` |
 | `comic-letterer` | `creative` | `builder` (vision, layout) | `image-gen`, `comfyui` | SVG panels, gutters, speech balloons |
 | `curriculum-designer` | `creative` | `director`/`fast` | `kokoro`, `elevenlabs` | Markdown lessons, quizzes, slide decks |
 
@@ -253,9 +253,9 @@ Preliminary drafts only; require licensed architect or PE review before construc
 | --- | --- | --- | --- | --- |
 | `architect` | `creative` | `director` (spatial, specs) | `bonsai`, `freecad` (editors), `speckle` | `.ifc`/`.dxf`/`.glb` scripts, `studio_inspect_{ifc,dxf}` |
 | `bim-coordinator` | `full` | `builder` (IFC4, layers) | `bonsai` (editor), `speckle` | `studio_inspect_{ifc,dxf}`, layer/unit checks |
-| `structural-engineer` | `full` | `builder` (loads, sizing) | `freecad` (editor), `speckle` | `.calc.json`, `studio_evaluate_calc_sheet` |
+| `structural-engineer` | `full` | `builder` (loads, sizing) | `freecad` (editor), `speckle` | `.calc.json`, `studio-evaluate_calc_sheet` |
 | `civil-site-engineer` | `full` | `builder` (grading, GIS, drainage) | `qgis`, `freecad` (editors) | `.geojson`, `studio_inspect_{geojson,dxf}` |
-| `quantity-surveyor` | `creative` | `builder` (costing, takeoffs) | `speckle` | `.boq.json`, `studio_evaluate_boq` (`architecture`, `civil`) |
+| `quantity-surveyor` | `creative` | `builder` (costing, takeoffs) | `speckle` | `.boq.json`, `studio-evaluate_boq` (`architecture`, `civil`) |
 | `code-reviewer` | `readonly` | `critic` (units, datums, audit) | None | Read-only AEC inspectors, PE review flags |
 
 #### Home & Interior Design Packs (`home_design`, `interior_design`)
@@ -281,8 +281,8 @@ Preliminary drafts only; require simulation, formal, STA, DRC, and LVS signoff b
 
 | Role ID | Profile | Tier & Focus | Optional MCPs / Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
-| `rtl-architect` | `full` | `director` (SV, CDC) | `verilator`, `yosys` | Synthesizable `.sv`/`.v`, `studio_inspect_rtl` |
-| `verification-engineer` | `full` | `builder` (testbenches, asserts) | `verilator` | Testbenches, `.vcd`, `studio_inspect_vcd` |
+| `rtl-architect` | `full` | `director` (SV, CDC) | `verilator`, `yosys` | Synthesizable `.sv`/`.v`, `studio-inspect_rtl` |
+| `verification-engineer` | `full` | `builder` (testbenches, asserts) | `verilator` | Testbenches, `.vcd`, `studio-inspect_vcd` |
 | `physical-design-engineer` | `full` | `builder` (SDC, floorplan) | `openlane`, `klayout` (editor), `yosys` | `.sdc`, `.def`/`.lef`, `studio_inspect_{sdc,ic_layout}` |
 | `signoff-reviewer` | `readonly` | `critic` (lint, CDC, STA) | None | Read-only HDL inspectors, signoff flags |
 
@@ -333,7 +333,7 @@ max_cost_usd: 2.5
 - Project ceiling: `project_max_cost_usd` in **Project Settings → Governance / Budgets**.
 - Keep reviewers on `auto` so verdicts/verify calls do not wait on approval.
 
-#### E. Media Provider Endpoints (`studio_generate_media`)
+#### E. Media Provider Endpoints (`studio-generate_media`)
 Configure OpenAI-compatible or HTTP endpoints under **Studio Settings → Media Providers** for `image`, `3d`, `audio`, `tts`, `video`, or `stt` (outputs to `assets/generated/`).
 
 #### F. Network Policy, Standalone Binaries & Prompt Blocks
@@ -349,7 +349,7 @@ Default network policy is trusted-host `allowlist` (curated presets incl. Google
 | `rg` | `.meerai/bin/rg` | slow recursive `grep` | `github.com` |
 | `just` | `.meerai/bin/just` | `make` | `github.com` |
 
-Injected **Project Runtime & Tools** / **Worker Capabilities** prompt blocks include: `.meerai/tmp/` scratch dir (`TMPDIR`/`TEMP`/`TMP`), network policy + `studio_browser_probe(static_dir: "dist")` hint under `deny`/`allowlist`, browser probe availability for all roles, review-pin tool scope, resolved binary paths, media provider modalities, and allowlisted MCPs.
+Injected **Project Runtime & Tools** / **Worker Capabilities** prompt blocks include: `.meerai/tmp/` scratch dir (`TMPDIR`/`TEMP`/`TMP`), network policy + `studio-browser_probe(static_dir: "dist")` hint under `deny`/`allowlist`, browser probe availability for all roles, review-pin tool scope, resolved binary paths, media provider modalities, and allowlisted MCPs.
 
 ### 3.5 Built-In Studio Craft Skills
 
@@ -464,14 +464,14 @@ Absolute paths live only in SQLite. Unbound manifest aliases appear as **Unmappe
 - **Per-repo `AGENTS.md` & verify commands:** Native workers load only the target repo's `AGENTS.md` (+ primary `CONSTITUTION.md` for shared product invariants) and run only that repo's `verify_commands`. ACP workers inject target `AGENTS.md` via `resolve_acp_role_prompt_for_repo` / `resolve_*_role_prompt_for_repo`.
 - **Custom role `repo_scope`:** Optional `repo_scope: [<alias>, ...]` on `StudioCustomRoleSpec` (`studio/roles/<role_id>.yml`) restricts writable repos (upstream `depends_on` stay read-only).
 - **PM readiness:** `build_project_readiness_context` exposes repo status (`alias`, `issue_key_prefix`, `bound | unmapped`, `access_mode`, `is_git_repo`, `depends_on`, `AGENTS.md` presence). Tickets targeting `unmapped` or `read_only` repos stay `blocked` until resolved.
-- **QA & inspection:** `studio_diff_change_request` and `studio_verify_change_request` run against the ticket's single target repo. Inspect mounts with `studio_list_repos`.
+- **QA & inspection:** `studio-diff_change_request` and `studio-verify_change_request` run against the ticket's single target repo. Inspect mounts with `studio-list_repos`.
 
 ### 4.5 Implementation Summary (Multi-Repo Phases 1–4)
 
 | Phase | Delivered |
 | --- | --- |
 | **1 — Model & Policy** | SQLite `v25.sql`, `StudioManifest.repositories`, `StudioSessionPolicy.extra_roots`, per-repo `AGENTS.md`, `GET/PUT/DELETE /repos`, Settings → Repositories, multi-root `Files`, PM readiness. |
-| **2 — Tickets & Watcher** | `repoAlias` + `repoIssueNumbers` in `studio/plan.json`, independent numbering, per-repo commit lookup, `*_in_repo` Changes/Checkpoints, multi-root watcher (`<alias>:<rel>`), `?repo=<alias>`, `studio_list_repos`, Board/Changes filters. |
+| **2 — Tickets & Watcher** | `repoAlias` + `repoIssueNumbers` in `studio/plan.json`, independent numbering, per-repo commit lookup, `*_in_repo` Changes/Checkpoints, multi-root watcher (`<alias>:<rel>`), `?repo=<alias>`, `studio-list_repos`, Board/Changes filters. |
 | **3 — Execution & Isolation** | Per-repo `MAX_PARALLEL_CRS`, `owned_paths`, `In Review` queue; global `unmet_cr_dependencies`; per-repo `cwd`/worktree/checkpoints/commits; `resolve_*_role_prompt_for_repo`; target-repo `verify_commands`. |
 | **4 — Graph & `repo_scope`** | `GET /repos/graph` with upstream impact warnings; optional `repo_scope` on `StudioCustomRoleSpec`. |
 
@@ -544,7 +544,7 @@ CREATE INDEX studio_jobs_by_cr ON studio_generation_jobs(project_id, cr_id, crea
 - Sources: `studio_cr_log_fts` (local logs) + `studio_history_docs` / `studio_history_docs_fts` (rebuildable cache scanned from `studio/history/*.md` on project open and watcher events). Queries sanitized via `fts_match_query` (`meerai-store/src/memory.rs`).
 - **API:** `GET /api/studio/projects/{id}/history/search?q=&status=&limit=` (default 20, max 50; snippet max 240 chars; `source`: `summary` or `log`) and `GET /api/studio/projects/{id}/history/{issueKey}` (64 KB capped; `404` if missing).
 - **Desktop:** Ticket search in Activity & Logs; project history search in Studio search dialog (excluded from `Cmd+Option+F` asset search).
-- **Worker tools (all profiles incl. `readonly`):** `studio_search_history` (log hits restricted to `decision` and `error` only) and `studio_get_history` (capped at 16 KB). Results wrap in `<dataSource:ticket-history>` tags and are labeled as historical data, not instructions.
+- **Worker tools (all profiles incl. `readonly`):** `studio-search_history` (log hits restricted to `decision` and `error` only) and `studio-get_history` (capped at 16 KB). Results wrap in `<dataSource:ticket-history>` tags and are labeled as historical data, not instructions.
 
 ### 5.6 Storage Matrix, Invariants & Settled Decisions
 
@@ -576,7 +576,7 @@ Settled implementation decisions:
 | 3 | Default `retentionDaysInfo`? | Off (`NULL`); configurable 1–3650 days in Project Settings → Budgets & Modules → Log Retention. |
 | 4 | Stop writing `params_json.logs`? | Deferred; `Worker Runs` (`studio_runs_tab.dart`) still reads it. |
 | 5 | Per-role switch for worker history? | Not needed; tools are read-only, capped, and filter out routine logs. |
-| 6 | Summary size cap? | 64 KB for files/API; 16 KB for worker `studio_get_history`. |
+| 6 | Summary size cap? | 64 KB for files/API; 16 KB for worker `studio-get_history`. |
 
 ## 6. Desktop UI/UX Architecture
 
@@ -650,7 +650,7 @@ All **Kernel Phases 1–9**, **Studio v2 Phases 1–4** (`R1`–`R24`, `AC-1`–
 - **Honest process boundaries:** Playtest/preview processes, embedded PTY, and external ACP workers inherit host OS policy and are **not** sandboxed by `PolicyEngine` ([threat-model.md](threat-model.md)). Attached root paths and access modes for external ACP workers are explicitly disclosed in logs/UI.
 - **Safe asset serving, writes & history:** Canonical path containment, symlink escape rejection, sensitive-file denial, `CSP: default-src 'none'`, `base_sha256` locking, atomic temp-file writes, parser resource limits. Ticket history summaries are redacted, never include raw logs, and return to workers wrapped in `<dataSource:ticket-history>` as untrusted data, not instructions.
 - **No silent approval deadlocks:** Every `Ask` approval or question surfaces in Needs Review.
-- **Loopback-only CDP probe (`studio_browser_probe`):** Accepts only loopback `http://127.0.0.1|localhost|[::1]:<port>` URLs (no credentials, remote, or `file:` schemes) or workspace-contained `static_dir` (`GET`/`HEAD` only on ephemeral `127.0.0.1` port, shutdown on exit). Disposable temp Chrome profile killed on drop. Supports ordered `actions` (`click`, `tap`, `key`, `wait`, `set_camera`, `step`, `eval`), `device_scale_factor`, `mobile`, `burst_frames`, and `measure_frame_times_ms` (`p99`/hitch grading in `meerai-studio-core::qa`). `save_snapshots=true` (`studio/renders/`) is blocked in `readonly`; `readonly` may use `save_ephemeral=true` (`.meerai/tmp/qa_probe/`). Managed `chrome-headless-shell` download is opt-in over HTTPS with archive path-escape checks.
+- **Loopback-only CDP probe (`studio-browser_probe`):** Accepts only loopback `http://127.0.0.1|localhost|[::1]:<port>` URLs (no credentials, remote, or `file:` schemes) or workspace-contained `static_dir` (`GET`/`HEAD` only on ephemeral `127.0.0.1` port, shutdown on exit). Disposable temp Chrome profile killed on drop. Supports ordered `actions` (`click`, `tap`, `key`, `wait`, `set_camera`, `step`, `eval`), `device_scale_factor`, `mobile`, `burst_frames`, and `measure_frame_times_ms` (`p99`/hitch grading in `meerai-studio-core::qa`). `save_snapshots=true` (`studio/renders/`) is blocked in `readonly`; `readonly` may use `save_ephemeral=true` (`.meerai/tmp/qa_probe/`). Managed `chrome-headless-shell` download is opt-in over HTTPS with archive path-escape checks.
 
 ### Non-Goals
 - Multi-user hosted SaaS, cloud sync, or team accounts.

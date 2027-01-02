@@ -353,7 +353,9 @@ async fn list_tools(
             server: server.name.clone(),
             description: screen_description(tool.description.as_deref().unwrap_or_default()),
             name: tool.name,
-            schema: serde_json::Value::Object(tool.input_schema),
+            schema: meerai_core::normalize_tool_schema(serde_json::Value::Object(
+                tool.input_schema,
+            )),
             read_only,
         });
     }

@@ -245,7 +245,7 @@ impl meerai_core::Toolset for LoopToolset {
                         "items": {
                             "type": "array",
                             "description": "Ordered work items",
-                            "minItems": 3,
+                            "minItems": 1,
                             "maxItems": 8,
                             "items": {
                                 "type": "object",
@@ -267,7 +267,8 @@ impl meerai_core::Toolset for LoopToolset {
                             }
                         }
                     },
-                    "required": ["objective", "items"]
+                    "required": ["objective", "items"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -290,7 +291,8 @@ impl meerai_core::Toolset for LoopToolset {
                             "description": "The observation that would confirm the action"
                         }
                     },
-                    "required": ["action"]
+                    "required": ["action"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -310,7 +312,8 @@ impl meerai_core::Toolset for LoopToolset {
                             "description": "Raw evidence, not a summary"
                         }
                     },
-                    "required": ["observation"]
+                    "required": ["observation"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -336,14 +339,16 @@ impl meerai_core::Toolset for LoopToolset {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "text": { "type": "string" },
-                                    "expect": { "type": "string" }
+                                    "text": { "type": "string", "description": "One action" },
+                                    "expect": { "type": "string", "description": "One observable result" }
                                 },
-                                "required": ["text"]
+                                "required": ["text"],
+                                "additionalProperties": false
                             }
                         }
                     },
-                    "required": ["status"]
+                    "required": ["status"],
+                    "additionalProperties": false
                 }),
             },
             ToolDefinition {
@@ -355,7 +360,8 @@ impl meerai_core::Toolset for LoopToolset {
                         .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
-                    "properties": {}
+                    "properties": {},
+                    "additionalProperties": false
                 }),
             },
         ]

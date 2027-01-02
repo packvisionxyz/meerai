@@ -5222,15 +5222,24 @@ async fn dispatch_patch(
 
 fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<RespBody> {
     let mut studio_rx = mount.engine.subscribe();
-    let mut registry_rx = match mount.registry.subscribe(None) {
-        meerai_host::SubscribeResult::Replay { rx, .. }
-        | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => Some(rx),
+    let (mut registry_rx, registry_needs_resync) = match mount.registry.subscribe(None) {
+        meerai_host::SubscribeResult::Replay { rx, .. } => (Some(rx), false),
+        meerai_host::SubscribeResult::ResyncRequired { rx, .. } => (Some(rx), true),
     };
     let mut stop_rx: watch::Receiver<bool> = state.shutdown_rx.clone();
     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(SSE_CHANNEL_CAPACITY);
     let mut seq = 0u64;
 
     tokio::spawn(async move {
+        if registry_needs_resync
+            && let Ok(json) = serde_json::to_string(&StudioSseEvent::ProvidersUpdated)
+        {
+            seq += 1;
+            let frame = format!("id: {seq}\ndata: {json}\n\n");
+            if tx.send(Ok(Frame::data(Bytes::from(frame)))).await.is_err() {
+                return;
+            }
+        }
         let mut keepalive = tokio::time::interval(SSE_KEEPALIVE_INTERVAL);
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -5250,8 +5259,11 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                 reg_ev = async {
                     match registry_rx.as_mut() {
                         Some(rx) => match rx.recv().await {
-                            Ok(ev) => Some(ev),
-                            Err(broadcast::error::RecvError::Lagged(_)) => None,
+                            Ok(ev) => Some(matches!(
+                                ev.kind,
+                                meerai_host::RegistryEventKind::ProvidersUpdated
+                            )),
+                            Err(broadcast::error::RecvError::Lagged(_)) => Some(true),
                             Err(broadcast::error::RecvError::Closed) => {
                                 registry_rx = None;
                                 std::future::pending().await
@@ -5260,8 +5272,7 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                         None => std::future::pending().await,
                     }
                 } => {
-                    if let Some(ev) = reg_ev
-                        && matches!(ev.kind, meerai_host::RegistryEventKind::ProvidersUpdated)
+                    if reg_ev == Some(true)
                         && let Ok(json) = serde_json::to_string(&StudioSseEvent::ProvidersUpdated)
                     {
                         seq += 1;
@@ -5526,6 +5537,15 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     job_id,
                                     status,
                                 },
+                                StudioEvent::JobActivityUpdated {
+                                    project_id,
+                                    job_id,
+                                    status,
+                                } => StudioSseEvent::JobActivityUpdated {
+                                    project_id,
+                                    job_id,
+                                    status,
+                                },
                                 StudioEvent::ProvidersUpdated => StudioSseEvent::ProvidersUpdated,
                             };
                             let Ok(json) = serde_json::to_string(&dto) else {
@@ -5537,7 +5557,16 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                 break;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            if let Ok(json) = serde_json::to_string(&StudioSseEvent::ResyncRequired)
+                            {
+                                seq += 1;
+                                let frame = format!("id: {seq}\ndata: {json}\n\n");
+                                if tx.send(Ok(Frame::data(Bytes::from(frame)))).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }

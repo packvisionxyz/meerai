@@ -358,12 +358,21 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         let files = self.preview_game_codegen(project_id, target_runtime)?;
         let root = Path::new(&project.root_path);
+        let mut paths = Vec::with_capacity(files.len());
         for file in &files {
             let full = root.join(&file.rel_path);
             if let Some(parent) = full.parent() {
                 fs::create_dir_all(parent)?;
             }
             write_file_atomic(&full, file.content.as_bytes())?;
+            paths.push(file.rel_path.clone());
+        }
+        if !paths.is_empty() {
+            self.emit(crate::engine::StudioEvent::WorkspaceChanged {
+                project_id: project_id.to_string(),
+                paths,
+            });
+            let _ = self.reindex_project(project_id);
         }
         Ok(files)
     }

@@ -53,7 +53,7 @@ pub const READ_ONLY_SUBAGENT_TOOLS: &[&str] = &[
     "history-get",
     "skill-load",
     "studio-load_tool",
-    "studio_*",
+    "studio-*",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -750,10 +750,23 @@ impl SubagentToolset {
 
     fn tool_description(&self) -> String {
         let ids = self.available_agent_ids();
-        format!(
-            "Run an isolated subagent for a focused task. Agents: {}.",
+        let has_mutating = ids
+            .iter()
+            .any(|id| matches!(id.as_str(), "build" | "general"));
+        let suffix = if has_mutating {
+            " (read-only: explore/plan/research/review; edits: build/general)"
+        } else {
+            " (read-only)"
+        };
+        let text = format!(
+            "Run an isolated subagent{suffix}. Agents: {}.",
             ids.join(", ")
-        )
+        );
+        if text.len() <= 160 {
+            text
+        } else {
+            format!("Run an isolated subagent. Agents: {}.", ids.join(", "))
+        }
     }
 }
 
@@ -823,6 +836,7 @@ impl Toolset for SubagentToolset {
                 "properties": {
                     "agent": {
                         "type": "string",
+                        "enum": self.available_agent_ids(),
                         "description": "Subagent preset or custom agent id"
                     },
                     "task": {
@@ -859,21 +873,21 @@ impl Toolset for SubagentToolset {
                     "max_steps": {
                         "type": "integer",
                         "description": "Step cap for the child, clamped to the preset",
-                        "default": 0
+                        "minimum": 1
                     },
                     "max_tokens": {
                         "type": "integer",
                         "description": "Child token cap, clamped to the parent budget",
-                        "minimum": 50000,
-                        "default": 0
+                        "minimum": 50000
                     },
                     "max_cost_usd": {
                         "type": "number",
                         "description": "Child cost cap in USD",
-                        "default": 0
+                        "minimum": 0
                     }
                 },
-                "required": ["agent", "task"]
+                "required": ["agent", "task"],
+                "additionalProperties": false
             }),
         }]
     }

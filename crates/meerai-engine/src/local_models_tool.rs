@@ -23,11 +23,11 @@ use serde_json::json;
 
 use crate::runtime::SharedLocalModels;
 
-pub const TOOL_LOCAL_MODEL_PROBE_SYSTEM: &str = "local_model_probe_system";
-pub const TOOL_LOCAL_MODEL_INSPECT_HF: &str = "local_model_inspect_hf";
-pub const TOOL_LOCAL_MODEL_DOWNLOAD_HF: &str = "local_model_download_hf";
-pub const TOOL_LOCAL_MODEL_CONFIGURE_LLAMA: &str = "local_model_configure_llama";
-pub const TOOL_LOCAL_MODEL_MANAGE_SERVER: &str = "local_model_manage_server";
+pub const TOOL_LOCAL_MODEL_PROBE_SYSTEM: &str = "local_model-probe_system";
+pub const TOOL_LOCAL_MODEL_INSPECT_HF: &str = "local_model-inspect_hf";
+pub const TOOL_LOCAL_MODEL_DOWNLOAD_HF: &str = "local_model-download_hf";
+pub const TOOL_LOCAL_MODEL_CONFIGURE_LLAMA: &str = "local_model-configure_llama";
+pub const TOOL_LOCAL_MODEL_MANAGE_SERVER: &str = "local_model-manage_server";
 
 const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 600;
 const DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -366,7 +366,7 @@ impl LocalModelToolset {
 #[async_trait]
 impl Toolset for LocalModelToolset {
     fn name(&self) -> String {
-        "local_models".to_string()
+        "local_model".to_string()
     }
 
     fn definition(&self) -> Vec<ToolDefinition> {
@@ -379,7 +379,7 @@ impl Toolset for LocalModelToolset {
         vec![
             def(
                 TOOL_LOCAL_MODEL_PROBE_SYSTEM,
-                "Probe host hardware (OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space), installed local model runtimes (llama-server, mlx-serve, ollama, hf CLI), current models.ini presets, MLX options, and downloaded Hugging Face models.",
+                "Probe hardware, installed local model runtimes, models.ini presets, MLX options, and downloaded HF models.",
                 json!({
                     "type": "object",
                     "properties": {},
@@ -388,57 +388,60 @@ impl Toolset for LocalModelToolset {
             ),
             def(
                 TOOL_LOCAL_MODEL_INSPECT_HF,
-                "Inspect a Hugging Face model URL or owner/repo ID against host hardware. Returns format (gguf/mlx), gated flag, max_context_length, grouped GGUF quant variants with split counts and fit assessments, mmproj files, draft files, and recommended settings.",
+                "Inspect a Hugging Face repo against host hardware: format, quant variants, split files, mmproj, drafts, and fit.",
                 json!({
                     "type": "object",
                     "properties": {
                         "repo": { "type": "string", "description": "Hugging Face URL or owner/repo ID" },
                         "revision": { "type": "string", "description": "Optional branch, tag, or commit revision" }
                     },
-                    "required": ["repo"]
+                    "required": ["repo"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_LOCAL_MODEL_DOWNLOAD_HF,
-                "Download selected files from a Hugging Face repo using hf/huggingface-cli. Pass exact include patterns for GGUF variants and mmproj files; omit include for full MLX repos.",
+                "Download files from a Hugging Face repo via hf CLI. Pass exact include globs for GGUF; omit for full MLX repos.",
                 json!({
                     "type": "object",
                     "properties": {
                         "repo": { "type": "string", "description": "Hugging Face URL or owner/repo ID" },
                         "include": { "type": "array", "items": { "type": "string" }, "description": "Exact file paths or globs to download" },
-                        "revision": { "type": "string" },
-                        "target_dir": { "type": "string" },
-                        "wait": { "type": "boolean", "description": "Wait for download completion (default true)" },
-                        "timeout_secs": { "type": "integer", "description": "Maximum wait duration in seconds (default 600)" }
+                        "revision": { "type": "string", "description": "Optional branch, tag, or commit revision" },
+                        "target_dir": { "type": "string", "description": "Optional destination directory override" },
+                        "wait": { "type": "boolean", "default": true, "description": "Wait for download completion" },
+                        "timeout_secs": { "type": "integer", "minimum": 5, "maximum": 3600, "default": 600, "description": "Maximum wait duration in seconds" }
                     },
-                    "required": ["repo"]
+                    "required": ["repo"],
+                    "additionalProperties": false
                 }),
             ),
             def(
                 TOOL_LOCAL_MODEL_CONFIGURE_LLAMA,
-                "Add or update a [model-id] preset in the profile's llama-cpp/models.ini with exact downloaded paths, context size, and GPU/KV cache flags.",
+                "Add or update a [model-id] preset in llama-cpp/models.ini with downloaded paths, context size, and cache flags.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string" },
-                        "model": { "type": "string" },
-                        "model_draft": { "type": "string" },
-                        "shard": { "type": "string" },
-                        "mmproj": { "type": "string" },
-                        "hf_repo": { "type": "string" },
-                        "hf_file": { "type": "string" },
-                        "load_on_startup": { "type": "boolean", "description": "Optional; default false (llama-server loads models on demand). Only set true if the user asks to pre-load at startup." },
-                        "ctx_size": { "type": "integer" },
-                        "image_max_tokens": { "type": "integer" },
-                        "temp": { "type": "number" },
-                        "top_p": { "type": "number" },
-                        "top_k": { "type": "integer" },
-                        "n_gpu_layers": { "type": "string" },
-                        "flash_attn": { "type": "string" },
-                        "cache_type_k": { "type": "string" },
-                        "cache_type_v": { "type": "string" }
+                        "id": { "type": "string", "description": "Preset section name in models.ini" },
+                        "model": { "type": "string", "description": "Path to primary GGUF file" },
+                        "model_draft": { "type": "string", "description": "Optional draft GGUF path for speculative decoding" },
+                        "shard": { "type": "string", "description": "Optional first shard path for split GGUF models" },
+                        "mmproj": { "type": "string", "description": "Optional multimodal projector GGUF path" },
+                        "hf_repo": { "type": "string", "description": "Optional Hugging Face owner/repo source" },
+                        "hf_file": { "type": "string", "description": "Optional Hugging Face filename source" },
+                        "load_on_startup": { "type": "boolean", "default": false, "description": "Pre-load at server startup instead of on demand" },
+                        "ctx_size": { "type": "integer", "minimum": 256, "description": "Context window size in tokens" },
+                        "image_max_tokens": { "type": "integer", "minimum": 1, "description": "Max image token budget for vision models" },
+                        "temp": { "type": "number", "minimum": 0, "description": "Default sampling temperature" },
+                        "top_p": { "type": "number", "minimum": 0, "maximum": 1, "description": "Default nucleus sampling top_p" },
+                        "top_k": { "type": "integer", "minimum": 0, "description": "Default top_k sampling cap" },
+                        "n_gpu_layers": { "type": "string", "description": "GPU offload layer count or \"auto\"" },
+                        "flash_attn": { "type": "string", "description": "Flash attention mode (for example \"on\", \"off\", or \"auto\")" },
+                        "cache_type_k": { "type": "string", "description": "KV key cache quantization (for example \"f16\" or \"q8_0\")" },
+                        "cache_type_v": { "type": "string", "description": "KV value cache quantization (for example \"f16\" or \"q8_0\")" }
                     },
-                    "required": ["id"]
+                    "required": ["id"],
+                    "additionalProperties": false
                 }),
             ),
             def(
@@ -447,23 +450,26 @@ impl Toolset for LocalModelToolset {
                 json!({
                     "type": "object",
                     "properties": {
-                        "backend": { "type": "string", "enum": ["llama_cpp", "mlx"] },
-                        "action": { "type": "string", "enum": ["start", "restart", "stop", "status"] },
-                        "model": { "type": "string", "description": "Optional local MLX model directory or GGUF path; omit to serve downloaded models on demand via --model-dir." },
+                        "backend": { "type": "string", "enum": ["llama_cpp", "mlx"], "description": "Local inference server backend" },
+                        "action": { "type": "string", "enum": ["start", "restart", "stop", "status"], "description": "Server lifecycle action" },
+                        "model": { "type": "string", "description": "Optional local MLX model directory (mlx backend only)" },
                         "mlx_options": {
                             "type": "object",
+                            "description": "Optional mlx-serve startup flags",
                             "properties": {
-                                "ctx_size": { "type": "integer" },
-                                "max_tokens": { "type": "integer" },
-                                "temp": { "type": "number" },
-                                "kv_quant": { "type": "string", "enum": ["off", "4", "8", "sym8gs16"] },
-                                "prefix_cache_mem": { "type": "string" },
-                                "prefix_cache_disk": { "type": "string" },
-                                "no_splash": { "type": "boolean" }
-                            }
+                                "ctx_size": { "type": "integer", "minimum": 256, "description": "Context window size in tokens" },
+                                "max_tokens": { "type": "integer", "minimum": 1, "description": "Default maximum generated tokens" },
+                                "temp": { "type": "number", "minimum": 0, "description": "Default sampling temperature" },
+                                "kv_quant": { "type": "string", "enum": ["off", "4", "8", "sym8gs16"], "description": "KV cache quantization level" },
+                                "prefix_cache_mem": { "type": "string", "description": "In-memory prefix cache limit" },
+                                "prefix_cache_disk": { "type": "string", "description": "On-disk prefix cache limit" },
+                                "no_splash": { "type": "boolean", "description": "Suppress startup splash screen" }
+                            },
+                            "additionalProperties": false
                         }
                     },
-                    "required": ["backend", "action"]
+                    "required": ["backend", "action"],
+                    "additionalProperties": false
                 }),
             ),
         ]

@@ -23,7 +23,7 @@ Keep scene and UI at native physical pixels across all tiers (matching `studio-3
 
 ## 3. Desktop and Touch Browser Probe Checklist
 
-Run `studio_browser_probe` with `static_dir: "dist"` (or `url` if a loopback server is already running) across both viewports:
+Run `studio-browser_probe` with `static_dir: "dist"` (or `url` if a loopback server is already running) across both viewports:
 
 - **Desktop (`1280x720`):** HUD legibility, keyboard controls, pause/resume shortcut, and canvas aspect framing.
 - **Mobile / Touch (`390x844`):** Touch controls reachable (`>= 44x44 pt` iOS / `48x48 dp` Android), zero horizontal overflow, and readable typography.

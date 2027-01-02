@@ -2299,7 +2299,7 @@ class _StudioProjectSettingsModalState
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'One shell command per line (e.g. bun test). Runs before AI review and via studio_verify_change_request.',
+                      'One shell command per line (e.g. bun test). Runs before AI review and via studio-verify_change_request.',
                       style: AppTypography.bodySecondary(
                         colors.mutedForeground,
                       ),

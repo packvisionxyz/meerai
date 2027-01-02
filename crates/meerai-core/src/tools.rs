@@ -254,11 +254,56 @@ pub struct ToolDefinition {
     pub parameters: serde_json::Value,
 }
 
+const NON_STANDARD_NUMERIC_FORMATS: &[&str] = &[
+    "uint", "uint8", "uint16", "uint32", "uint64", "int", "int8", "int16", "int32", "int64",
+    "usize", "isize", "double", "float",
+];
+
+pub fn normalize_tool_schema(mut schema: serde_json::Value) -> serde_json::Value {
+    strip_provider_hostile_fields(&mut schema);
+    let obj = match schema {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let mut normalized = obj;
+    normalized
+        .entry("type".to_string())
+        .or_insert_with(|| serde_json::Value::String("object".to_string()));
+    if normalized.get("type").and_then(|v| v.as_str()) == Some("object") {
+        normalized
+            .entry("properties".to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+    serde_json::Value::Object(normalized)
+}
+
+fn strip_provider_hostile_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("$schema");
+            if let Some(format) = map.get("format").and_then(|v| v.as_str())
+                && NON_STANDARD_NUMERIC_FORMATS.contains(&format)
+            {
+                map.remove("format");
+            }
+            for child in map.values_mut() {
+                strip_provider_hostile_fields(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                strip_provider_hostile_fields(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl ToolDefinition {
     pub fn to_genai(&self) -> genai::chat::Tool {
         genai::chat::Tool::new(self.name.clone())
             .with_description(self.description.clone())
-            .with_schema(self.parameters.clone())
+            .with_schema(normalize_tool_schema(self.parameters.clone()))
     }
 }
 
@@ -472,5 +517,41 @@ impl From<&genai::chat::ToolCall> for ToolCall {
             name: call.fn_name.clone(),
             args: call.fn_arguments.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_tool_schema_sanitizes_root_and_nested_fields() {
+        let raw = serde_json::json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+                "count": { "type": "integer", "format": "uint64" },
+                "nested": {
+                    "type": "object",
+                    "$schema": "ignored",
+                    "properties": {
+                        "ratio": { "type": "number", "format": "double" }
+                    }
+                }
+            }
+        });
+        let normalized = normalize_tool_schema(raw);
+        assert!(normalized.get("$schema").is_none());
+        assert_eq!(normalized["type"], "object");
+        assert!(normalized["properties"]["count"].get("format").is_none());
+        assert!(normalized["properties"]["nested"].get("$schema").is_none());
+        assert!(
+            normalized["properties"]["nested"]["properties"]["ratio"]
+                .get("format")
+                .is_none()
+        );
+
+        let empty = normalize_tool_schema(serde_json::json!({}));
+        assert_eq!(empty["type"], "object");
+        assert_eq!(empty["properties"], serde_json::json!({}));
     }
 }

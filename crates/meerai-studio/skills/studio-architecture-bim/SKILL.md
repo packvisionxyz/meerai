@@ -9,7 +9,7 @@ Use this skill for architectural modeling, CAD drawings, space planning, and Bil
 
 ## Verification
 
-- Run `studio_inspect_ifc`, `studio_inspect_dxf`, and `studio_evaluate_boq` on every generated or edited file before marking a ticket ready for review.
+- Run `studio-inspect_ifc`, `studio-inspect_dxf`, and `studio-evaluate_boq` on every generated or edited file before marking a ticket ready for review.
 - Confirm zero parse errors, explicit units/datums, non-negative BOQ quantities and rates, and visible PE/architect review flags.
 
 ## References

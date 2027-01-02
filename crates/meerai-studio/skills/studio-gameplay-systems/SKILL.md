@@ -40,7 +40,7 @@ Load debug menus, jump-to-state checkpoints, and cheats behind a dev build flag 
 ## Verification
 
 1. Add deterministic unit tests for a sub-frame tap, one press across multiple rules steps, focus loss while held, a slope just past the climb limit, a moving support at mismatched refresh rates, pause freeze longer than every cooldown, warning hysteresis, and corrupted save handling.
-2. Run `studio_browser_probe` on desktop (`1280x720`) and mobile (`390x844`) following [playtest-rubric.md](playtest-rubric.md).
+2. Run `studio-browser_probe` on desktop (`1280x720`) and mobile (`390x844`) following [playtest-rubric.md](playtest-rubric.md).
 3. Report **measured** metrics (draw calls, triangles, frame times, state hash parity), **observed** captures, and **untested** hardware or human-feel questions.
 
 ## References

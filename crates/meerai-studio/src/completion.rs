@@ -263,6 +263,7 @@ impl StudioEngine {
                                 !matches!(
                                     p.tool_profile,
                                     StudioSessionToolProfile::Readonly
+                                        | StudioSessionToolProfile::ReadonlySubagent
                                         | StudioSessionToolProfile::Coordinator
                                 )
                             })

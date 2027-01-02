@@ -370,6 +370,7 @@ AppTone toneForCrStatus(String status, {bool hasFailedSubtask = false}) {
     'in_progress' => AppTone.info,
     'in_review' => AppTone.primary,
     'applied' => AppTone.success,
+    'blocked' => AppTone.destructive,
     'paused' || 'changes_requested' || 'queued' => AppTone.warning,
     _ => AppTone.neutral,
   };
@@ -1565,12 +1566,13 @@ String _formatBoardDuration(int ms) {
 }
 
 Color _logStatusDotColor(AppColors colors, String? status) => switch (status) {
-  'completed' || 'succeeded' => colors.success,
+  'completed' => colors.success,
   'failed' => colors.destructive,
   'running' => colors.info,
   'paused' ||
   'waiting_approval' ||
   'waiting_question' ||
+  'interrupted' ||
   'queued' => colors.warning,
   'cancelled' => colors.mutedForeground,
   _ => colors.mutedForeground,
@@ -3288,13 +3290,13 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                           label: activeChannel.status!
                                               .replaceAll('_', ' '),
                                           tone: switch (activeChannel.status) {
-                                            'completed' ||
-                                            'succeeded' => AppTone.success,
+                                            'completed' => AppTone.success,
                                             'failed' => AppTone.destructive,
                                             'running' => AppTone.info,
                                             'paused' ||
                                             'waiting_approval' ||
                                             'waiting_question' ||
+                                            'interrupted' ||
                                             'queued' => AppTone.warning,
                                             'cancelled' => AppTone.neutral,
                                             _ => AppTone.neutral,
@@ -3616,7 +3618,7 @@ Color _crStatusDotColor(AppColors colors, String status) {
     'applied' => colors.success,
     'in_progress' || 'in_review' => colors.info,
     'queued' || 'paused' || 'changes_requested' => colors.warning,
-    'cancelled' => colors.destructive,
+    'blocked' || 'cancelled' => colors.destructive,
     _ => colors.mutedForeground,
   };
 }
@@ -3629,6 +3631,8 @@ String _crStatusShortLabel(String status) {
     'queued' => 'To Do',
     'paused' => 'Paused',
     'changes_requested' => 'Changes Req',
+    'blocked' => 'Blocked',
+    'draft' => 'Draft',
     'cancelled' => 'Cancelled',
     _ => 'Backlog',
   };
@@ -4866,7 +4870,7 @@ class _ParsedSubtaskPrompt {
     final trimmed = block.trim();
     return trimmed.startsWith('Automated Studio CR reviewer') ||
         trimmed.contains('Treat dataSource:*') ||
-        trimmed.contains('studio_submit_cr_review');
+        trimmed.contains('studio-submit_cr_review');
   }
 
   static List<String> _parseListLines(String body) {
@@ -7918,7 +7922,12 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         (detail.changeRequest.status == 'in_progress' ||
             detail.changeRequest.status == 'queued' ||
             detail.changeRequest.reviewQueuePosition != null ||
-            detail.subtasks.any((s) => s.status == 'running'));
+            detail.subtasks.any(
+              (s) =>
+                  s.status == 'running' ||
+                  s.status == 'waiting_approval' ||
+                  s.status == 'waiting_question',
+            ));
     if (hasActive) {
       _pollTimer ??= Timer.periodic(
         const Duration(seconds: 2),

@@ -40,7 +40,6 @@ meerai-core = { path = "crates/meerai-core" }
 meerai-engine = { path = "crates/meerai-engine" }
 meerai-host = { path = "crates/meerai-host" }
 meerai-hub = { path = "crates/meerai-hub" }
-meerai-macros = { path = "crates/meerai-macros" }
 meerai-mcp = { path = "crates/meerai-mcp" }
 meerai-policy = { path = "crates/meerai-policy" }
 meerai-providers = { path = "crates/meerai-providers" }

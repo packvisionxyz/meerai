@@ -59,6 +59,7 @@ pub const FALLBACK_PROVIDER: &str = "opencode-go";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineStudioToolProfile {
     Readonly,
+    ReadonlySubagent,
     Coordinator,
     Creative,
     Full,
@@ -636,7 +637,9 @@ impl SessionHost {
         let studio_allows_mcp_in_readonly = studio_policy.as_ref().is_some_and(|s| {
             matches!(
                 s.tool_profile,
-                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator
+                EngineStudioToolProfile::Readonly
+                    | EngineStudioToolProfile::ReadonlySubagent
+                    | EngineStudioToolProfile::Coordinator
             ) && !s.mcp_servers.is_empty()
                 && s.approval_mode != ApprovalMode::Plan
         });
@@ -666,9 +669,9 @@ impl SessionHost {
         };
         let tool_profile = if let Some(studio) = &studio_policy {
             Some(match studio.tool_profile {
-                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator => {
-                    HubToolProfile::Readonly
-                }
+                EngineStudioToolProfile::Readonly
+                | EngineStudioToolProfile::ReadonlySubagent
+                | EngineStudioToolProfile::Coordinator => HubToolProfile::Readonly,
                 EngineStudioToolProfile::Creative | EngineStudioToolProfile::Full => {
                     HubToolProfile::Full
                 }
@@ -936,7 +939,9 @@ impl SessionHost {
                     path: rule.path.clone(),
                     level: if (matches!(
                         studio.tool_profile,
-                        EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator
+                        EngineStudioToolProfile::Readonly
+                            | EngineStudioToolProfile::ReadonlySubagent
+                            | EngineStudioToolProfile::Coordinator
                     ) || studio.approval_mode == ApprovalMode::Plan
                         || structurally_read_only)
                         && rule.level == DirAccessLevel::ReadWrite
@@ -987,7 +992,9 @@ impl SessionHost {
                 }
             }
             let denied_tools: &[&str] = match studio.tool_profile {
-                EngineStudioToolProfile::Readonly | EngineStudioToolProfile::Coordinator => &[
+                EngineStudioToolProfile::Readonly
+                | EngineStudioToolProfile::ReadonlySubagent
+                | EngineStudioToolProfile::Coordinator => &[
                     "code-write_file",
                     "code-edit_file",
                     "code-shell",
@@ -1340,6 +1347,13 @@ impl SessionHost {
         if let Some(runtime) = self.script_runtime {
             sac = sac.with_runtime(runtime);
         }
+        let web_escalation_profile = if is_studio_session {
+            meerai_tools::WebEscalationProfile::Studio
+        } else if is_hub_agent {
+            meerai_tools::WebEscalationProfile::Hub
+        } else {
+            meerai_tools::WebEscalationProfile::Agent
+        };
         let mut initial_tools = build_workspace_toolsets_for_profile_with_network(
             &code_tools,
             &repo_map,
@@ -1348,9 +1362,11 @@ impl SessionHost {
             structurally_read_only,
             tool_profile,
             effective_network_resolver.clone(),
+            web_escalation_profile,
         );
         if is_studio_coordinator && mode != ApprovalMode::Plan {
-            let mut web = meerai_tools::WebTools::new();
+            let mut web = meerai_tools::WebTools::new()
+                .with_escalation_profile(meerai_tools::WebEscalationProfile::Studio);
             if let Some(resolver) = effective_network_resolver.clone() {
                 web = web.with_network_policy_resolver(resolver);
             }
@@ -1380,9 +1396,11 @@ impl SessionHost {
             && !structurally_read_only
             && tool_profile.is_none()
         {
-            initial_tools.push(Box::new(crate::local_models_tool::LocalModelToolset::new(
-                Arc::clone(&self.local_models),
-                Arc::clone(&self.runtime),
+            initial_tools.push(Box::new(meerai_core::LazyToolset::always_indexed(
+                Box::new(crate::local_models_tool::LocalModelToolset::new(
+                    Arc::clone(&self.local_models),
+                    Arc::clone(&self.runtime),
+                )),
             )));
         }
         initial_tools.push(Box::new(HistoryToolset::new(
@@ -1528,9 +1546,12 @@ impl SessionHost {
         };
         if has_configured_mcp && !is_hub_agent && (!structurally_read_only || is_studio_coordinator)
         {
-            initial_tools.push(Box::new(meerai_core::LazyToolset::new(Box::new(
-                McpAuthToolset::new(mcp_auth_service.clone(), policy_project_root.clone()),
-            ))));
+            initial_tools.push(Box::new(meerai_core::LazyToolset::always_indexed(
+                Box::new(McpAuthToolset::new(
+                    mcp_auth_service.clone(),
+                    policy_project_root.clone(),
+                )),
+            )));
         }
         let (used_mcp_servers, used_mcp_tools) = session_used_mcp_servers(&session.events());
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
@@ -1782,6 +1803,13 @@ impl SessionHost {
         let subagent_skills = Arc::clone(&effective_skills);
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || structurally_read_only || effective_read_only;
+            let subagent_escalation = if subagent_studio_ctx.is_some() {
+                meerai_tools::WebEscalationProfile::Studio
+            } else if is_hub_agent {
+                meerai_tools::WebEscalationProfile::Hub
+            } else {
+                meerai_tools::WebEscalationProfile::Agent
+            };
             let mut tools = build_workspace_toolsets_for_profile_with_network(
                 &code_tools,
                 &repo_map,
@@ -1790,6 +1818,7 @@ impl SessionHost {
                 effective_sub_ro,
                 subagent_profile,
                 subagent_network_resolver.clone(),
+                subagent_escalation,
             );
             if let Some(store) = &subagent_store {
                 tools.push(Box::new(
@@ -1808,8 +1837,12 @@ impl SessionHost {
             if let (Some((pid, role_id, ws_root)), Some(slot)) =
                 (&subagent_studio_ctx, &subagent_studio_slot)
                 && let Some(factory) = slot.get()
-                && let Some(studio_tools) =
-                    factory(pid, role_id, EngineStudioToolProfile::Readonly, ws_root)
+                && let Some(studio_tools) = factory(
+                    pid,
+                    role_id,
+                    EngineStudioToolProfile::ReadonlySubagent,
+                    ws_root,
+                )
             {
                 tools.push(Box::new(meerai_core::LazyToolset::new(studio_tools)));
             }

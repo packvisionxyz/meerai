@@ -14,7 +14,7 @@ pub use lsp::LspToolset;
 pub use meerai_core::network::NetworkPolicy;
 pub use repo_map::RepoMapToolset;
 pub use search_as_code::{ScriptLanguage, SearchAsCodeToolset};
-pub use web::WebTools;
+pub use web::{WebEscalationProfile, WebTools};
 pub use world::{
     BubblewrapWorld, ExecutionWorld, HostWorld, SandboxPolicy, SeatbeltWorld, SharedEnvResolver,
     SharedNetworkPolicyResolver, WorldCommand, WorldExecOutcome, detect_execution_world,

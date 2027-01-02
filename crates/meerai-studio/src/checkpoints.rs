@@ -169,6 +169,10 @@ impl StudioEngine {
             project_id: project.id,
             checkpoint_id: report.safety_checkpoint.id.clone(),
         });
+        self.emit(StudioEvent::WorkspaceChanged {
+            project_id: project_id.to_string(),
+            paths: Vec::new(),
+        });
         if normalized.is_none() {
             let _ = self.reindex_project(project_id);
         }

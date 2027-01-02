@@ -15,7 +15,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const MIN_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
-const RESERVED_SERVER_NAMES: [&str; 12] = [
+const RESERVED_SERVER_NAMES: &[&str] = &[
     "code",
     "lsp",
     "sac",
@@ -28,6 +28,15 @@ const RESERVED_SERVER_NAMES: [&str; 12] = [
     "workspace",
     "hub",
     "studio",
+    "web",
+    "history",
+    "acp",
+    "custom",
+    "local_models",
+    "local_model",
+    "mcp",
+    "mcp_auth",
+    "mcp_search",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,13 +333,30 @@ pub fn validate_server_name(name: &str) -> Result<(), String> {
 }
 
 pub fn tool_name(server: &str, tool: &str) -> String {
-    let raw = format!("mcp__{server}__{tool}");
-    if raw.chars().count() <= 64 {
-        return raw;
+    let sanitized: String = tool
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let candidate = format!("mcp__{server}__{sanitized}");
+    if sanitized == tool && candidate.chars().count() <= 64 {
+        return candidate;
     }
-    let mut trimmed: String = tool.chars().take(MAX_TOOL_NAME_CHARS).collect();
-    trimmed = format!("mcp__{server}__{trimmed}");
-    trimmed
+    let digest = Sha256::digest(tool.as_bytes());
+    let hash8 = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
+    let prefix_len = 64usize
+        .saturating_sub("mcp____".len() + server.chars().count() + 1 + hash8.len())
+        .min(MAX_TOOL_NAME_CHARS);
+    let prefix: String = sanitized.chars().take(prefix_len).collect();
+    format!("mcp__{server}__{prefix}_{hash8}")
 }
 
 pub fn parse_tool_name(name: &str) -> Option<(String, String)> {
@@ -409,4 +435,31 @@ struct RawTools {
 pub struct TrustedProject {
     pub project_root: PathBuf,
     pub hash: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_name_sanitizes_and_disambiguates_long_names() {
+        assert_eq!(tool_name("docs", "search"), "mcp__docs__search");
+        let sanitized = tool_name("docs", "api.v2/search:items");
+        assert!(sanitized.len() <= 64);
+        assert!(
+            sanitized
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        );
+        let a = tool_name(
+            "very_long_server_name",
+            &format!("{}alpha", "prefix_".repeat(10)),
+        );
+        let b = tool_name(
+            "very_long_server_name",
+            &format!("{}beta", "prefix_".repeat(10)),
+        );
+        assert!(a.len() <= 64 && b.len() <= 64);
+        assert_ne!(a, b);
+    }
 }

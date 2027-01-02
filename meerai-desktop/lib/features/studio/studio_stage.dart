@@ -175,6 +175,8 @@ class StudioStage extends StatelessWidget {
         projectRepos: controller.projectRepos,
         refreshRevision: controller.boardRevision,
         detailRefreshRevision: controller.crDetailRevision,
+        runsRevision: controller.runsRevision,
+        workersRevision: controller.workersRevision,
         onRequestAiEdit: askWithContext == null
             ? null
             : (prompt, {roleId, contextLabel}) => askWithContext(
@@ -188,6 +190,9 @@ class StudioStage extends StatelessWidget {
         projectId: current.id,
         workspaceRoot: current.rootPath,
         projectRepos: controller.projectRepos,
+        refreshRevision: controller.workspaceRevision,
+        checkpointsRevision: controller.checkpointsRevision,
+        reviewsRevision: controller.reviewsRevision,
         bridge: bridge,
         ideLauncher: ideLauncher,
         onOpenInFiles: (path) => unawaited(controller.openFilePreview(path)),
@@ -197,6 +202,10 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         project: current,
         manifest: controller.activeManifest,
+        runsRevision: controller.runsRevision,
+        workersRevision: controller.workersRevision,
+        mcpRevision: controller.mcpRevision,
+        providersRevision: controller.providersRevision.value,
         onOpenFiles: () => controller.selectTab('files'),
         onOpenConstitution: () => controller.selectTab('constitution'),
         onOpenFolder: () => actions.onOpenFolder(current.rootPath),
@@ -222,6 +231,7 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         projectId: current.id,
         manifest: controller.activeManifest,
+        refreshRevision: controller.constitutionRevision,
       ),
       'game_2d' => SpriteWorkshopView(
         client: controller.client,
@@ -236,6 +246,7 @@ class StudioStage extends StatelessWidget {
       'ai_eval_matrix' => EvalMatrixView(
         client: controller.client,
         projectId: current.id,
+        refreshRevision: controller.evalRunsRevision,
       ),
       'ai_agent_flows' => AgentFlowView(
         client: controller.client,
@@ -249,6 +260,7 @@ class StudioStage extends StatelessWidget {
       'ai_mcp_lab' => McpLabView(
         client: controller.client,
         projectId: current.id,
+        refreshRevision: controller.mcpRevision,
       ),
       'design_canvas' => DesignCanvasView(
         client: controller.client,
@@ -371,6 +383,7 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         projectId: current.id,
         assets: controller.assets,
+        refreshRevision: controller.reviewsRevision,
         onChangeRequestCreated: () => controller.selectTab('board'),
       ),
       'checkpoints' =>
@@ -381,10 +394,12 @@ class StudioStage extends StatelessWidget {
                   controller.client!,
                   current.id,
                 ),
+                refreshRevision: controller.checkpointsRevision,
               ),
       'links' => ProjectLinksView(
         client: controller.client,
         projectId: current.id,
+        refreshRevision: controller.linksRevision,
       ),
       'comic_pages' => ComicLayoutView(projectId: current.id),
       'course_builder' => CourseStudioView(projectId: current.id),

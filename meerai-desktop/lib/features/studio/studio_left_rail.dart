@@ -347,9 +347,16 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         final running = controller.runningJobs;
                         final primary = running.first;
                         final act = primary.activity;
-                        final title = running.length == 1
-                            ? '${primary.workerRole} working'
-                            : '${running.length} workers running';
+                        final runningCount = running
+                            .where((j) => j.status == 'running')
+                            .length;
+                        final title = runningCount == 0
+                            ? (running.length == 1
+                                  ? '${primary.workerRole} queued'
+                                  : '${running.length} workers queued')
+                            : (runningCount == 1
+                                  ? '${primary.workerRole} working'
+                                  : '$runningCount workers running');
                         final detail = act != null
                             ? (act.detail != null &&
                                       act.detail!.trim().isNotEmpty
@@ -357,9 +364,11 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                                   : (act.step > 0
                                         ? '${act.label} · step ${act.step}'
                                         : act.label))
-                            : (running.length == 1
-                                  ? 'Waiting for updates…'
-                                  : '${primary.workerRole} active');
+                            : (primary.status == 'queued'
+                                  ? 'Queued for execution…'
+                                  : (running.length == 1
+                                        ? 'Waiting for updates…'
+                                        : '${primary.workerRole} active'));
                         return RailActiveActivityBanner(
                           key: const Key('studio-rail-activity-banner'),
                           title: title,

@@ -212,13 +212,13 @@ impl StudioEngine {
                 | meerai_core::network::NetworkAccessMode::Allowlist
         ) {
             lines.push(
-                "- Loopback servers in `code-shell`: sandbox-blocked; use `studio_browser_probe(static_dir: \"dist\")`."
+                "- Loopback servers in `code-shell`: sandbox-blocked; use `studio-browser_probe(static_dir: \"dist\")`."
                     .to_string(),
             );
         }
         if !missing.is_empty() {
             lines.push(format!(
-                "- Missing: {}. Call `studio_request_permission(kind: \"binary\", target: \"<id>\")`.",
+                "- Missing: {}. Call `studio-request_permission(kind: \"binary\", target: \"<id>\")`.",
                 missing.join(", ")
             ));
         }

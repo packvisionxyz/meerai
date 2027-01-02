@@ -9,7 +9,7 @@ Use this skill for residential floor plans, room zoning, circulation ergonomics,
 
 ## Verification
 
-- Run `studio_inspect_dxf`, `studio_inspect_ifc`, and `studio_evaluate_boq` on generated plans, models, and schedules.
+- Run `studio-inspect_dxf`, `studio-inspect_ifc`, and `studio-evaluate_boq` on generated plans, models, and schedules.
 - Confirm zero parse errors, explicit units, realistic circulation clearances, and visible architect/PE review flags.
 
 ## References

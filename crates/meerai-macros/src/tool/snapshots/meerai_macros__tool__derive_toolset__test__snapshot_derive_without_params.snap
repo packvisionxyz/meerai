@@ -1,5 +1,6 @@
 ---
-source: meerai-macros/src/tool/derive_toolset.rs
+source: crates/meerai-macros/src/tool/derive_toolset.rs
+assertion_line: 235
 expression: "crate::test_utils::pretty_macro_output(&output)"
 ---
 #[meerai_core::async_trait]
@@ -19,6 +20,7 @@ where
             schemars::generate::SchemaSettings::draft07()
                 .with(|s| {
                     s.meta_schema = None;
+                    s.inline_subschemas = true;
                 }),
         );
         vec![

@@ -21,8 +21,8 @@ LLMs cannot reliably validate programmatic 3D scenes, 2D interfaces, motion sequ
 
 Auditing two Studio prototype games surfaced the concrete failures this pipeline catches:
 
-- **2D/isometric Three.js game (`DefenceInDepth`):** Approved renders showed large unframed black corner voids, desaturated palette drift away from `sample/sample.webp`, and oversized opaque chrome panels. Previously, `studio_browser_probe` returned text paths only (forcing extra reads or skipped visual checks) and had no pixel-health or cross-resolution reference-diff oracle.
-- **3D Rust/wgpu game (`Towers`):** Approved renders kept z-fighting/notched edges on the ground platform, floating background props, clipping meshes, and unverified audio cues. Previously, `studio_inspect_3d` had no world-space geometry health or ephemeral multi-pass contact sheet, `studio_verify_change_request` auto-detected only `cargo check` (skipping `cargo test`), and `audio::analysis` computed only a single FFT over the start of a clip.
+- **2D/isometric Three.js game (`DefenceInDepth`):** Approved renders showed large unframed black corner voids, desaturated palette drift away from `sample/sample.webp`, and oversized opaque chrome panels. Previously, `studio-browser_probe` returned text paths only (forcing extra reads or skipped visual checks) and had no pixel-health or cross-resolution reference-diff oracle.
+- **3D Rust/wgpu game (`Towers`):** Approved renders kept z-fighting/notched edges on the ground platform, floating background props, clipping meshes, and unverified audio cues. Previously, `studio-inspect_3d` had no world-space geometry health or ephemeral multi-pass contact sheet, `studio-verify_change_request` auto-detected only `cargo check` (skipping `cargo test`), and `audio::analysis` computed only a single FFT over the start of a clip.
 
 ## 2. Three-Layer Architecture
 
@@ -73,11 +73,11 @@ Uses `miniz_oxide` (workspace dependency) to deflate-compress `encode_rgba8_png`
 
 - **Helpers (`visual_qa.rs`):** PNG decoding via `sprite_png::decode_png_rgba8`, optional `ffmpeg` fallback for non-PNG images and non-WAV audio, inline PNG downscale/cap (`<= 2 MiB` encoded), and direct raw image loading (`<= 4 MiB` for `.png`, `.jpg`, `.webp`, `.gif`).
 - **Non-vision model guard (`meerai-agents/src/multi_turn_agent/{mod,tools}.rs`, `meerai-engine/src/host.rs`):** `VisionSupportResolver` checks catalog `supports_vision` (and explicit `llama-cpp` `mmproj` status) before attaching `ToolImage` blobs. When a model is known text-only (`Some(false)`), tool images convert cleanly to a text omission notice instead of sending `ContentBlock::Image` / `ContentPart::Binary` payloads.
-- **Browser probe (`browser.rs`):** `studio_browser_probe` computes `pixel_health` and optional `spatial_audit` (from `window.__MEERAI_STUDIO__.inspectScene()`) per capture, attaches inline PNGs (or a single labeled contact sheet when multiple cameras are captured) by default (`attach_images: true`, `contact_sheet: true`), supports `grid_overlay: true`, deterministic `filmstrip_frames` (2–12) with `onion_skin`, and optional live WebAudio PCM capture (`capture_audio_ms: 100..5000`) via an injected `AudioDestinationNode` tap producing `audio_analysis` + `live_webaudio_diagnostic.png`. HTTP callers keep the JSON-only `probe_browser_url_with_root` API (`attach_images: false`).
-- **Shader probe (`browser.rs`):** `studio_probe_shader` validates WGSL/GLSL with `naga` first, then (when static validation passes, stage is fragment/unspecified, and Chromium is available) renders a headless 2x2 time-sweep HTML harness in an isolated per-run temp dir (cleaned up after exit), computes `PixelHealthReport` and inter-quadrant `temporal_delta` (warning on static `u_time` output), and attaches the sweep PNG inline.
+- **Browser probe (`browser.rs`):** `studio-browser_probe` computes `pixel_health` and optional `spatial_audit` (from `window.__MEERAI_STUDIO__.inspectScene()`) per capture, attaches inline PNGs (or a single labeled contact sheet when multiple cameras are captured) by default (`attach_images: true`, `contact_sheet: true`), supports `grid_overlay: true`, deterministic `filmstrip_frames` (2–12) with `onion_skin`, and optional live WebAudio PCM capture (`capture_audio_ms: 100..5000`) via an injected `AudioDestinationNode` tap producing `audio_analysis` + `live_webaudio_diagnostic.png`. HTTP callers keep the JSON-only `probe_browser_url_with_root` API (`attach_images: false`).
+- **Shader probe (`browser.rs`):** `studio-probe_shader` validates WGSL/GLSL with `naga` first, then (when static validation passes, stage is fragment/unspecified, and Chromium is available) renders a headless 2x2 time-sweep HTML harness in an isolated per-run temp dir (cleaned up after exit), computes `PixelHealthReport` and inter-quadrant `temporal_delta` (warning on static `u_time` output), and attaches the sweep PNG inline.
 - **Turntable (`game.rs`):** `capture_turntable_with_options` accepts optional `rel_path`, `render_mode`, and `contact_sheet` (default `true`), saves turntable snapshots, and attaches the labeled contact-sheet PNG inline.
-- **Read-only QA tools (`toolset.rs`):** All four new tools (`studio_inspect_image`, `studio_compare_renders`, `studio_inspect_audio`, `studio_probe_shader`) and ephemeral `studio_inspect_3d(render_contact_sheet: true)` are `EffectClass::Read` and available in `readonly` profiles (`critic-qa`). `studio_inspect_image` and `studio_compare_renders` accept optional `crop` and `grid_overlay` parameters.
-- **Inspect-first blind review & Evidence Gate (`change_requests.rs`, `toolset.rs`, `prompt.rs`):** Automated AI review prompts list discovered visual references (`studio/renders/baseline`, `assets/concepts`, `sample`) and place `<dataSource:worker-handoff>` last to reduce VLM sycophancy. `studio_submit_cr_review(verdict: "approve")` in `readonly` mode rejects CRs modifying visual, 3D, shader, or audio files unless at least one multimodal verification tool ran in the session (or `unverified_reason` is explicitly supplied).
+- **Read-only QA tools (`toolset.rs`):** All four new tools (`studio-inspect_image`, `studio-compare_renders`, `studio-inspect_audio`, `studio-probe_shader`) and ephemeral `studio-inspect_3d(render_contact_sheet: true)` are `EffectClass::Read` and available in `readonly` profiles (`critic-qa`). `studio-inspect_image` and `studio-compare_renders` accept optional `crop` and `grid_overlay` parameters.
+- **Inspect-first blind review & Evidence Gate (`change_requests.rs`, `toolset.rs`, `prompt.rs`):** Automated AI review prompts list discovered visual references (`studio/renders/baseline`, `assets/concepts`, `sample`) and place `<dataSource:worker-handoff>` last to reduce VLM sycophancy. `studio-submit_cr_review(verdict: "approve")` in `readonly` mode rejects CRs modifying visual, 3D, shader, or audio files unless at least one multimodal verification tool ran in the session (or `unverified_reason` is explicitly supplied).
 - **Starter templates (`crates/meerai-studio/templates/{ts-webgpu,rust-gpu}/`):** Include procedural roughness/bump texture breakup, sky gradient + horizon fog, grounded contact shadow, ACES filmic tone mapping, and built-in `window.__MEERAI_STUDIO__.inspectScene()` payloads.
 - **Verify detection (`verify_detect.rs`):** Projects containing `Cargo.toml` now auto-detect both `cargo check` and `cargo test`.
 - **Prompt & QA skill alignment (`meerai-core/src/prompt.rs`, `meerai-studio/src/workers.rs`, `crates/meerai-studio/skills/studio-qa-release/`):** `STUDIO_CRITIC_QA_INSTRUCTIONS` (kept within the 240-byte cap) directs critics to flag voids, clipping, contrast, and palette drift; `workers.rs` advertises the multimodal QA tools in Worker Capabilities and read-only QA prompts.
@@ -97,14 +97,14 @@ Uses `miniz_oxide` (workspace dependency) to deflate-compress `encode_rgba8_png`
 
 | Tool | Effect | Readonly (`critic-qa`) | Inline Image Attached |
 | --- | --- | --- | --- |
-| `studio_browser_probe` | `Read` | Yes (`save_snapshots=true` blocked) | Capture / contact sheet + optional filmstrip & onion skin (max 4) |
-| `studio_inspect_image` | `Read` | Yes | Raw image (default `true`) |
-| `studio_compare_renders` | `Read` | Yes | 3-panel `REF \| ACTUAL \| DIFF` sheet (or raw pair if non-PNG without `ffmpeg`) |
-| `studio_inspect_3d` | `Read` | Yes | Optional 6-angle labeled contact sheet (`beauty`/`clay`/`wireframe`/`normal`/`depth`) |
-| `studio_capture_turntable` | `Write` | No | 6-angle labeled contact sheet (`contact_sheet: true`, `attach_image: true`) |
-| `studio_probe_shader` | `Read` | Yes | 2x2 time-sweep PNG when fragment shader runs in Chromium |
-| `studio_inspect_audio` | `Read` | Yes | 2D log-frequency spectrogram + waveform + RMS PNG |
-| `studio_audio_bounce` | `Execute` | No | 2D log-frequency spectrogram + waveform + RMS PNG |
+| `studio-browser_probe` | `Read` | Yes (`save_snapshots=true` blocked) | Capture / contact sheet + optional filmstrip & onion skin (max 4) |
+| `studio-inspect_image` | `Read` | Yes | Raw image (default `true`) |
+| `studio-compare_renders` | `Read` | Yes | 3-panel `REF \| ACTUAL \| DIFF` sheet (or raw pair if non-PNG without `ffmpeg`) |
+| `studio-inspect_3d` | `Read` | Yes | Optional 6-angle labeled contact sheet (`beauty`/`clay`/`wireframe`/`normal`/`depth`) |
+| `studio-capture_turntable` | `Write` | No | 6-angle labeled contact sheet (`contact_sheet: true`, `attach_image: true`) |
+| `studio-probe_shader` | `Read` | Yes | 2x2 time-sweep PNG when fragment shader runs in Chromium |
+| `studio-inspect_audio` | `Read` | Yes | 2D log-frequency spectrogram + waveform + RMS PNG |
+| `studio-audio_bounce` | `Execute` | No | 2D log-frequency spectrogram + waveform + RMS PNG |
 
 ### Hard-fail oracle thresholds
 
@@ -118,6 +118,6 @@ Uses `miniz_oxide` (workspace dependency) to deflate-compress `encode_rgba8_png`
 
 - **Session log compatibility:** All inline diagnostic images reuse the existing `ToolRun::with_images` -> `ImageRef` pipeline; `SessionEvent` and `ContentBlock` schemas are unchanged.
 - **Crate isolation:** `meerai-studio-core` retains its exact 6-dependency `ONLY` allowlist; PNG encoding stays in `meerai-studio-render` / `meerai-studio`.
-- **Non-PNG / non-WAV decoding:** Without optional user-installed `ffmpeg`, `studio_compare_renders` falls back to attaching raw images without pixel-level diff metrics, and `studio_inspect_audio` supports `.wav` only.
-- **Standalone shader probe scope:** `studio_probe_shader` renders standalone fragment shaders expecting standard fullscreen uniforms (`u_time`, `u_resolution` for GLSL; `vs_main`/`fs_main` for WGSL). Shaders requiring custom textures or bind groups still receive full `naga` static validation and report `incompatible_standalone_shader` cleanly.
+- **Non-PNG / non-WAV decoding:** Without optional user-installed `ffmpeg`, `studio-compare_renders` falls back to attaching raw images without pixel-level diff metrics, and `studio-inspect_audio` supports `.wav` only.
+- **Standalone shader probe scope:** `studio-probe_shader` renders standalone fragment shaders expecting standard fullscreen uniforms (`u_time`, `u_resolution` for GLSL; `vs_main`/`fs_main` for WGSL). Shaders requiring custom textures or bind groups still receive full `naga` static validation and report `incompatible_standalone_shader` cleanly.
 - **Heuristics are not aesthetic proof:** Pixel health, SSIM, palette L1 distance, and DSP thresholds catch objective failures and drift, but cannot replace human art direction or audio listening on final releases.

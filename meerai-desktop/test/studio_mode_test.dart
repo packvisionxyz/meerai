@@ -1,7 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/server_target.dart';
+import 'package:meerai_desktop/api/sse_client.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/studio_template_gallery_dialog.dart';
@@ -35,6 +39,70 @@ class _FakeStudioBoardApiClient extends StudioApiClient {
     String? epicId,
     String? status,
   }) async => _changeRequests;
+}
+
+class _FakeStudioSseApiClient extends StudioApiClient {
+  _FakeStudioSseApiClient() : super(target: ServerTarget.local(port: 1));
+
+  final StreamController<SseEvent> sseController =
+      StreamController<SseEvent>.broadcast();
+  List<StudioJobInfo> jobs = const [];
+  final StudioProjectInfo project = const StudioProjectInfo(
+    id: 'stu_1',
+    name: 'Test Studio',
+    rootPath: '/tmp/studio-test',
+    studioKind: 'dev',
+    modules: ['dev'],
+    targetRuntime: 'web',
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => sseController.stream;
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => [project];
+
+  @override
+  Future<StudioManifestDoc> getManifest(String projectId) async =>
+      throw StateError('not needed');
+
+  @override
+  Future<List<StudioAssetInfo>> listAssets(
+    String projectId, {
+    String? kind,
+  }) async => const [];
+
+  @override
+  Future<List<StudioProjectRepoInfo>> listProjectRepos(
+    String projectId,
+  ) async => const [];
+
+  @override
+  Future<StudioDirListing> listProjectFiles(
+    String projectId, {
+    String path = '',
+    String? repo,
+    bool showHidden = false,
+  }) async => const StudioDirListing(
+    projectId: 'stu_1',
+    rootPath: '/tmp/studio-test',
+    relPath: '',
+    entries: [],
+  );
+
+  @override
+  Future<List<StudioJobInfo>> listJobs(
+    String projectId, {
+    int limit = 100,
+  }) async => jobs;
 }
 
 void main() {
@@ -435,6 +503,117 @@ void main() {
 
       expect(expand1, findsOneWidget);
       expect(expand2, findsOneWidget);
+    },
+  );
+
+  test(
+    'StudioController reacts to SSE job, CR, thread, workspace, and resync events',
+    () async {
+      final client = _FakeStudioSseApiClient();
+      final controller = StudioController(client: client);
+      addTearDown(() {
+        controller.dispose();
+        unawaited(client.sseController.close());
+        client.dispose();
+      });
+
+      await controller.refresh();
+      expect(controller.activeProject?.id, 'stu_1');
+
+      client.jobs = const [
+        StudioJobInfo(
+          id: 'job_1',
+          projectId: 'stu_1',
+          jobKind: 'generate',
+          workerRole: 'dev',
+          status: 'running',
+          promptText: 'implement',
+          paramsJson: '{}',
+          createdAtMs: 100,
+        ),
+      ];
+      final initialBoardRev = controller.boardRevision;
+      final initialRunsRev = controller.runsRevision;
+      final initialThreadsRev = controller.threadsRevision;
+      final initialWorkspaceRev = controller.workspaceRevision;
+
+      client.sseController.add(
+        SseEvent(
+          data: jsonEncode({
+            'type': 'job_activity_updated',
+            'data': {
+              'project_id': 'stu_1',
+              'job_id': 'job_1',
+              'status': 'running',
+            },
+          }),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.boardRevision, initialBoardRev);
+      expect(controller.runsRevision, initialRunsRev + 1);
+      expect(controller.runningJobs.map((j) => j.id), ['job_1']);
+
+      client.jobs = const [
+        StudioJobInfo(
+          id: 'job_1',
+          projectId: 'stu_1',
+          jobKind: 'generate',
+          workerRole: 'dev',
+          status: 'completed',
+          promptText: 'implement',
+          paramsJson: '{}',
+          createdAtMs: 100,
+        ),
+      ];
+      client.sseController.add(
+        SseEvent(
+          data: jsonEncode({
+            'type': 'job_updated',
+            'data': {
+              'project_id': 'stu_1',
+              'job_id': 'job_1',
+              'status': 'completed',
+            },
+          }),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.boardRevision, initialBoardRev + 1);
+      expect(controller.runningJobs, isEmpty);
+
+      client.sseController.add(
+        SseEvent(
+          data: jsonEncode({
+            'type': 'thread_updated',
+            'data': {
+              'project_id': 'stu_1',
+              'thread_id': 'thr_1',
+              'status': 'idle',
+            },
+          }),
+        ),
+      );
+      client.sseController.add(
+        SseEvent(
+          data: jsonEncode({
+            'type': 'workspace_changed',
+            'data': {'project_id': 'stu_1', 'paths': ['src/main.ts']},
+          }),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.threadsRevision, initialThreadsRev + 1);
+      expect(controller.workspaceRevision, initialWorkspaceRev + 1);
+
+      final beforeResync = controller.boardRevision;
+      client.sseController.add(
+        SseEvent(data: jsonEncode({'type': 'resync_required'})),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.boardRevision, beforeResync + 1);
     },
   );
 }

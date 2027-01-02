@@ -5,7 +5,7 @@ Assemble, grade, caption, and master non-linear video timelines deterministicall
 ## 1. Zero-GPL Policy and Binary Discovery
 
 - MeerAI Studio never statically links GPL/LGPL FFmpeg libraries.
-- Check availability with `studio_list_binaries`; if `ffmpeg` or `ffprobe` is missing, request operator opt-in via `studio_request_permission(kind: "binary", target: "ffmpeg" | "ffprobe")`.
+- Check availability with `studio-list_binaries`; if `ffmpeg` or `ffprobe` is missing, request operator opt-in via `studio-request_permission(kind: "binary", target: "ffmpeg" | "ffprobe")`.
 - Timeline authoring, `.otio` round-trips, `.srt`/`.vtt`/`.ass` caption conversion, and `.cube` LUT checks always work offline even without `ffmpeg`.
 
 ## 2. Non-Destructive Assembly Workflow
@@ -20,7 +20,7 @@ Assemble, grade, caption, and master non-linear video timelines deterministicall
 ## Verification
 
 1. Probe the final rendered file to confirm codec, pixel format (`yuv420p` for H.264), even dimensions, sample rate (`48000 Hz`), duration, and stream integrity.
-2. Verify measured two-pass loudness (`-14 LUFS +/- 1`, `<= -1.0 dBTP`) and visually inspect sample transition/caption frames with `studio_inspect_video` or `code-inspect_video`.
+2. Verify measured two-pass loudness (`-14 LUFS +/- 1`, `<= -1.0 dBTP`) and visually inspect sample transition/caption frames with `studio-inspect_video` or `code-inspect_video`.
 3. Report output path, file size, probe summary, loudness stats, and note whether human playback review is still needed.
 
 ## References

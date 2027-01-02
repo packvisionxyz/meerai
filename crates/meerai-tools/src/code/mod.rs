@@ -402,6 +402,7 @@ pub(crate) fn definition_for<T: schemars::JsonSchema>(
 ) -> ToolDefinition {
     let settings = schemars::generate::SchemaSettings::draft07().with(|settings| {
         settings.meta_schema = None;
+        settings.inline_subschemas = true;
     });
     let mut generator = schemars::generate::SchemaGenerator::new(settings);
     let schema = generator.root_schema_for::<T>();
@@ -559,7 +560,7 @@ impl Toolset for CodeTools {
             }
             "list_dir" => parse_args::<list_dir::ListDirArgs>(args)
                 .ok()
-                .map(|a| a.path)
+                .map(|a| a.path.unwrap_or_else(|| ".".to_string()))
                 .or_else(|| alias_field(args, &["path", "dir", "directory", "file_path"]))
                 .into_iter()
                 .collect(),

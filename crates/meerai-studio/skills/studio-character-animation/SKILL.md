@@ -35,12 +35,12 @@ See [rigging-and-blending.md](rigging-and-blending.md) for bone hierarchy, blend
 - Store cutout skeletons under `assets/sprites/*.spine.json` (zero Esoteric Software Spine Runtime code).
 - Validate FK bone hierarchies, animated `rotate`/`translate`/`scale` timelines, 2-bone IK targets, path offsets, physics sway, and lossless clipping blocks with `/spine/evaluate` and `SpineEditorView`.
 - Pair gameplay state transitions and frame-locked SFX/hitbox triggers inside `.anim-sm.json` documents.
-- **2D frame-based sprite rules:** Author durations in integer 60 Hz ticks (avoid uneven `80 ms` stutter), hold enemy telegraphs `>= 28` ticks (`~467 ms`), reserve `pingpong` for symmetrical idles (never walks or reverse-played attacks), name side-view limbs **NEAR / FAR**, and crossfade via single-draw premultiplied or `4x4` Bayer-dither dissolves (drawing two `50%` alpha sprites dips combined opacity to `75%`). Use `studio-2d-sprites` for `.sprite.json` sheets and `studio_pack_atlas`.
+- **2D frame-based sprite rules:** Author durations in integer 60 Hz ticks (avoid uneven `80 ms` stutter), hold enemy telegraphs `>= 28` ticks (`~467 ms`), reserve `pingpong` for symmetrical idles (never walks or reverse-played attacks), name side-view limbs **NEAR / FAR**, and crossfade via single-draw premultiplied or `4x4` Bayer-dither dissolves (drawing two `50%` alpha sprites dips combined opacity to `75%`). Use `studio-2d-sprites` for `.sprite.json` sheets and `studio-pack_atlas`.
 
 ## Verification
 
-1. Run `studio_inspect_3d` on rigged `.glb` assets to check clip counts, bone hierarchies, and skinning caps.
-2. Run `studio_browser_probe(filmstrip_frames: 6, onion_skin: true)` on animated rigs and inspect motion arcs, spacing, clipping, and loop-seam deltas across `1–2` self-refinement passes before handoff.
+1. Run `studio-inspect_3d` on rigged `.glb` assets to check clip counts, bone hierarchies, and skinning caps.
+2. Run `studio-browser_probe(filmstrip_frames: 6, onion_skin: true)` on animated rigs and inspect motion arcs, spacing, clipping, and loop-seam deltas across `1–2` self-refinement passes before handoff.
 3. Scrub start, mid-pose, peak action, and loop seam frames in Studio Preview (`?kind=model3d` / `?kind=model2d`) across idle, acceleration, turns, stops, reversals, slopes, and interrupted actions.
 4. Add deterministic tests for foot slide over a recorded loop, worst one-frame bone turn, and packed-vs-source clip error.
 5. Report the fault layer, motion owner (controller vs root motion), worst drift/timing offset, refinement passes run, and states needing art review.

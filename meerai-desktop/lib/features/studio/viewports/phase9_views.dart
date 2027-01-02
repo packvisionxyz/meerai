@@ -38,12 +38,14 @@ class ReviewDiffView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.assets = const [],
+    this.refreshRevision = 0,
     this.onChangeRequestCreated,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final List<StudioAssetInfo> assets;
+  final int refreshRevision;
   final VoidCallback? onChangeRequestCreated;
 
   @override
@@ -67,6 +69,21 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
   void initState() {
     super.initState();
     unawaited(_loadReviews());
+  }
+
+  @override
+  void didUpdateWidget(covariant ReviewDiffView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId) {
+      _reviews = const [];
+      _selectedReviewId = null;
+      _comments = const [];
+      _diff = null;
+      unawaited(_loadReviews());
+    } else if (oldWidget.refreshRevision != widget.refreshRevision ||
+        !identical(oldWidget.client, widget.client)) {
+      unawaited(_loadReviews());
+    }
   }
 
   @override
@@ -408,10 +425,12 @@ class ProjectLinksView extends StatefulWidget {
     super.key,
     required this.client,
     required this.projectId,
+    this.refreshRevision = 0,
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final int refreshRevision;
 
   @override
   State<ProjectLinksView> createState() => _ProjectLinksViewState();
@@ -429,6 +448,18 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
   void initState() {
     super.initState();
     unawaited(_loadLinks());
+  }
+
+  @override
+  void didUpdateWidget(covariant ProjectLinksView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId) {
+      _links = const [];
+      unawaited(_loadLinks());
+    } else if (oldWidget.refreshRevision != widget.refreshRevision ||
+        !identical(oldWidget.client, widget.client)) {
+      unawaited(_loadLinks());
+    }
   }
 
   @override

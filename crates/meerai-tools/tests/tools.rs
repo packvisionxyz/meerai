@@ -134,7 +134,9 @@ async fn unknown_tools_and_malformed_arguments_are_typed_errors() {
 
 #[tokio::test]
 async fn web_tools_enforce_network_policy_and_emit_escalation_hint() {
-    use meerai_tools::{NetworkPolicy, SharedNetworkPolicyResolver, WebTools};
+    use meerai_tools::{
+        NetworkPolicy, SharedNetworkPolicyResolver, WebEscalationProfile, WebTools,
+    };
 
     let denied = WebTools::new()
         .with_network_policy_resolver(SharedNetworkPolicyResolver::new(|| NetworkPolicy::Deny));
@@ -144,7 +146,27 @@ async fn web_tools_enforce_network_policy_and_emit_escalation_hint() {
         .unwrap();
     assert_eq!(deny_run.observation.status, ObservationStatus::Error);
     assert!(deny_run.observation.hint.as_deref().is_some_and(|h| {
-        h.contains("studio_request_permission") && h.contains("hub-request_permission")
+        h.contains("blocked or inaccessible") && !h.contains("studio-") && !h.contains("hub-")
+    }));
+    let studio_denied = WebTools::new()
+        .with_escalation_profile(WebEscalationProfile::Studio)
+        .with_network_policy_resolver(SharedNetworkPolicyResolver::new(|| NetworkPolicy::Deny));
+    let studio_run = studio_denied
+        .invoke_structured("web-fetch", r#"{"url":"https://fonts.google.com"}"#)
+        .await
+        .unwrap();
+    assert!(studio_run.observation.hint.as_deref().is_some_and(|h| {
+        h.contains("studio-request_permission") && !h.contains("hub-request_permission")
+    }));
+    let hub_denied = WebTools::new()
+        .with_escalation_profile(WebEscalationProfile::Hub)
+        .with_network_policy_resolver(SharedNetworkPolicyResolver::new(|| NetworkPolicy::Deny));
+    let hub_run = hub_denied
+        .invoke_structured("web-fetch", r#"{"url":"https://fonts.google.com"}"#)
+        .await
+        .unwrap();
+    assert!(hub_run.observation.hint.as_deref().is_some_and(|h| {
+        h.contains("hub-request_permission") && !h.contains("studio-request_permission")
     }));
     let deny_search = denied
         .invoke_structured("web-search", r#"{"query":"google fonts"}"#)

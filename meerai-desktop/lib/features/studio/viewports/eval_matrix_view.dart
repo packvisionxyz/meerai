@@ -17,6 +17,7 @@ class EvalMatrixView extends StatefulWidget {
     this.filePath,
     this.onContentChanged,
     this.showRawEditor = true,
+    this.refreshRevision = 0,
   });
 
   final StudioApiClient? client;
@@ -26,6 +27,7 @@ class EvalMatrixView extends StatefulWidget {
   final String? filePath;
   final ValueChanged<String>? onContentChanged;
   final bool showRawEditor;
+  final int refreshRevision;
 
   @override
   State<EvalMatrixView> createState() => _EvalMatrixViewState();
@@ -65,6 +67,15 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
       _syncing = true;
       _suiteCtrl.text = next;
       _syncing = false;
+    }
+    if (oldWidget.projectId != widget.projectId) {
+      _runs = widget.initialRuns;
+      if (widget.client != null && widget.initialRuns.isEmpty) {
+        unawaited(_refresh());
+      }
+    } else if (oldWidget.refreshRevision != widget.refreshRevision &&
+        widget.client != null) {
+      unawaited(_refresh());
     }
   }
 

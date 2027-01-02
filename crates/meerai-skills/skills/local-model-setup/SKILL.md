@@ -5,8 +5,8 @@ Set up a local GGUF (`llama-cpp`) or MLX (`mlx`) model from a Hugging Face link 
 ## Workflow
 
 1. **Probe the host and inspect the repo first:**
-   - Call `local_model_probe_system` to inspect OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space, installed runtimes (`llama-server`, `mlx-serve`, `ollama`, `hf`), existing `models.ini` presets, and downloaded local models.
-   - Call `local_model_inspect_hf` with the user's Hugging Face URL or `owner/repo` ID (and optional `revision`).
+   - Call `local_model-probe_system` to inspect OS, CPU/Apple Silicon, RAM, GPU VRAM, free disk space, installed runtimes (`llama-server`, `mlx-serve`, `ollama`, `hf`), existing `models.ini` presets, and downloaded local models.
+   - Call `local_model-inspect_hf` with the user's Hugging Face URL or `owner/repo` ID (and optional `revision`).
 
 2. **Summarize what fits:**
    - Report detected hardware, available memory budget, free disk space, and which runtimes are installed or running.
@@ -23,14 +23,14 @@ Set up a local GGUF (`llama-cpp`) or MLX (`mlx`) model from a Hugging Face link 
      - Whether to start or restart the local server after setup
 
 4. **Download the exact files:**
-   - Call `local_model_download_hf` with exact `include` patterns from `local_model_inspect_hf`:
+   - Call `local_model-download_hf` with exact `include` patterns from `local_model-inspect_hf`:
      - For GGUF: the chosen variant's `include_patterns` (including all split parts) plus the chosen `mmproj` path (and draft file if selected).
      - For MLX: omit `include` so the full repo (weights, tokenizer, and `config.json`) downloads.
    - If the download is gated and fails for auth, explain that `HF_TOKEN` must be set and stop without retrying blindly.
 
 5. **Configure `llama-cpp` models.ini (for GGUF):**
-   - Call `local_model_configure_llama` with the exact downloaded `model`, `shard`, `mmproj`, and `model_draft` paths returned by `local_model_download_hf`, plus the confirmed `ctx_size`, `n_gpu_layers`, `flash_attn`, `cache_type_k`, and `cache_type_v`.
+   - Call `local_model-configure_llama` with the exact downloaded `model`, `shard`, `mmproj`, and `model_draft` paths returned by `local_model-download_hf`, plus the confirmed `ctx_size`, `n_gpu_layers`, `flash_attn`, `cache_type_k`, and `cache_type_v`.
 
 6. **Start or restart the server if requested:**
-   - Call `local_model_manage_server` for `llama_cpp` or `mlx` (passing the downloaded MLX model path and confirmed MLX flags).
+   - Call `local_model-manage_server` for `llama_cpp` or `mlx` (passing the downloaded MLX model path and confirmed MLX flags).
    - Report the final preset ID, downloaded paths, context size, and server status.

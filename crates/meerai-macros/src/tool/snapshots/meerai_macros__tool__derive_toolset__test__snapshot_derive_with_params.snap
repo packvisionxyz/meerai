@@ -1,5 +1,6 @@
 ---
-source: meerai-macros/src/tool/derive_toolset.rs
+source: crates/meerai-macros/src/tool/derive_toolset.rs
+assertion_line: 215
 expression: "crate::test_utils::pretty_macro_output(&output)"
 ---
 #[meerai_core::async_trait]
@@ -22,12 +23,15 @@ where
             schemars::generate::SchemaSettings::draft07()
                 .with(|s| {
                     s.meta_schema = None;
+                    s.inline_subschemas = true;
                 }),
         );
         vec![
             meerai_core::ToolDefinition { r#type : "function".to_string(), name :
             "hello_derive-hello".to_string(), description : "Hello".to_string(),
-            parameters : HelloParams::json_schema(generator).into(), }
+            parameters : serde_json::to_value(generator.root_schema_for:: < HelloParams >
+            ()).unwrap_or_else(| _ | serde_json::json!({ "type" : "object", "properties"
+            : {} })), }
         ]
     }
     fn contain(&self, fn_name: &str) -> bool {

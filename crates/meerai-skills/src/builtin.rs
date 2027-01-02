@@ -115,7 +115,7 @@ mod tests {
             .expect("built-in local-model-setup skill");
         assert_eq!(local_setup.source, DefinitionSource::Builtin);
         assert!(local_setup.model_invocable);
-        assert!(local_setup.body.contains("local_model_inspect_hf"));
+        assert!(local_setup.body.contains("local_model-inspect_hf"));
 
         write_file(
             &dir.path().join(".agents/skills/goal/SKILL.md"),

@@ -12,11 +12,13 @@ class McpLabView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialProbe,
+    this.refreshRevision = 0,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final McpLabProbeInfo? initialProbe;
+  final int refreshRevision;
 
   @override
   State<McpLabView> createState() => _McpLabViewState();
@@ -36,6 +38,18 @@ class _McpLabViewState extends State<McpLabView> {
   void initState() {
     super.initState();
     _probe = widget.initialProbe;
+  }
+
+  @override
+  void didUpdateWidget(covariant McpLabView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId ||
+        oldWidget.refreshRevision != widget.refreshRevision) {
+      setState(() {
+        _probe = widget.initialProbe;
+        _error = null;
+      });
+    }
   }
 
   @override
