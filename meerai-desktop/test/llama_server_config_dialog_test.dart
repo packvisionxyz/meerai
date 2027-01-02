@@ -106,9 +106,9 @@ LlamaServerConfig _parseFixtureConfig(String path, String content) {
 }
 
 void main() {
-  test(
-    'INI helpers round-trip presets, startup flags, comments, and defaults',
-    () {
+  testWidgets(
+    'INI helpers round-trip and LlamaServerConfigDialog edits presets, defaults, and raw INI',
+    (tester) async {
       const initial = '''
 # shared defaults
 [*]
@@ -129,7 +129,6 @@ cache-reuse = 256
 hf-repo = org/repo-b:Q4_K_M
 ctx-size = 65536
 ''';
-
       final renamed = upsertLlamaIniModelSection(
         initial,
         originalId: 'org/model-a',
@@ -158,7 +157,6 @@ ctx-size = 65536
         ).allMatches(renamed).length,
         1,
       );
-
       final withStartupOnB = upsertLlamaIniModelSection(
         '[ * ]\nload-on-startup = true\n\n[a]\nmodel = /a.gguf\nload-on-startup = true\n\n[b]\nmodel = /b.gguf\n',
         originalId: 'b',
@@ -178,7 +176,6 @@ ctx-size = 65536
         withStartupOnB,
         contains('[b]\nmodel = /b.gguf\nload-on-startup = true'),
       );
-
       final updatedDefaults = updateLlamaIniDefaults(
         renamed,
         structuredDefaults: const {
@@ -202,14 +199,7 @@ ctx-size = 65536
       expect(updatedDefaults, contains('batch-size = 1024'));
       expect(updatedDefaults, contains('[org/model-a-renamed]'));
       expect(updatedDefaults, contains('[org/model-b]'));
-    },
-  );
 
-  testWidgets(
-    'LlamaServerConfigDialog edits presets, defaults, and raw INI without Use button',
-    (
-      tester,
-    ) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);

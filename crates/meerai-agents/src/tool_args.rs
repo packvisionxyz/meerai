@@ -15,6 +15,28 @@ const PATH_KEYS: [&str; 7] = [
 ];
 const QUERY_KEYS: [&str; 6] = ["pattern", "query", "regex", "glob", "symbol", "url"];
 const FALLBACK_PREVIEW_KEYS: [&str; 5] = ["command", "cmd", "name", "id", "title"];
+const PAGINATION_KEYS: [&str; 10] = [
+    "offset",
+    "limit",
+    "page",
+    "cursor",
+    "after",
+    "before",
+    "start_line",
+    "end_line",
+    "line_start",
+    "line_end",
+];
+const SCALAR_MODIFIER_KEYS: [&str; 8] = [
+    "case_insensitive",
+    "case_sensitive",
+    "literal",
+    "fixed_strings",
+    "kind",
+    "type",
+    "status",
+    "category",
+];
 
 fn push_unique_trimmed(out: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
@@ -153,6 +175,20 @@ fn summarize_list(items: &[String]) -> Option<String> {
     }
 }
 
+fn push_modifier(out: &mut Vec<String>, canonical: &str, value: Option<&Value>) {
+    match value {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(format!("{canonical}={trimmed}"));
+            }
+        }
+        Some(Value::Bool(b)) => out.push(format!("{canonical}={b}")),
+        Some(Value::Number(n)) => out.push(format!("{canonical}={n}")),
+        _ => {}
+    }
+}
+
 pub(crate) fn read_target_key(tool_name: &str, args: &str) -> (String, String, bool) {
     let Ok(value) = serde_json::from_str::<Value>(args) else {
         return (
@@ -177,11 +213,35 @@ pub(crate) fn read_target_key(tool_name: &str, args: &str) -> (String, String, b
     for q in array_strings(&value, "patterns", &QUERY_KEYS) {
         push_unique_trimmed(&mut queries, &q);
     }
-    let is_paginated_file_read = tool_name == "code-read_file"
-        && (value.as_object().is_some_and(|map| {
-            map.get("offset").is_some_and(|v| !v.is_null())
-                || map.get("limit").is_some_and(|v| !v.is_null())
-        }) || value
+    let mut modifiers = Vec::new();
+    let include_val = value.get("include").or_else(|| {
+        (tool_name == "code-grep")
+            .then(|| value.get("glob"))
+            .flatten()
+    });
+    push_modifier(&mut modifiers, "include", include_val);
+    push_modifier(&mut modifiers, "exclude", value.get("exclude"));
+    push_modifier(&mut modifiers, "output_mode", value.get("output_mode"));
+    push_modifier(
+        &mut modifiers,
+        "context_lines",
+        value.get("context_lines").or_else(|| value.get("C")),
+    );
+    push_modifier(
+        &mut modifiers,
+        "depth",
+        value.get("depth").or_else(|| value.get("max_depth")),
+    );
+    for key in SCALAR_MODIFIER_KEYS {
+        push_modifier(&mut modifiers, key, value.get(key));
+    }
+    modifiers.sort();
+    let is_paginated = value.as_object().is_some_and(|map| {
+        PAGINATION_KEYS
+            .iter()
+            .any(|key| map.get(*key).is_some_and(|v| !v.is_null()))
+    }) || (tool_name == "code-read_file"
+        && value
             .get("files")
             .and_then(Value::as_array)
             .is_some_and(|items| {
@@ -198,7 +258,7 @@ pub(crate) fn read_target_key(tool_name: &str, args: &str) -> (String, String, b
     let query_key = (!sorted_queries.is_empty()).then(|| sorted_queries.join(","));
     let path_label = summarize_list(&paths);
     let query_label = summarize_list(&queries);
-    let (target_key, display_label) = match (query_key, path_key, query_label, path_label) {
+    let (mut target_key, display_label) = match (query_key, path_key, query_label, path_label) {
         (Some(qk), Some(pk), Some(ql), Some(pl)) => (
             format!("{tool_name}:{qk}@{pk}"),
             format!("{tool_name}({ql} in {pl})"),
@@ -214,7 +274,12 @@ pub(crate) fn read_target_key(tool_name: &str, args: &str) -> (String, String, b
             tool_name.to_string(),
         ),
     };
-    (target_key, display_label, is_paginated_file_read)
+    if !modifiers.is_empty() {
+        target_key.push('[');
+        target_key.push_str(&modifiers.join(","));
+        target_key.push(']');
+    }
+    (target_key, display_label, is_paginated)
 }
 
 fn truncate_preview(text: &str) -> String {

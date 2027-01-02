@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/widgets/confirm_dialog.dart';
+import '../../ui/widgets/drag_auto_scroller.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/list_row.dart';
@@ -787,34 +788,37 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                             vertical: AppSpacing.sm,
                           ),
                         )
-                      : ListView(
-                          controller: _railScrollCtrl,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          children: [
-                            for (final row in flatRows.take(
-                              _flatExpanded
-                                  ? flatRows.length
-                                  : kRailVisibleLimit * 2,
-                            ))
-                              _buildRow(
-                                context,
-                                row,
-                                allRows: allRows,
-                                activeHasPending: activeHasPending,
-                              ),
-                            if (flatRows.length > kRailVisibleLimit * 2)
-                              CollapsibleOverflow(
-                                toggleKey: const Key('agent-flat-show-more'),
-                                expanded: _flatExpanded,
-                                hiddenCount:
-                                    flatRows.length - kRailVisibleLimit * 2,
-                                hasActiveHidden: false,
-                                onToggle: () => setState(
-                                  () => _flatExpanded = !_flatExpanded,
+                      : DragAutoScrollArea(
+                          verticalController: _railScrollCtrl,
+                          child: ListView(
+                            controller: _railScrollCtrl,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            children: [
+                              for (final row in flatRows.take(
+                                _flatExpanded
+                                    ? flatRows.length
+                                    : kRailVisibleLimit * 2,
+                              ))
+                                _buildRow(
+                                  context,
+                                  row,
+                                  allRows: allRows,
+                                  activeHasPending: activeHasPending,
                                 ),
-                                children: const [],
-                              ),
-                          ],
+                              if (flatRows.length > kRailVisibleLimit * 2)
+                                CollapsibleOverflow(
+                                  toggleKey: const Key('agent-flat-show-more'),
+                                  expanded: _flatExpanded,
+                                  hiddenCount:
+                                      flatRows.length - kRailVisibleLimit * 2,
+                                  hasActiveHidden: false,
+                                  onToggle: () => setState(
+                                    () => _flatExpanded = !_flatExpanded,
+                                  ),
+                                  children: const [],
+                                ),
+                            ],
+                          ),
                         ))
                 : (groups.isEmpty
                       ? SidebarEmptyState(
@@ -830,23 +834,26 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                             vertical: AppSpacing.sm,
                           ),
                         )
-                      : ListView(
-                          controller: _railScrollCtrl,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          children: [
-                            for (var i = 0; i < groups.length; i++) ...[
-                              if (i > 0) const SizedBox(height: 8),
-                              _buildProjectSection(
-                                context,
-                                groups[i],
-                                allRows: allRows,
-                                branch: groups[i].isActiveWorkspace
-                                    ? branch
-                                    : null,
-                                activeHasPending: activeHasPending,
-                              ),
+                      : DragAutoScrollArea(
+                          verticalController: _railScrollCtrl,
+                          child: ListView(
+                            controller: _railScrollCtrl,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            children: [
+                              for (var i = 0; i < groups.length; i++) ...[
+                                if (i > 0) const SizedBox(height: 8),
+                                _buildProjectSection(
+                                  context,
+                                  groups[i],
+                                  allRows: allRows,
+                                  branch: groups[i].isActiveWorkspace
+                                      ? branch
+                                      : null,
+                                  activeHasPending: activeHasPending,
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         )),
           ),
           RailSettingsFooter(onTap: widget.onOpenSettings),

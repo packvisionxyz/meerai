@@ -937,6 +937,12 @@ External MCPs stay optional; workers build code, Three.js, SVG, shaders, and DSP
     out.push_str(
         "\n## Built-In Tools & Preview\n\n\
 - `studio-validate_shader` — Validates WGSL, GLSL, and `.vfx.json` assets with `naga`.\n\
+- `studio-build_rigged_glb` — Builds static or bone-rigged PBR `.glb` assets with procedural or keyframed clips.\n\
+- `studio-audit_3d_scene` — Audits `.map3d.json` scenes for missing assets, grounding, clipping, and blockout sheets.\n\
+- `studio-render_pose_guide` — Renders beat-locked skeleton guides and hand-protected garment masks for hybrid AI video.\n\
+- `studio-inspect_motion` — Audits `.motion.json` easing, stagger, aspect clipping, and renders filmstrip + onion-skin PNGs.\n\
+- `studio-audit_timeline` — Audits `.timeline.json` assets, gaps, beat sync, and A/V duration deltas.\n\
+- `studio-render_timeline` — Pre-flight audits and masters `.timeline.json` via opt-in `ffmpeg` (`bt709`, `-nostdin`, `loudnorm`).\n\
 - `studio-capture_turntable` — Renders 6-angle turntables into `studio/renders/`.\n\
 - `studio-migrate_project` — Upgrades older Studio projects with a safety checkpoint.\n\
 - Preview Web App — `/api/studio/projects/<project_id>/preview` (Sound, Effect, 3D Model, 2D/Spine, Tilemap, Scene).\n\
@@ -1012,23 +1018,18 @@ mod tests {
             "Custom License\n"
         );
         assert_eq!(fs::read_to_string(&pm_prompt).unwrap(), "# Custom PM\n");
-    }
 
-    #[test]
-    fn c_webgl_scaffold_includes_prerequisites_and_director_setup() {
-        let dir = tempfile::tempdir().unwrap();
-        let template = find_template("game").unwrap();
-        let mut manifest = default_manifest_for_template(&template, "Tiny GL", None);
-        manifest.target_runtime = Some("c_webgl".to_string());
-        ensure_scaffold_files(dir.path(), &template, &manifest, None).unwrap();
-
-        let readme = fs::read_to_string(dir.path().join("README.md")).unwrap();
-        let agents = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
-        for text in [&readme, &agents] {
+        let c_dir = tempfile::tempdir().unwrap();
+        let mut c_manifest = default_manifest_for_template(&template, "Tiny GL", None);
+        c_manifest.target_runtime = Some("c_webgl".to_string());
+        ensure_scaffold_files(c_dir.path(), &template, &c_manifest, None).unwrap();
+        let c_readme = fs::read_to_string(c_dir.path().join("README.md")).unwrap();
+        let c_agents = fs::read_to_string(c_dir.path().join("AGENTS.md")).unwrap();
+        for text in [&c_readme, &c_agents] {
             assert!(text.contains("C99 compiler (cc)"));
             assert!(text.contains("Emscripten (emcc)"));
             assert!(text.contains("**just**"));
         }
-        assert!(agents.contains("studio-inspect_environment"));
+        assert!(c_agents.contains("studio-inspect_environment"));
     }
 }

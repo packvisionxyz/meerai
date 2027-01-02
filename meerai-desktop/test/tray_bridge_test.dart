@@ -57,67 +57,56 @@ Uint8List _decodePngRgba(Uint8List bytes) {
 }
 
 void main() {
-  test('iconAssetForStatus maps every status to a PNG template asset', () {
-    expect(
-      TrayBridge.iconAssetForStatus(DaemonStatus.stopped),
-      'assets/tray/tray_stopped.png',
-    );
-    expect(
-      TrayBridge.iconAssetForStatus(DaemonStatus.starting),
-      'assets/tray/tray_starting.png',
-    );
-    expect(
-      TrayBridge.iconAssetForStatus(DaemonStatus.running),
-      'assets/tray/tray_running.png',
-    );
-    expect(
-      TrayBridge.iconAssetForStatus(DaemonStatus.runningNeedsAttention),
-      'assets/tray/tray_attention.png',
-    );
-    expect(
-      TrayBridge.iconAssetForStatus(DaemonStatus.error),
-      'assets/tray/tray_error.png',
-    );
-  });
+  test(
+    'tray icons map every status to distinct 72x72 monochrome PNG masks',
+    () {
+      expect(
+        TrayBridge.iconAssetForStatus(DaemonStatus.stopped),
+        'assets/tray/tray_stopped.png',
+      );
+      expect(
+        TrayBridge.iconAssetForStatus(DaemonStatus.starting),
+        'assets/tray/tray_starting.png',
+      );
+      expect(
+        TrayBridge.iconAssetForStatus(DaemonStatus.running),
+        'assets/tray/tray_running.png',
+      );
+      expect(
+        TrayBridge.iconAssetForStatus(DaemonStatus.runningNeedsAttention),
+        'assets/tray/tray_attention.png',
+      );
+      expect(
+        TrayBridge.iconAssetForStatus(DaemonStatus.error),
+        'assets/tray/tray_error.png',
+      );
 
-  test('tray PNG assets are distinct 72x72 monochrome alpha masks', () {
-    final signatures = <String>{};
+      final signatures = <String>{};
+      for (final status in DaemonStatus.values) {
+        final assetPath = TrayBridge.iconAssetForStatus(status);
+        final file = File(assetPath);
+        expect(file.existsSync(), isTrue, reason: 'Missing $assetPath');
+        final rgba = _decodePngRgba(file.readAsBytesSync());
 
-    for (final status in DaemonStatus.values) {
-      final assetPath = TrayBridge.iconAssetForStatus(status);
-      final file = File(assetPath);
-      expect(file.existsSync(), isTrue, reason: 'Missing $assetPath');
-      final bytes = file.readAsBytesSync();
-      final rgba = _decodePngRgba(bytes);
-
-      var maxAlpha = 0;
-      for (var i = 0; i < rgba.length; i += 4) {
-        final r = rgba[i];
-        final g = rgba[i + 1];
-        final b = rgba[i + 2];
-        final a = rgba[i + 3];
-        if (a > 0) {
-          expect(r, 0, reason: '$assetPath has non-zero R at pixel ${i ~/ 4}');
-          expect(g, 0, reason: '$assetPath has non-zero G at pixel ${i ~/ 4}');
-          expect(b, 0, reason: '$assetPath has non-zero B at pixel ${i ~/ 4}');
+        var maxAlpha = 0;
+        for (var i = 0; i < rgba.length; i += 4) {
+          final a = rgba[i + 3];
+          if (a > 0) {
+            expect(rgba[i], 0, reason: '$assetPath R at ${i ~/ 4}');
+            expect(rgba[i + 1], 0, reason: '$assetPath G at ${i ~/ 4}');
+            expect(rgba[i + 2], 0, reason: '$assetPath B at ${i ~/ 4}');
+          }
+          if (a > maxAlpha) maxAlpha = a;
         }
-        if (a > maxAlpha) maxAlpha = a;
+        if (status == DaemonStatus.stopped) {
+          expect(maxAlpha, lessThan(160));
+          expect(maxAlpha, greaterThan(0));
+        } else {
+          expect(maxAlpha, 255);
+        }
+        signatures.add(String.fromCharCodes(rgba));
       }
-
-      if (status == DaemonStatus.stopped) {
-        expect(maxAlpha, lessThan(160));
-        expect(maxAlpha, greaterThan(0));
-      } else if (status == DaemonStatus.running ||
-          status == DaemonStatus.runningNeedsAttention ||
-          status == DaemonStatus.error) {
-        expect(maxAlpha, 255);
-      } else {
-        expect(maxAlpha, 255);
-      }
-
-      signatures.add(String.fromCharCodes(rgba));
-    }
-
-    expect(signatures.length, DaemonStatus.values.length);
-  });
+      expect(signatures.length, DaemonStatus.values.length);
+    },
+  );
 }

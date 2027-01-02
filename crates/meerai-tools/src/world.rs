@@ -1179,14 +1179,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn seatbelt_profile_workspace_write_denies_network_and_scopes_writes() {
+    #[tokio::test]
+    async fn sandbox_profiles_mask_sensitive_and_worktree_paths_and_scope_writes() {
         let profile = seatbelt_profile(&SandboxPolicy::WorkspaceWrite {
             workspace_root: PathBuf::from("/tmp/my\"ws\\dir"),
             writable_roots: vec![PathBuf::from("/tmp/extra")],
             network: NetworkPolicy::Deny,
         });
-
         assert!(profile.contains("(version 1)"));
         assert!(profile.contains("(deny default)"));
         assert!(profile.contains("(allow process*)"));
@@ -1202,10 +1201,7 @@ mod tests {
         assert!(profile.contains("(deny file-write*"));
         assert!(profile.contains("(subpath \"/tmp/my\\\"ws\\\\dir/.git/hooks\")"));
         assert!(profile.contains("(subpath \"/tmp/extra/.git/hooks\")"));
-    }
 
-    #[test]
-    fn bwrap_args_builds_workspace_write_and_readonly_invocations() {
         let cmd = WorldCommand {
             program: "sh".to_string(),
             args: vec!["-c".to_string(), "echo ok".to_string()],
@@ -1214,7 +1210,6 @@ mod tests {
             env_allowlist: None,
             injected_env: BTreeMap::new(),
         };
-
         let write_args = bwrap_args_with_sensitive(
             &SandboxPolicy::WorkspaceWrite {
                 workspace_root: PathBuf::from("/workspace"),
@@ -1256,7 +1251,6 @@ mod tests {
                 "echo ok",
             ]
         );
-
         let ro_args = bwrap_args_with_sensitive(
             &SandboxPolicy::ReadOnly {
                 workspace_root: PathBuf::from("/workspace"),
@@ -1269,17 +1263,13 @@ mod tests {
         assert!(!ro_args.contains(&"--unshare-net".to_string()));
         assert!(ro_args.contains(&"--tmpfs".to_string()));
         assert!(ro_args.contains(&"--die-with-parent".to_string()));
-    }
 
-    #[tokio::test]
-    async fn sensitive_paths_are_masked_in_seatbelt_and_bwrap() {
         let _lock = ENV_LOCK.lock().await;
         let fake_home = tempfile::tempdir().unwrap();
         let ssh_dir = fake_home.path().join(".ssh");
         std::fs::create_dir_all(&ssh_dir).unwrap();
         let netrc = fake_home.path().join(".netrc");
         std::fs::write(&netrc, "machine example").unwrap();
-
         let _home = EnvGuard::set("HOME", fake_home.path().to_str().unwrap());
         let _xdg_cfg = EnvGuard::set(
             "XDG_CONFIG_HOME",
@@ -1289,30 +1279,28 @@ mod tests {
             "XDG_DATA_HOME",
             fake_home.path().join(".local/share").to_str().unwrap(),
         );
-
         let ws = tempfile::tempdir().unwrap();
         let env_file = ws.path().join(".env");
         std::fs::write(&env_file, "SECRET=1").unwrap();
         let env_example = ws.path().join(".env.example");
         std::fs::write(&env_example, "SECRET=placeholder").unwrap();
 
-        let ro_policy = SandboxPolicy::ReadOnly {
+        let ro_profile = seatbelt_profile(&SandboxPolicy::ReadOnly {
             workspace_root: ws.path().to_path_buf(),
             network: NetworkPolicy::Deny,
-        };
-        let profile = seatbelt_profile(&ro_policy);
-        assert!(profile.contains("(deny file-read*"));
-        assert!(profile.contains(&ssh_dir.to_string_lossy().to_string()));
-        assert!(profile.contains(&netrc.to_string_lossy().to_string()));
-        assert!(profile.contains(&env_file.to_string_lossy().to_string()));
-        assert!(!profile.contains(&env_example.to_string_lossy().to_string()));
+        });
+        assert!(ro_profile.contains("(deny file-read*"));
+        assert!(ro_profile.contains(&ssh_dir.to_string_lossy().to_string()));
+        assert!(ro_profile.contains(&netrc.to_string_lossy().to_string()));
+        assert!(ro_profile.contains(&env_file.to_string_lossy().to_string()));
+        assert!(!ro_profile.contains(&env_example.to_string_lossy().to_string()));
 
         let write_policy = SandboxPolicy::WorkspaceWrite {
             workspace_root: ws.path().to_path_buf(),
             writable_roots: Vec::new(),
             network: NetworkPolicy::Deny,
         };
-        let cmd = WorldCommand {
+        let ws_cmd = WorldCommand {
             program: "sh".to_string(),
             args: vec!["-c".to_string(), "echo ok".to_string()],
             cwd: ws.path().to_path_buf(),
@@ -1320,7 +1308,7 @@ mod tests {
             env_allowlist: None,
             injected_env: BTreeMap::new(),
         };
-        let args = bwrap_args(&write_policy, &cmd);
+        let args = bwrap_args(&write_policy, &ws_cmd);
         let bind_idx = args.iter().position(|a| a == "--bind").unwrap();
         let tmpfs_ssh_idx = args
             .windows(2)
@@ -1335,10 +1323,7 @@ mod tests {
         assert!(tmpfs_ssh_idx > bind_idx);
         assert!(ro_env_idx > bind_idx);
         assert!(!args.iter().any(|a| a == &*env_example.to_string_lossy()));
-    }
 
-    #[test]
-    fn worktree_masks_parent_git_hooks_sibling_worktrees_and_parent_env() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let hooks = repo.join(".git").join("hooks");
@@ -1355,15 +1340,14 @@ mod tests {
             format!("gitdir: {}\n", self_wt_git.display()),
         )
         .unwrap();
-
-        let profile = seatbelt_profile(&SandboxPolicy::WorkspaceWrite {
+        let wt_profile = seatbelt_profile(&SandboxPolicy::WorkspaceWrite {
             workspace_root: wt,
             writable_roots: Vec::new(),
             network: NetworkPolicy::Deny,
         });
-        assert!(profile.contains(&hooks.canonicalize().unwrap().to_string_lossy().to_string()));
+        assert!(wt_profile.contains(&hooks.canonicalize().unwrap().to_string_lossy().to_string()));
         assert!(
-            profile.contains(
+            wt_profile.contains(
                 &sibling_wt_git
                     .canonicalize()
                     .unwrap()
@@ -1371,46 +1355,41 @@ mod tests {
                     .to_string()
             )
         );
-        assert!(profile.contains(".env"));
-    }
+        assert!(wt_profile.contains(".env"));
 
-    #[test]
-    fn workspace_cache_exempts_only_envrc_and_sets_package_env() {
-        let dir = tempfile::tempdir().unwrap();
-        let ws = dir.path();
-        let cache_pkg = ws.join(".meerai/cache/cargo-home/registry/src/pkg");
+        let cache_dir = tempfile::tempdir().unwrap();
+        let cache_ws = cache_dir.path();
+        let cache_pkg = cache_ws.join(".meerai/cache/cargo-home/registry/src/pkg");
         let cache_envrc = cache_pkg.join(".envrc");
-        let cache_creds = ws.join(".meerai/cache/cargo-home/credentials.toml");
-        let root_envrc = ws.join(".envrc");
+        let cache_creds = cache_ws.join(".meerai/cache/cargo-home/credentials.toml");
+        let root_envrc = cache_ws.join(".envrc");
         std::fs::create_dir_all(&cache_pkg).unwrap();
         std::fs::write(&cache_envrc, "use flake\n").unwrap();
         std::fs::write(&cache_creds, "[registry]\ntoken = \"secret\"\n").unwrap();
         std::fs::write(&root_envrc, "export SECRET=1\n").unwrap();
-
         let mut sensitive = SensitivePaths::default();
-        collect_workspace_sensitive_files(ws, &mut sensitive);
+        collect_workspace_sensitive_files(cache_ws, &mut sensitive);
         assert!(!sensitive.files.contains(&cache_envrc));
         assert!(sensitive.files.contains(&cache_creds));
         assert!(sensitive.files.contains(&root_envrc));
-
-        let policy = SandboxPolicy::WorkspaceWrite {
-            workspace_root: ws.to_path_buf(),
+        let cache_policy = SandboxPolicy::WorkspaceWrite {
+            workspace_root: cache_ws.to_path_buf(),
             writable_roots: Vec::new(),
             network: NetworkPolicy::Deny,
         };
         let env = sandbox_cache_env(
-            &policy,
+            &cache_policy,
             &WorldCommand {
                 program: "sh".to_string(),
                 args: Vec::new(),
-                cwd: ws.to_path_buf(),
+                cwd: cache_ws.to_path_buf(),
                 env_allowlist: None,
                 removed_env_vars: Vec::new(),
                 injected_env: std::collections::BTreeMap::new(),
             },
-            ws,
+            cache_ws,
         );
-        let cache_root = ws.join(".meerai/cache");
+        let cache_root = cache_ws.join(".meerai/cache");
         for (key, subdir) in [
             ("CARGO_HOME", "cargo-home"),
             ("NPM_CONFIG_CACHE", "npm"),

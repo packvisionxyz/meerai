@@ -770,7 +770,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_validation_and_redacted_debug() {
+    fn auth_secrets_tokens_and_origin_policies_enforce_boundaries() {
         assert_eq!(
             ServeSecret::validate("short").unwrap_err(),
             SecretError::TooShort
@@ -787,21 +787,16 @@ mod tests {
             ServeSecret::validate("secret-with-line\nbreak").unwrap_err(),
             SecretError::InvalidCharacters
         );
-
-        let raw = "01234567";
-        let secret = ServeSecret::validate(raw).unwrap();
-        assert_eq!(secret.expose(), raw);
+        let raw_secret = "01234567";
+        let secret = ServeSecret::validate(raw_secret).unwrap();
+        assert_eq!(secret.expose(), raw_secret);
         let debug = format!("{secret:?}");
         assert_eq!(debug, "ServeSecret([REDACTED])");
-        assert!(!debug.contains(raw));
-
+        assert!(!debug.contains(raw_secret));
         let generated = ServeSecret::generate().unwrap();
         assert!(generated.expose().len() >= 32);
         assert!(!format!("{generated:?}").contains(generated.expose()));
-    }
 
-    #[test]
-    fn bearer_token_hashes_redacts_and_rejects_weak_or_default() {
         assert_eq!(
             BearerToken::from_raw("short").unwrap_err(),
             SecretError::TooShort
@@ -810,33 +805,28 @@ mod tests {
             BearerToken::from_raw(DEFAULT_SERVE_SECRET).unwrap_err(),
             SecretError::DefaultSecretNotAllowed
         );
-        let raw = "strong-api-token-12345";
-        let token = BearerToken::from_raw(raw).unwrap();
+        let raw_token = "strong-api-token-12345";
+        let token = BearerToken::from_raw(raw_token).unwrap();
         assert_eq!(format!("{token:?}"), "BearerToken([REDACTED])");
-        assert!(token.verify(raw));
+        assert!(token.verify(raw_token));
         assert!(!token.verify("wrong-api-token-12345"));
-
-        let mut headers = HeaderMap::new();
-        assert!(!has_bearer_auth(&headers));
-        headers.insert(
+        let mut auth_headers = HeaderMap::new();
+        assert!(!has_bearer_auth(&auth_headers));
+        auth_headers.insert(
             http::header::AUTHORIZATION,
-            HeaderValue::from_str(&format!("Bearer {raw}")).unwrap(),
+            HeaderValue::from_str(&format!("Bearer {raw_token}")).unwrap(),
         );
-        assert!(has_bearer_auth(&headers));
-        assert_eq!(verify_bearer_auth(&headers, &token), Ok(()));
-
-        headers.insert(
+        assert!(has_bearer_auth(&auth_headers));
+        assert_eq!(verify_bearer_auth(&auth_headers, &token), Ok(()));
+        auth_headers.insert(
             http::header::AUTHORIZATION,
             HeaderValue::from_static("Bearer wrong-api-token"),
         );
         assert_eq!(
-            verify_bearer_auth(&headers, &token),
+            verify_bearer_auth(&auth_headers, &token),
             Err(AuthFailureReason::InvalidCredentials)
         );
-    }
 
-    #[test]
-    fn host_and_origin_validation() {
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::HOST,
@@ -844,7 +834,6 @@ mod tests {
         );
         let host = validate_host(&headers, 4321).unwrap();
         assert_eq!(host, "127.0.0.1:4321");
-
         headers.insert(
             http::header::ORIGIN,
             HeaderValue::from_static("http://127.0.0.1:4321"),
@@ -854,7 +843,6 @@ mod tests {
             HeaderValue::from_static("application/json; charset=utf-8"),
         );
         assert_eq!(validate_state_changing(&headers, &host), Ok(()));
-
         headers.insert(
             http::header::ORIGIN,
             HeaderValue::from_static("http://localhost:4321"),
@@ -863,7 +851,6 @@ mod tests {
             validate_state_changing(&headers, &host),
             Err(RequestCheckError::DisallowedOrigin)
         );
-
         headers.insert(
             http::header::HOST,
             HeaderValue::from_static("evil.example:4321"),
@@ -872,10 +859,7 @@ mod tests {
             validate_host(&headers, 4321),
             Err(RequestCheckError::DisallowedHost)
         );
-    }
 
-    #[test]
-    fn public_origin_policy_allows_https_and_blocks_downgrades() {
         let origin = PublicOrigin::parse("https://hub.example.com").unwrap();
         let policy = OriginPolicy::for_exposure(
             ExposureMode::LocalTunnel,
@@ -883,45 +867,43 @@ mod tests {
             std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             vec![origin],
         );
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
+        let mut pub_headers = HeaderMap::new();
+        pub_headers.insert(
             http::header::HOST,
             HeaderValue::from_static("hub.example.com"),
         );
-        let validated = validate_host_with_policy(&headers, &policy).unwrap();
+        let validated = validate_host_with_policy(&pub_headers, &policy).unwrap();
         assert!(!validated.is_loopback);
         assert_eq!(validated.origin, "https://hub.example.com");
-
-        headers.insert(
+        pub_headers.insert(
             http::header::ORIGIN,
             HeaderValue::from_static("https://hub.example.com"),
         );
-        headers.insert(
+        pub_headers.insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
         assert_eq!(
-            validate_state_changing_for_origin(&headers, &validated, &Method::POST),
+            validate_state_changing_for_origin(&pub_headers, &validated, &Method::POST),
             Ok(())
         );
-
-        headers.insert(
+        pub_headers.insert(
             http::header::ORIGIN,
             HeaderValue::from_static("http://hub.example.com"),
         );
         assert_eq!(
-            validate_state_changing_for_origin(&headers, &validated, &Method::POST),
+            validate_state_changing_for_origin(&pub_headers, &validated, &Method::POST),
             Err(RequestCheckError::DisallowedOrigin)
         );
-
-        headers.insert(
+        pub_headers.insert(
             http::header::HOST,
             HeaderValue::from_static("127.0.0.1:28860"),
         );
-        let loopback = validate_host_with_policy(&headers, &policy).unwrap();
-        assert!(loopback.is_loopback);
-
+        assert!(
+            validate_host_with_policy(&pub_headers, &policy)
+                .unwrap()
+                .is_loopback
+        );
         let remote_policy = OriginPolicy::for_exposure(
             ExposureMode::RemoteServer,
             28860,
@@ -929,7 +911,7 @@ mod tests {
             vec![PublicOrigin::parse("https://hub.example.com").unwrap()],
         );
         assert_eq!(
-            validate_host_with_policy(&headers, &remote_policy),
+            validate_host_with_policy(&pub_headers, &remote_policy),
             Err(RequestCheckError::DisallowedHost)
         );
     }

@@ -156,6 +156,39 @@ pub struct Mesh3dSummary {
     pub material_count: usize,
     pub animation_count: usize,
     pub has_gaussian_splatting: bool,
+    #[serde(default)]
+    pub skin_count: usize,
+    #[serde(default)]
+    pub joint_count: usize,
+    #[serde(default)]
+    pub morph_target_count: usize,
+    #[serde(default)]
+    pub animation_clips: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GlbClipDiagnostic {
+    pub name: String,
+    pub duration_s: f32,
+    pub channel_count: usize,
+    pub interpolations: Vec<String>,
+    pub max_rotation_step_deg: f32,
+    pub loop_seam_deg: f32,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeshRigHealth {
+    pub pass: bool,
+    pub skin_count: usize,
+    pub joint_count: usize,
+    pub morph_target_count: usize,
+    pub has_node_cycle: bool,
+    pub invalid_joint_refs: usize,
+    pub unnormalized_weight_vertices: usize,
+    pub out_of_range_joint_indices: usize,
+    pub clips: Vec<GlbClipDiagnostic>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +209,49 @@ pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
             arr.iter()
                 .any(|x| x.as_str() == Some("KHR_gaussian_splatting"))
         });
+    let skins = doc.get("skins").and_then(|v| v.as_array());
+    let skin_count = skins.map_or(0, Vec::len);
+    let mut unique_joints = std::collections::HashSet::<u64>::new();
+    if let Some(arr) = skins {
+        for skin in arr {
+            if let Some(joints) = skin.get("joints").and_then(|v| v.as_array()) {
+                for j in joints {
+                    if let Some(idx) = j.as_u64() {
+                        unique_joints.insert(idx);
+                    }
+                }
+            }
+        }
+    }
+    let mut morph_target_count = 0usize;
+    if let Some(meshes) = doc.get("meshes").and_then(|v| v.as_array()) {
+        for mesh in meshes {
+            if let Some(prims) = mesh.get("primitives").and_then(|v| v.as_array()) {
+                for prim in prims {
+                    if let Some(targets) = prim.get("targets").and_then(|v| v.as_array()) {
+                        morph_target_count = morph_target_count.max(targets.len());
+                    }
+                }
+            }
+        }
+    }
+    let animation_clips: Vec<String> = doc
+        .get("animations")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    a.get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| format!("clip_{i}"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(Mesh3dSummary {
         format: MeshFormat::Glb,
         node_count: doc
@@ -190,12 +266,397 @@ pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
             .get("materials")
             .and_then(|v| v.as_array())
             .map_or(0, Vec::len),
-        animation_count: doc
-            .get("animations")
-            .and_then(|v| v.as_array())
-            .map_or(0, Vec::len),
+        animation_count: animation_clips.len(),
         has_gaussian_splatting: has_gs,
+        skin_count,
+        joint_count: unique_joints.len(),
+        morph_target_count,
+        animation_clips,
     })
+}
+
+pub fn analyze_glb_rig_health(bytes: &[u8]) -> Result<MeshRigHealth, RenderError> {
+    let chunks = parse_glb_chunks(bytes)?;
+    let bin = chunks.bin.unwrap_or(&[]);
+    let doc: serde_json::Value = serde_json::from_slice(chunks.json)
+        .map_err(|err| RenderError::InvalidAsset(err.to_string()))?;
+    let empty_vec = Vec::new();
+    let nodes = doc
+        .get("nodes")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+    let skins = doc
+        .get("skins")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+    let meshes = doc
+        .get("meshes")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+    let accessors = doc
+        .get("accessors")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+    let buffer_views = doc
+        .get("bufferViews")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+    let animations = doc
+        .get("animations")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty_vec);
+
+    let mut children_map: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+            for ch in children {
+                if let Some(ci) = ch.as_u64().map(|v| v as usize)
+                    && ci < nodes.len()
+                {
+                    children_map[idx].push(ci);
+                }
+            }
+        }
+    }
+    let mut state = vec![0u8; nodes.len()];
+    let mut has_node_cycle = false;
+    fn dfs_cycle(u: usize, adj: &[Vec<usize>], state: &mut [u8]) -> bool {
+        state[u] = 1;
+        for &v in &adj[u] {
+            if state[v] == 1 {
+                return true;
+            }
+            if state[v] == 0 && dfs_cycle(v, adj, state) {
+                return true;
+            }
+        }
+        state[u] = 2;
+        false
+    }
+    for i in 0..nodes.len() {
+        if state[i] == 0 && dfs_cycle(i, &children_map, &mut state) {
+            has_node_cycle = true;
+            break;
+        }
+    }
+
+    let mut unique_joints = std::collections::HashSet::<u64>::new();
+    let mut invalid_joint_refs = 0usize;
+    let mut max_skin_joints = 0usize;
+    for skin in skins {
+        if let Some(joints) = skin.get("joints").and_then(|v| v.as_array()) {
+            max_skin_joints = max_skin_joints.max(joints.len());
+            for j in joints {
+                match j.as_u64() {
+                    Some(idx) if (idx as usize) < nodes.len() => {
+                        unique_joints.insert(idx);
+                    }
+                    _ => invalid_joint_refs += 1,
+                }
+            }
+        }
+    }
+
+    let mut morph_target_count = 0usize;
+    let mut unnormalized_weight_vertices = 0usize;
+    let mut out_of_range_joint_indices = 0usize;
+    for mesh in meshes {
+        let Some(prims) = mesh.get("primitives").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for prim in prims {
+            if let Some(targets) = prim.get("targets").and_then(|v| v.as_array()) {
+                morph_target_count = morph_target_count.max(targets.len());
+            }
+            let Some(attrs) = prim.get("attributes") else {
+                continue;
+            };
+            if let Some(ji) = attrs.get("JOINTS_0").and_then(|v| v.as_u64())
+                && max_skin_joints > 0
+                && let Some(rows) = read_vec4_u16(bin, accessors, buffer_views, ji as usize)
+            {
+                for row in rows {
+                    if row.iter().any(|&idx| (idx as usize) >= max_skin_joints) {
+                        out_of_range_joint_indices += 1;
+                    }
+                }
+            }
+            if let Some(wi) = attrs.get("WEIGHTS_0").and_then(|v| v.as_u64())
+                && let Some(rows) = read_vec4_f32(bin, accessors, buffer_views, wi as usize)
+            {
+                for row in rows {
+                    let sum = row[0] + row[1] + row[2] + row[3];
+                    if sum > 1e-5 && (sum - 1.0).abs() > 0.02 {
+                        unnormalized_weight_vertices += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    let mut clips = Vec::with_capacity(animations.len());
+    for (ci, anim) in animations.iter().enumerate() {
+        let name = anim
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("clip_{ci}"));
+        let samplers = anim
+            .get("samplers")
+            .and_then(|v| v.as_array())
+            .unwrap_or(&empty_vec);
+        let channels = anim
+            .get("channels")
+            .and_then(|v| v.as_array())
+            .unwrap_or(&empty_vec);
+        let mut interps = std::collections::BTreeSet::new();
+        let mut duration_s = 0.0f32;
+        let mut max_rot_step = 0.0f32;
+        let mut loop_seam = 0.0f32;
+        let lower_name = name.to_ascii_lowercase();
+        let is_cyclic = ["idle", "walk", "run", "loop", "dance"]
+            .iter()
+            .any(|k| lower_name.contains(k));
+
+        for ch in channels {
+            let Some(si) = ch
+                .get("sampler")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+            else {
+                continue;
+            };
+            let Some(sampler) = samplers.get(si) else {
+                continue;
+            };
+            let interp = sampler
+                .get("interpolation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("LINEAR");
+            interps.insert(interp.to_string());
+            if let Some(in_idx) = sampler.get("input").and_then(|v| v.as_u64())
+                && let Some(times) = read_scalar_f32(bin, accessors, buffer_views, in_idx as usize)
+                && let Some(&last_t) = times.last()
+                && last_t.is_finite()
+            {
+                duration_s = duration_s.max(last_t);
+            }
+            let path = ch
+                .pointer("/target/path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if path == "rotation"
+                && let Some(out_idx) = sampler.get("output").and_then(|v| v.as_u64())
+                && let Some(quats) = read_vec4_f32(bin, accessors, buffer_views, out_idx as usize)
+            {
+                for pair in quats.windows(2) {
+                    let ang = quat_angle_deg(pair[0], pair[1]);
+                    if ang > max_rot_step {
+                        max_rot_step = ang;
+                    }
+                }
+                if is_cyclic && let (Some(&first), Some(&last)) = (quats.first(), quats.last()) {
+                    let seam = quat_angle_deg(first, last);
+                    if seam > loop_seam {
+                        loop_seam = seam;
+                    }
+                }
+            }
+        }
+        let mut clip_warnings = Vec::new();
+        if max_rot_step > 55.0 {
+            clip_warnings.push(format!(
+                "clip '{name}' has {max_rot_step:.1} deg single-step rotation jump"
+            ));
+        }
+        if is_cyclic && loop_seam > 12.0 {
+            clip_warnings.push(format!(
+                "cyclic clip '{name}' has {loop_seam:.1} deg loop-seam mismatch"
+            ));
+        }
+        warnings.extend(clip_warnings.iter().cloned());
+        clips.push(GlbClipDiagnostic {
+            name,
+            duration_s: (duration_s * 1000.0).round() / 1000.0,
+            channel_count: channels.len(),
+            interpolations: interps.into_iter().collect(),
+            max_rotation_step_deg: (max_rot_step * 100.0).round() / 100.0,
+            loop_seam_deg: (loop_seam * 100.0).round() / 100.0,
+            warnings: clip_warnings,
+        });
+    }
+
+    if has_node_cycle {
+        warnings.push("node hierarchy contains a cycle".to_string());
+    }
+    if invalid_joint_refs > 0 {
+        warnings.push(format!(
+            "{invalid_joint_refs} invalid skin joint index ref(s)"
+        ));
+    }
+    if out_of_range_joint_indices > 0 {
+        warnings.push(format!(
+            "{out_of_range_joint_indices} JOINTS_0 index value(s) exceed skin joint count"
+        ));
+    }
+    if unnormalized_weight_vertices > 0 {
+        warnings.push(format!(
+            "{unnormalized_weight_vertices} vertex weight row(s) do not sum to 1.0"
+        ));
+    }
+    let pass = !has_node_cycle
+        && invalid_joint_refs == 0
+        && out_of_range_joint_indices == 0
+        && unnormalized_weight_vertices == 0;
+
+    Ok(MeshRigHealth {
+        pass,
+        skin_count: skins.len(),
+        joint_count: unique_joints.len(),
+        morph_target_count,
+        has_node_cycle,
+        invalid_joint_refs,
+        unnormalized_weight_vertices,
+        out_of_range_joint_indices,
+        clips,
+        warnings,
+    })
+}
+
+fn quat_angle_deg(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+        .abs()
+        .clamp(0.0, 1.0);
+    (2.0 * dot.acos()).to_degrees()
+}
+
+fn read_scalar_f32(
+    bin: &[u8],
+    accessors: &[serde_json::Value],
+    buffer_views: &[serde_json::Value],
+    idx: usize,
+) -> Option<Vec<f32>> {
+    let acc = accessors.get(idx)?;
+    if acc.get("type").and_then(|v| v.as_str()) != Some("SCALAR")
+        || acc.get("componentType").and_then(|v| v.as_u64()) != Some(5126)
+    {
+        return None;
+    }
+    let bv_idx = acc.get("bufferView").and_then(|v| v.as_u64())? as usize;
+    let bv = buffer_views.get(bv_idx)?;
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv
+        .get("byteStride")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(4)
+        .max(4);
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base.saturating_add(i.saturating_mul(stride));
+        if off + 4 > bin.len() {
+            return None;
+        }
+        out.push(f32::from_le_bytes([
+            bin[off],
+            bin[off + 1],
+            bin[off + 2],
+            bin[off + 3],
+        ]));
+    }
+    Some(out)
+}
+
+fn read_vec4_f32(
+    bin: &[u8],
+    accessors: &[serde_json::Value],
+    buffer_views: &[serde_json::Value],
+    idx: usize,
+) -> Option<Vec<[f32; 4]>> {
+    let acc = accessors.get(idx)?;
+    if acc.get("type").and_then(|v| v.as_str()) != Some("VEC4")
+        || acc.get("componentType").and_then(|v| v.as_u64()) != Some(5126)
+    {
+        return None;
+    }
+    let bv_idx = acc.get("bufferView").and_then(|v| v.as_u64())? as usize;
+    let bv = buffer_views.get(bv_idx)?;
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let stride = bv
+        .get("byteStride")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(16)
+        .max(16);
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base.saturating_add(i.saturating_mul(stride));
+        if off + 16 > bin.len() {
+            return None;
+        }
+        out.push([
+            f32::from_le_bytes([bin[off], bin[off + 1], bin[off + 2], bin[off + 3]]),
+            f32::from_le_bytes([bin[off + 4], bin[off + 5], bin[off + 6], bin[off + 7]]),
+            f32::from_le_bytes([bin[off + 8], bin[off + 9], bin[off + 10], bin[off + 11]]),
+            f32::from_le_bytes([bin[off + 12], bin[off + 13], bin[off + 14], bin[off + 15]]),
+        ]);
+    }
+    Some(out)
+}
+
+fn read_vec4_u16(
+    bin: &[u8],
+    accessors: &[serde_json::Value],
+    buffer_views: &[serde_json::Value],
+    idx: usize,
+) -> Option<Vec<[u16; 4]>> {
+    let acc = accessors.get(idx)?;
+    if acc.get("type").and_then(|v| v.as_str()) != Some("VEC4") {
+        return None;
+    }
+    let comp = acc.get("componentType").and_then(|v| v.as_u64())?;
+    let elem = match comp {
+        5121 => 1usize,
+        5123 => 2usize,
+        _ => return None,
+    };
+    let bv_idx = acc.get("bufferView").and_then(|v| v.as_u64())? as usize;
+    let bv = buffer_views.get(bv_idx)?;
+    let base = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+        + acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let min_stride = elem * 4;
+    let stride = bv
+        .get("byteStride")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(min_stride)
+        .max(min_stride);
+    let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let off = base.saturating_add(i.saturating_mul(stride));
+        if off + min_stride > bin.len() {
+            return None;
+        }
+        let mut row = [0u16; 4];
+        for (c, slot) in row.iter_mut().enumerate() {
+            let co = off + c * elem;
+            *slot = if elem == 1 {
+                u16::from(bin[co])
+            } else {
+                u16::from_le_bytes([bin[co], bin[co + 1]])
+            };
+        }
+        out.push(row);
+    }
+    Some(out)
 }
 
 pub fn inspect_obj(raw: &str) -> Result<Mesh3dSummary, RenderError> {
@@ -224,6 +685,10 @@ pub fn inspect_obj(raw: &str) -> Result<Mesh3dSummary, RenderError> {
         material_count: 0,
         animation_count: 0,
         has_gaussian_splatting: false,
+        skin_count: 0,
+        joint_count: 0,
+        morph_target_count: 0,
+        animation_clips: Vec::new(),
     })
 }
 

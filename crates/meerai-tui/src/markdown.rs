@@ -769,29 +769,25 @@ mod tests {
     }
 
     #[test]
-    fn renders_code_blocks_with_a_background() {
-        let lines = render("Run it:\n\n```sh\ncargo test --workspace\n```\n", 80);
-        let code: Vec<&MarkdownLine> = lines.iter().filter(|line| line.code).collect();
-        assert_eq!(code.len(), 1);
-        assert_eq!(row_text(code[0]), "cargo test --workspace");
+    fn renders_code_blocks_inline_code_bold_and_lists() {
+        let block_lines = render("Run it:\n\n```sh\ncargo test --workspace\n```\n", 80);
+        let code_block: Vec<&MarkdownLine> = block_lines.iter().filter(|line| line.code).collect();
+        assert_eq!(code_block.len(), 1);
+        assert_eq!(row_text(code_block[0]), "cargo test --workspace");
         assert!(
-            code[0]
+            code_block[0]
                 .spans
                 .iter()
                 .all(|span| span.style.bg == Some(theme::p().surface_high))
         );
-    }
 
-    #[test]
-    fn renders_inline_code_bold_and_lists() {
         let lines = render(
             "Use `cargo test` now.\n\n**Stop** here\n\n- one\n- two\n",
             80,
         );
-        let code = find_span(&lines, "cargo test");
-        assert_eq!(code.style.fg, Some(theme::p().warning));
-        assert_eq!(code.style.bg, None);
-
+        let inline = find_span(&lines, "cargo test");
+        assert_eq!(inline.style.fg, Some(theme::p().warning));
+        assert_eq!(inline.style.bg, None);
         let stop = lines
             .iter()
             .find(|line| line.spans.iter().any(|span| span.content.contains("Stop")))
@@ -801,7 +797,6 @@ mod tests {
                 .iter()
                 .any(|span| span.style.add_modifier.contains(Modifier::BOLD))
         );
-
         let bullets: Vec<&MarkdownLine> = lines
             .iter()
             .filter(|line| line.spans.iter().any(|span| span.content.contains('•')))

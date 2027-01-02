@@ -1242,99 +1242,96 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn checkpoints_plain_directory_lifecycle_diff_and_undo() {
-        let ws = TempDir::new().unwrap();
-        let data = TempDir::new().unwrap();
-        fs::write(ws.path().join("README.md"), "v1\n").unwrap();
-        fs::create_dir_all(ws.path().join("src")).unwrap();
-        fs::write(ws.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    fn checkpoints_plain_directory_legacy_metadata_and_baseline_renders() {
+        {
+            let ws = TempDir::new().unwrap();
+            let data = TempDir::new().unwrap();
+            fs::write(ws.path().join("README.md"), "v1\n").unwrap();
+            fs::create_dir_all(ws.path().join("src")).unwrap();
+            fs::write(ws.path().join("src/main.rs"), "fn main() {}\n").unwrap();
 
-        let cp1 = create_checkpoint(
-            ws.path(),
-            Some(data.path()),
-            CheckpointCreateRequest {
-                label: "initial".to_string(),
-                created_by: "orch".to_string(),
-                reason: Some("baseline".to_string()),
-                snapshot_id: Some("ssnap_01".to_string()),
-                tags: vec!["milestone".to_string(), "milestone".to_string()],
-            },
-        )
-        .unwrap();
-        assert_eq!(cp1.files_tracked, 2);
-        assert_eq!(cp1.files_changed, 2);
-        assert_eq!(cp1.snapshot_id.as_deref(), Some("ssnap_01"));
-        assert_eq!(cp1.tags, vec!["milestone"]);
-        assert!(!ws.path().join(".git").exists());
+            let cp1 = create_checkpoint(
+                ws.path(),
+                Some(data.path()),
+                CheckpointCreateRequest {
+                    label: "initial".to_string(),
+                    created_by: "orch".to_string(),
+                    reason: Some("baseline".to_string()),
+                    snapshot_id: Some("ssnap_01".to_string()),
+                    tags: vec!["milestone".to_string(), "milestone".to_string()],
+                },
+            )
+            .unwrap();
+            assert_eq!(cp1.files_tracked, 2);
+            assert_eq!(cp1.files_changed, 2);
+            assert_eq!(cp1.snapshot_id.as_deref(), Some("ssnap_01"));
+            assert_eq!(cp1.tags, vec!["milestone"]);
+            assert!(!ws.path().join(".git").exists());
 
-        fs::write(ws.path().join("README.md"), "v2\n").unwrap();
-        fs::write(ws.path().join("extra.txt"), "added\n").unwrap();
-        fs::remove_file(ws.path().join("src/main.rs")).unwrap();
+            fs::write(ws.path().join("README.md"), "v2\n").unwrap();
+            fs::write(ws.path().join("extra.txt"), "added\n").unwrap();
+            fs::remove_file(ws.path().join("src/main.rs")).unwrap();
+            let diff = diff_checkpoint(ws.path(), Some(data.path()), &cp1.id, None, true).unwrap();
+            assert_eq!(diff.files_changed, 3);
+            assert_eq!(diff.to_ref, "working_tree");
+            assert!(diff.patch.as_deref().unwrap_or("").contains("+v2"));
 
-        let diff = diff_checkpoint(ws.path(), Some(data.path()), &cp1.id, None, true).unwrap();
-        assert_eq!(diff.files_changed, 3);
-        assert_eq!(diff.to_ref, "working_tree");
-        assert!(diff.patch.as_deref().unwrap_or("").contains("+v2"));
+            let restore = restore_checkpoint(
+                ws.path(),
+                Some(data.path()),
+                &cp1.id,
+                None,
+                "orch",
+                Some("revert bad edits"),
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(ws.path().join("README.md")).unwrap(),
+                "v1\n"
+            );
+            assert_eq!(
+                fs::read_to_string(ws.path().join("src/main.rs")).unwrap(),
+                "fn main() {}\n"
+            );
+            assert!(!ws.path().join("extra.txt").exists());
+            assert!(
+                restore
+                    .safety_checkpoint
+                    .label
+                    .starts_with("auto-pre-restore")
+            );
+            restore_checkpoint(
+                ws.path(),
+                Some(data.path()),
+                &restore.safety_checkpoint.id,
+                None,
+                "orch",
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(ws.path().join("README.md")).unwrap(),
+                "v2\n"
+            );
+            assert_eq!(
+                fs::read_to_string(ws.path().join("extra.txt")).unwrap(),
+                "added\n"
+            );
+            assert!(!ws.path().join("src/main.rs").exists());
+            assert_eq!(
+                list_checkpoints(ws.path(), Some(data.path()), 10)
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
 
-        let restore = restore_checkpoint(
-            ws.path(),
-            Some(data.path()),
-            &cp1.id,
-            None,
-            "orch",
-            Some("revert bad edits"),
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read_to_string(ws.path().join("README.md")).unwrap(),
-            "v1\n"
-        );
-        assert_eq!(
-            fs::read_to_string(ws.path().join("src/main.rs")).unwrap(),
-            "fn main() {}\n"
-        );
-        assert!(!ws.path().join("extra.txt").exists());
-        assert!(
-            restore
-                .safety_checkpoint
-                .label
-                .starts_with("auto-pre-restore")
-        );
-
-        restore_checkpoint(
-            ws.path(),
-            Some(data.path()),
-            &restore.safety_checkpoint.id,
-            None,
-            "orch",
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read_to_string(ws.path().join("README.md")).unwrap(),
-            "v2\n"
-        );
-        assert_eq!(
-            fs::read_to_string(ws.path().join("extra.txt")).unwrap(),
-            "added\n"
-        );
-        assert!(!ws.path().join("src/main.rs").exists());
-
-        let listed = list_checkpoints(ws.path(), Some(data.path()), 10).unwrap();
-        assert_eq!(listed.len(), 3);
-    }
-
-    #[test]
-    fn legacy_commit_metadata_deserializes_without_snapshot_or_tags() {
         let body = "chk-1: old\n\n{\"id\":\"chk-1\",\"label\":\"old\",\"tree_oid\":\"def456\",\"created_at_ms\":1,\"created_by\":\"orch\",\"files_tracked\":2,\"files_changed\":1}\n";
         let summary = parse_commit_body("abc123", "def456", body).unwrap();
         assert_eq!(summary.id, "chk-1");
         assert_eq!(summary.snapshot_id, None);
         assert!(summary.tags.is_empty());
-    }
 
-    #[test]
-    fn tracks_baseline_renders_and_ignores_transient_renders() {
         let ws = TempDir::new().unwrap();
         let data = TempDir::new().unwrap();
         let gitignore = "studio/renders/*\n!studio/renders/.gitkeep\n!studio/renders/baseline/\n!studio/renders/baseline/**\n";
@@ -1347,11 +1344,9 @@ mod tests {
             "init",
         )
         .unwrap();
-
         fs::create_dir_all(ws.path().join("studio/renders/baseline")).unwrap();
         fs::create_dir_all(ws.path().join("studio/renders/turntable")).unwrap();
         fs::write(ws.path().join("studio/renders/.gitkeep"), "").unwrap();
-
         let base = create_checkpoint(
             ws.path(),
             Some(data.path()),
@@ -1364,7 +1359,6 @@ mod tests {
             },
         )
         .unwrap();
-
         let baseline_rel = "studio/renders/baseline/contact-sheet.png";
         fs::write(ws.path().join(baseline_rel), b"png-baseline").unwrap();
         fs::write(ws.path().join("studio/renders/preview.png"), b"transient").unwrap();
@@ -1373,11 +1367,9 @@ mod tests {
             b"transient-angle",
         )
         .unwrap();
-
         let diff = diff_checkpoint(ws.path(), Some(data.path()), &base.id, None, false).unwrap();
         let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec![baseline_rel]);
-
         let commit = crate::diff::commit_workspace_changes(
             ws.path(),
             "feat(renders): add baseline contact sheet (DEF-1)",
@@ -1387,7 +1379,6 @@ mod tests {
         .unwrap()
         .expect("baseline render should commit");
         assert_eq!(commit.files_committed, 1);
-
         let repo = Repository::open(ws.path()).unwrap();
         let tree = repo.head().unwrap().peel_to_tree().unwrap();
         assert!(tree.get_path(Path::new(baseline_rel)).is_ok());

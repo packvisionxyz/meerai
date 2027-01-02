@@ -2,7 +2,6 @@ use super::tools::StepChannel;
 use super::*;
 use meerai_common::settings::EffortLevel;
 use meerai_core::ToolDefinition;
-use meerai_core::prompt::REPEATED_BATCH_NOTICE;
 
 fn effort_level(effort: EffortLevel) -> genai::chat::ReasoningEffort {
     match effort {
@@ -1193,136 +1192,11 @@ impl MultiTurnAgent {
                 batch_cycles.reset();
             } else {
                 toolless_text_tracker.reset();
-                let edit_batch = tool_calls.iter().all(|call| {
-                    matches!(call.fn_name.as_str(), "code-edit_file" | "code-write_file")
-                });
-                let all_read_only = tool_calls.iter().all(|call| {
-                    let args = call.fn_arguments.to_string();
-                    self.tools.iter().any(|tool| {
-                        tool.contain(&call.fn_name)
-                            && tool.effect_of_call(&call.fn_name, &args) == EffectClass::Read
-                    })
-                });
-                let has_polling = tool_calls.iter().any(|call| {
-                    super::tools::DYNAMIC_POLLING_TOOLS.contains(&call.fn_name.as_str())
-                });
-                let mut parts: Vec<String> = tool_calls
-                    .iter()
-                    .map(|call| {
-                        format!(
-                            "{}:{}",
-                            call.fn_name,
-                            crate::tool_args::canonical_json_value(&call.fn_arguments)
-                        )
-                    })
-                    .collect();
-                parts.sort();
-                let signature = parts.join("|");
-                let signal = batch_cycles.record(
-                    signature,
-                    !all_read_only && !has_polling,
-                    tool_calls.len() > 1,
-                );
-                let offender_summary = || {
-                    let mut names: Vec<&str> = tool_calls
-                        .iter()
-                        .map(|call| call.fn_name.as_str())
-                        .collect();
-                    names.sort_unstable();
-                    names.dedup();
-                    match names.len() {
-                        0 => String::new(),
-                        1 => names[0].to_string(),
-                        2..=3 => names.join(", "),
-                        count => format!("{} (+{} more)", names[0], count - 1),
-                    }
-                };
-                match signal {
-                    super::tools::BatchCycleSignal::None => {}
-                    super::tools::BatchCycleSignal::DiagnoseIdentical => {
-                        if edit_batch {
-                            self.emit_circuit_breaker(
-                                event_tx,
-                                BreakerKind::RepeatedIdenticalEdit,
-                                BreakerAction::DiagnosticInjected,
-                                Some(offender_summary()),
-                            )
-                            .await;
-                        }
-                        self.log_event(
-                            event_tx,
-                            SessionEvent::UserMessage {
-                                source: InputSource::RuntimeContext,
-                                content: vec![ContentBlock::Text(
-                                    REPEATED_BATCH_NOTICE.to_string(),
-                                )],
-                            },
-                        )
-                        .await;
-                    }
-                    super::tools::BatchCycleSignal::FailIdentical => {
-                        let offender = offender_summary();
-                        if edit_batch {
-                            self.emit_circuit_breaker(
-                                event_tx,
-                                BreakerKind::RepeatedIdenticalEdit,
-                                BreakerAction::TurnFailed,
-                                Some(offender.clone()),
-                            )
-                            .await;
-                        }
-                        return Err(TurnError::loop_detected(anyhow!(
-                            "loop detected: repeated identical tool calls ({offender})"
-                        )));
-                    }
-                    super::tools::BatchCycleSignal::DiagnoseOscillation {
-                        period,
-                        repetitions,
-                    } => {
-                        let offender = offender_summary();
-                        if edit_batch {
-                            self.emit_circuit_breaker(
-                                event_tx,
-                                BreakerKind::RepeatedIdenticalEdit,
-                                BreakerAction::DiagnosticInjected,
-                                Some(format!("{offender}; period {period}, {repetitions} cycles")),
-                            )
-                            .await;
-                        }
-                        self.log_event(
-                            event_tx,
-                            SessionEvent::UserMessage {
-                                source: InputSource::RuntimeContext,
-                                content: vec![ContentBlock::Text(
-                                    OSCILLATING_BATCH_NOTICE.to_string(),
-                                )],
-                            },
-                        )
-                        .await;
-                    }
-                    super::tools::BatchCycleSignal::FailOscillation {
-                        period,
-                        repetitions,
-                    } => {
-                        let offender = offender_summary();
-                        if edit_batch {
-                            self.emit_circuit_breaker(
-                                event_tx,
-                                BreakerKind::RepeatedIdenticalEdit,
-                                BreakerAction::TurnFailed,
-                                Some(format!("{offender}; period {period}, {repetitions} cycles")),
-                            )
-                            .await;
-                        }
-                        return Err(TurnError::loop_detected(anyhow!(
-                            "loop detected: oscillating tool calls ({offender}; period {period}, {repetitions} cycles)"
-                        )));
-                    }
-                }
             }
 
             let exec_summary = if tool_calls.is_empty() {
                 super::tools::StepExecutionSummary {
+                    batch: None,
                     stop_reason: None,
                     had_mutating_call: false,
                     succeeded_mutating_delegation: false,
@@ -1401,6 +1275,106 @@ impl MultiTurnAgent {
                 self.read_tracker.invalidate_seen();
             }
 
+            if let Some(batch) = exec_summary.batch {
+                if batch.workspace_changed {
+                    batch_cycles.record_workspace_change();
+                }
+                let edit_batch = batch.edit_batch;
+                let signal = batch_cycles.record(super::tools::BatchStepInput {
+                    signature: batch.signature,
+                    tool_names: batch.tool_names,
+                    outcome_hash: batch.outcome_hash,
+                    kind: batch.kind,
+                    repeat_weight: batch.repeat_weight,
+                    all_failed: batch.all_failed,
+                    failure_diagnostic_injected: batch.failure_diagnostic_injected,
+                });
+                let identical_kind = if edit_batch {
+                    BreakerKind::RepeatedIdenticalEdit
+                } else {
+                    BreakerKind::RepeatedToolCall
+                };
+                let oscillation_kind = if edit_batch {
+                    BreakerKind::RepeatedIdenticalEdit
+                } else {
+                    BreakerKind::OscillatingToolCall
+                };
+                match signal {
+                    super::tools::BatchCycleSignal::None => {}
+                    super::tools::BatchCycleSignal::DiagnoseIdentical {
+                        offender,
+                        count,
+                        mode,
+                    } => {
+                        let detail = format!("{offender} x{count}; {}", mode.detail_label());
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            identical_kind,
+                            BreakerAction::DiagnosticInjected,
+                            Some(detail),
+                        )
+                        .await;
+                        let unchanged = mode != super::tools::RepeatMode::VaryingOutcome;
+                        self.emit_runtime_note(
+                            event_tx,
+                            repeated_batch_notice(&offender, count, unchanged),
+                        )
+                        .await;
+                    }
+                    super::tools::BatchCycleSignal::FailIdentical {
+                        offender,
+                        count,
+                        mode,
+                    } => {
+                        let detail = format!("{offender} x{count}; {}", mode.detail_label());
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            identical_kind,
+                            BreakerAction::TurnFailed,
+                            Some(detail.clone()),
+                        )
+                        .await;
+                        return Err(TurnError::loop_detected(anyhow!(
+                            "loop detected: repeated identical tool calls ({detail})"
+                        )));
+                    }
+                    super::tools::BatchCycleSignal::DiagnoseOscillation {
+                        offender,
+                        period,
+                        repetitions,
+                    } => {
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            oscillation_kind,
+                            BreakerAction::DiagnosticInjected,
+                            Some(format!("{offender}; period {period}, {repetitions} cycles")),
+                        )
+                        .await;
+                        self.emit_runtime_note(
+                            event_tx,
+                            oscillating_batch_notice(&offender, period, repetitions),
+                        )
+                        .await;
+                    }
+                    super::tools::BatchCycleSignal::FailOscillation {
+                        offender,
+                        period,
+                        repetitions,
+                    } => {
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            oscillation_kind,
+                            BreakerAction::TurnFailed,
+                            Some(format!("{offender}; period {period}, {repetitions} cycles")),
+                        )
+                        .await;
+                        return Err(TurnError::loop_detected(anyhow!(
+                            "loop detected: oscillating tool calls ({offender}; period {period}, {repetitions} cycles)"
+                        )));
+                    }
+                }
+            }
+
             let enforce_read_only_drift = !plan_mode
                 && self.harness.as_ref().is_none_or(|harness| {
                     harness.config.read_only_drift == crate::harness::ReadOnlyDriftPolicy::Enforce
@@ -1437,14 +1411,7 @@ impl MultiTurnAgent {
                         )),
                     )
                     .await;
-                    self.log_event(
-                        event_tx,
-                        SessionEvent::UserMessage {
-                            source: InputSource::RuntimeContext,
-                            content: vec![ContentBlock::Text(notice.to_string())],
-                        },
-                    )
-                    .await;
+                    self.emit_runtime_note(event_tx, notice.to_string()).await;
                 }
                 if snapshot.redundant_steps >= redundant_read_fail_steps
                     || snapshot.drift_steps >= read_only_drift_fail_steps
@@ -1491,14 +1458,8 @@ impl MultiTurnAgent {
                             Some(detail),
                         )
                         .await;
-                        self.log_event(
-                            event_tx,
-                            SessionEvent::UserMessage {
-                                source: InputSource::RuntimeContext,
-                                content: vec![ContentBlock::Text(NO_PROGRESS_NOTICE.to_string())],
-                            },
-                        )
-                        .await;
+                        self.emit_runtime_note(event_tx, NO_PROGRESS_NOTICE.to_string())
+                            .await;
                     }
                     if no_progress_steps >= no_progress_fail_steps {
                         let offender = write_call_summary(&tool_calls, &self.tools);

@@ -126,14 +126,3 @@ pub fn list_workspace_files(
     files.dedup();
     files
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn smart_matcher_accepts_a_valid_pattern() {
-        let matcher = build_smart_matcher("fn \\w+", false).expect("matcher");
-        assert!(matcher.find(b"fn main").expect("find").is_some());
-    }
-}

@@ -16,6 +16,7 @@ When a character looks wrong, inspect in order and fix only the lowest faulty la
 Avoid hand-coding dense per-frame Euler keyframe tables for multi-bone rigs. Pick the route that matches the asset:
 
 - **Organic 3D characters:** Export a static T/A-pose `.glb` and rig via Blender Rigify scripts or template-free auto-riggers (`UniRig`, `RigAnything`, or Mixamo-compatible standard humanoid skeletons) with retargeted motion clips.
+- **Pre-rigged procedural `.glb` assets:** Build deterministic skeletal `.glb` files with bound bones (`JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`), parent-blended weights, and phase-lagged procedural presets (`idle_breathe`, `walk_cycle`, `gesture_cue`, `secondary_sway`) via `studio-build_rigged_glb`.
 - **Mechanical rigs, cranes, turrets, and stylized creatures:** Drive motion with **analytic procedural math rigs**—closed-form damped harmonic springs, phase-coupled oscillators, 2-bone analytic IK, and volume-preserving squash-and-stretch (`scale_x = scale_z = 1 / sqrt(scale_y)`).
 - **2D cutout / Spine 4.2:** Author `4–6` extreme storytelling poses (`anticipation`, `contact`, `passing`, `peak`, `follow-through`) with explicit easing curves (`cubic-bezier`), avoiding uniform linear interpolation.
 
@@ -39,8 +40,9 @@ See [rigging-and-blending.md](rigging-and-blending.md) for bone hierarchy, blend
 
 ## Verification
 
-1. Run `studio-inspect_3d` on rigged `.glb` assets to check clip counts, bone hierarchies, and skinning caps.
-2. Run `studio-browser_probe(filmstrip_frames: 6, onion_skin: true)` on animated rigs and inspect motion arcs, spacing, clipping, and loop-seam deltas across `1–2` self-refinement passes before handoff.
+1. Run `studio-inspect_3d` on rigged `.glb` assets to check clip counts, bone hierarchies, skinning caps, and `rig_health` (cycles, weight normalization, rotation jumps, loop seams).
+2. Run `studio-spine_eval(sample_frames: 6, onion_skin: true)` on `.spine.json` clips to inspect motion-health curves, foot slide, loop-seam delta, and onion-skin arcs.
+3. Run `studio-browser_probe(filmstrip_frames: 6, onion_skin: true)` on animated rigs and inspect motion arcs, spacing, clipping, and loop-seam deltas across `1–2` self-refinement passes before handoff.
 3. Scrub start, mid-pose, peak action, and loop seam frames in Studio Preview (`?kind=model3d` / `?kind=model2d`) across idle, acceleration, turns, stops, reversals, slopes, and interrupted actions.
 4. Add deterministic tests for foot slide over a recorded loop, worst one-frame bone turn, and packed-vs-source clip error.
 5. Report the fault layer, motion owner (controller vs root motion), worst drift/timing offset, refinement passes run, and states needing art review.

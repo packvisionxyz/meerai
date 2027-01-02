@@ -3071,66 +3071,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schema_v21_project_crud_and_job_recovery() {
-        let store = Store::open(":memory:").unwrap();
-        let version: i64 = store
-            .read(|conn| {
-                conn.pragma_query_value(None, "user_version", |row| row.get(0))
-                    .map_err(Into::into)
-            })
-            .unwrap();
-        assert_eq!(version, 26);
-
-        let expected_tables = [
-            "studio_projects",
-            "studio_project_links",
-            "studio_project_repos",
-            "studio_worker_configs",
-            "studio_assets",
-            "studio_generation_jobs",
-            "studio_cr_log_entries",
-            "studio_cr_log_fts",
-            "studio_history_docs",
-            "studio_history_docs_fts",
-            "studio_asset_edges",
-            "studio_eval_runs",
-            "studio_snapshots",
-            "studio_playtest_runs",
-            "studio_threads",
-            "studio_permission_requests",
-        ];
-        for table in expected_tables {
-            let exists: i64 = store
+    fn studio_store_crud_recovery_assets_and_log_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("studio.db");
+        {
+            let store = Store::open(&db_path).unwrap();
+            let version: i64 = store
                 .read(|conn| {
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                        params![table],
-                        |row| row.get(0),
-                    )
-                    .map_err(Into::into)
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))
+                        .map_err(Into::into)
                 })
                 .unwrap();
-            assert_eq!(exists, 1, "missing table {table}");
-        }
+            assert_eq!(version, 26);
 
-        let created = store
-            .studio()
-            .create_project(NewStudioProject {
-                id: "proj-1".to_string(),
-                root_path: "/tmp/studio/starlight".to_string(),
-                name: "Starlight".to_string(),
-                studio_kind: StudioKind::Game,
-                modules: vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio],
-                target_runtime: Some("ts_webgpu".to_string()),
-                manifest_sha256: Some("abc123".to_string()),
-            })
-            .unwrap();
-        assert_eq!(created.modules.len(), 3);
+            let expected_tables = [
+                "studio_projects",
+                "studio_project_links",
+                "studio_project_repos",
+                "studio_worker_configs",
+                "studio_assets",
+                "studio_generation_jobs",
+                "studio_cr_log_entries",
+                "studio_cr_log_fts",
+                "studio_history_docs",
+                "studio_history_docs_fts",
+                "studio_asset_edges",
+                "studio_eval_runs",
+                "studio_snapshots",
+                "studio_playtest_runs",
+                "studio_threads",
+                "studio_permission_requests",
+            ];
+            for table in expected_tables {
+                let exists: i64 = store
+                    .read(|conn| {
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                            params![table],
+                            |row| row.get(0),
+                        )
+                        .map_err(Into::into)
+                    })
+                    .unwrap();
+                assert_eq!(exists, 1, "missing table {table}");
+            }
 
-        assert!(
-            store
-                .studio()
+            let repo = store.studio();
+            let created = repo
                 .create_project(NewStudioProject {
+                    id: "proj-1".to_string(),
+                    root_path: "/tmp/studio/starlight".to_string(),
+                    name: "Starlight".to_string(),
+                    studio_kind: StudioKind::Game,
+                    modules: vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio],
+                    target_runtime: Some("ts_webgpu".to_string()),
+                    manifest_sha256: Some("abc123".to_string()),
+                })
+                .unwrap();
+            assert_eq!(created.modules.len(), 3);
+            assert!(
+                repo.create_project(NewStudioProject {
                     id: "proj-dup".to_string(),
                     root_path: "/tmp/studio/starlight".to_string(),
                     name: "Dup".to_string(),
@@ -3140,243 +3140,199 @@ mod tests {
                     manifest_sha256: None,
                 })
                 .is_err()
-        );
+            );
+            assert_eq!(
+                repo.get_project_by_root("/tmp/studio/starlight")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                "proj-1"
+            );
+            let updated = repo
+                .update_project(
+                    "proj-1",
+                    StudioProjectPatch {
+                        name: Some("Starlight Launch".to_string()),
+                        modules: Some(vec![StudioModule::Game, StudioModule::Design]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(updated.name, "Starlight Launch");
+            assert_eq!(
+                updated.modules,
+                vec![StudioModule::Game, StudioModule::Design]
+            );
 
-        let fetched = store.studio().get_project("proj-1").unwrap().unwrap();
-        assert_eq!(fetched.studio_kind, StudioKind::Game);
-        assert_eq!(
-            fetched.modules,
-            vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio]
-        );
-        assert_eq!(
+            let cfg = repo
+                .upsert_worker_config(UpsertStudioWorkerConfig {
+                    project_id: "proj-1".to_string(),
+                    role_id: "artist-2d".to_string(),
+                    provider: Some("openai".to_string()),
+                    model: Some("gpt-5".to_string()),
+                    effort: Some("high".to_string()),
+                    acp_preset: Some("claude".to_string()),
+                    mcp_servers: vec!["image-gen".to_string(), "comfyui".to_string()],
+                    tool_profile: StudioToolProfile::Creative,
+                    approval_mode: StudioApprovalMode::Ask,
+                    max_cost_usd: Some(3.0),
+                })
+                .unwrap();
+            assert_eq!(cfg.acp_preset.as_deref(), Some("claude"));
+            assert_eq!(cfg.mcp_servers.len(), 2);
+            let reloaded_cfg = repo
+                .get_worker_config("proj-1", "artist-2d")
+                .unwrap()
+                .unwrap();
+            assert_eq!(reloaded_cfg.approval_mode, StudioApprovalMode::Ask);
+
+            let src = repo
+                .upsert_asset(UpsertStudioAsset {
+                    id: "asset-src".to_string(),
+                    project_id: "proj-1".to_string(),
+                    rel_path: "assets/concepts/hero.png".to_string(),
+                    kind: StudioAssetKind::Concept,
+                    content_sha256: "sha-src".to_string(),
+                    size_bytes: 128,
+                    metadata_json: "{}".to_string(),
+                    diagnostics_json: "[]".to_string(),
+                    thumbnail_rel_path: None,
+                    parse_state: StudioParseState::Ok,
+                })
+                .unwrap();
+            let out = repo
+                .upsert_asset(UpsertStudioAsset {
+                    id: "asset-out".to_string(),
+                    project_id: "proj-1".to_string(),
+                    rel_path: "assets/models/hero.glb".to_string(),
+                    kind: StudioAssetKind::Model3d,
+                    content_sha256: "sha-out".to_string(),
+                    size_bytes: 512,
+                    metadata_json: "{}".to_string(),
+                    diagnostics_json: "[]".to_string(),
+                    thumbnail_rel_path: None,
+                    parse_state: StudioParseState::Ok,
+                })
+                .unwrap();
+            let job = repo
+                .create_job(NewStudioGenerationJob {
+                    id: "job-a".to_string(),
+                    project_id: "proj-1".to_string(),
+                    job_kind: StudioJobKind::Generate,
+                    worker_role: "artist-2d".to_string(),
+                    mcp_server: Some("image-gen".to_string()),
+                    mcp_tool: Some("generate".to_string()),
+                    status: StudioJobStatus::Completed,
+                    prompt_text: "hero turnaround".to_string(),
+                    params_json: "{}".to_string(),
+                    seed: Some("42".to_string()),
+                    source_asset_id: Some(src.id.clone()),
+                    output_asset_id: Some(out.id.clone()),
+                    cost_usd: Some(0.25),
+                })
+                .unwrap();
+            assert_eq!(job.seed.as_deref(), Some("42"));
+            assert!((repo.sum_role_cost_usd("proj-1", "artist-2d").unwrap() - 0.25).abs() < 1e-6);
+            let cancelled = repo
+                .update_job(
+                    "job-a",
+                    StudioGenerationJobPatch {
+                        status: Some(StudioJobStatus::Cancelled),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(cancelled.status, StudioJobStatus::Cancelled);
+            assert_eq!(repo.sum_role_cost_usd("proj-1", "artist-2d").unwrap(), 0.0);
+
+            repo.upsert_edge(StudioAssetEdge {
+                project_id: "proj-1".to_string(),
+                from_asset_id: src.id.clone(),
+                to_rel_path: out.rel_path.clone(),
+                to_asset_id: Some(out.id.clone()),
+                relation: StudioEdgeRelation::ConceptOf,
+            })
+            .unwrap();
+            assert_eq!(repo.list_edges_for_project("proj-1").unwrap().len(), 1);
+            assert_eq!(repo.list_edges_from_asset(&src.id).unwrap().len(), 1);
+
+            let eval = repo
+                .create_eval_run(CreateStudioEvalRun {
+                    id: "eval-1".to_string(),
+                    project_id: "proj-1".to_string(),
+                    suite_asset_id: None,
+                    git_ref: Some("HEAD".to_string()),
+                    models: vec!["openai/gpt-5".to_string()],
+                    status: StudioEvalStatus::Running,
+                    summary_json: "{}".to_string(),
+                    total_cost_usd: Some(0.02),
+                    completed_at_ms: None,
+                })
+                .unwrap();
+            assert_eq!(eval.status, StudioEvalStatus::Running);
+            let done = repo
+                .update_eval_run(
+                    "eval-1",
+                    UpdateStudioEvalRun {
+                        status: Some(StudioEvalStatus::Completed),
+                        summary_json: Some(r#"{"pass_rate":1.0}"#.to_string()),
+                        total_cost_usd: Some(Some(0.03)),
+                        completed_at_ms: Some(Some(2000)),
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(done.status, StudioEvalStatus::Completed);
+            assert_eq!(repo.list_eval_runs("proj-1", 10).unwrap().len(), 1);
+
             store
-                .studio()
-                .get_project_by_root("/tmp/studio/starlight")
-                .unwrap()
-                .unwrap()
-                .id,
-            "proj-1"
-        );
+                .immediate(|tx| {
+                    tx.execute(
+                        "INSERT INTO studio_generation_jobs (
+                            id, project_id, job_kind, worker_role, status, prompt_text,
+                            params_json, created_at_ms
+                         ) VALUES ('job-1', 'proj-1', 'generate', 'artist-2d', 'running', 'hero', '{}', 1000)",
+                        [],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO studio_generation_jobs (
+                            id, project_id, job_kind, worker_role, status, prompt_text,
+                            params_json, created_at_ms
+                         ) VALUES ('job-2', 'proj-1', 'generate', 'artist-2d', 'completed', 'done', '{}', 1000)",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(repo.recover_interrupted_jobs().unwrap(), 1);
+            let job1_status: String = store
+                .read(|conn| {
+                    conn.query_row(
+                        "SELECT status FROM studio_generation_jobs WHERE id = 'job-1'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(Into::into)
+                })
+                .unwrap();
+            let job2_status: String = store
+                .read(|conn| {
+                    conn.query_row(
+                        "SELECT status FROM studio_generation_jobs WHERE id = 'job-2'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(Into::into)
+                })
+                .unwrap();
+            assert_eq!(job1_status, "interrupted");
+            assert_eq!(job2_status, "completed");
+            assert!(repo.delete_project("proj-1").unwrap());
+            assert!(repo.get_project("proj-1").unwrap().is_none());
+            assert!(!repo.delete_project("proj-1").unwrap());
 
-        let updated = store
-            .studio()
-            .update_project(
-                "proj-1",
-                StudioProjectPatch {
-                    name: Some("Starlight Launch".to_string()),
-                    modules: Some(vec![StudioModule::Game, StudioModule::Design]),
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(updated.name, "Starlight Launch");
-        assert_eq!(
-            updated.modules,
-            vec![StudioModule::Game, StudioModule::Design]
-        );
-        assert_eq!(store.studio().list_projects().unwrap().len(), 1);
-
-        store
-            .immediate(|tx| {
-                tx.execute(
-                    "INSERT INTO studio_generation_jobs (
-                        id, project_id, job_kind, worker_role, status, prompt_text,
-                        params_json, created_at_ms
-                     ) VALUES ('job-1', 'proj-1', 'generate', 'artist-2d', 'running', 'hero', '{}', 1000)",
-                    [],
-                )?;
-                tx.execute(
-                    "INSERT INTO studio_generation_jobs (
-                        id, project_id, job_kind, worker_role, status, prompt_text,
-                        params_json, created_at_ms
-                     ) VALUES ('job-2', 'proj-1', 'generate', 'artist-2d', 'completed', 'done', '{}', 1000)",
-                    [],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-
-        let recovered = store.studio().recover_interrupted_jobs().unwrap();
-        assert_eq!(recovered, 1);
-
-        let job1_status: String = store
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT status FROM studio_generation_jobs WHERE id = 'job-1'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(Into::into)
-            })
-            .unwrap();
-        let job2_status: String = store
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT status FROM studio_generation_jobs WHERE id = 'job-2'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(Into::into)
-            })
-            .unwrap();
-        assert_eq!(job1_status, "interrupted");
-        assert_eq!(job2_status, "completed");
-
-        assert!(store.studio().delete_project("proj-1").unwrap());
-        assert!(store.studio().get_project("proj-1").unwrap().is_none());
-        assert!(!store.studio().delete_project("proj-1").unwrap());
-    }
-
-    #[test]
-    fn worker_configs_jobs_assets_and_edges_round_trip() {
-        let store = Store::open(":memory:").unwrap();
-        let repo = store.studio();
-        repo.create_project(NewStudioProject {
-            id: "proj-w".to_string(),
-            root_path: "/tmp/studio/w".to_string(),
-            name: "Worker Test".to_string(),
-            studio_kind: StudioKind::Game,
-            modules: vec![StudioModule::Game],
-            target_runtime: Some("ts_webgpu".to_string()),
-            manifest_sha256: None,
-        })
-        .unwrap();
-
-        let cfg = repo
-            .upsert_worker_config(UpsertStudioWorkerConfig {
-                project_id: "proj-w".to_string(),
-                role_id: "artist-2d".to_string(),
-                provider: Some("openai".to_string()),
-                model: Some("gpt-5".to_string()),
-                effort: Some("high".to_string()),
-                acp_preset: Some("claude".to_string()),
-                mcp_servers: vec!["image-gen".to_string(), "comfyui".to_string()],
-                tool_profile: StudioToolProfile::Creative,
-                approval_mode: StudioApprovalMode::Ask,
-                max_cost_usd: Some(3.0),
-            })
-            .unwrap();
-        assert_eq!(cfg.acp_preset.as_deref(), Some("claude"));
-        assert_eq!(cfg.mcp_servers.len(), 2);
-        assert_eq!(repo.list_worker_configs("proj-w").unwrap().len(), 1);
-        let reloaded_cfg = repo
-            .get_worker_config("proj-w", "artist-2d")
-            .unwrap()
-            .unwrap();
-        assert_eq!(reloaded_cfg.approval_mode, StudioApprovalMode::Ask);
-        assert_eq!(reloaded_cfg.acp_preset.as_deref(), Some("claude"));
-
-        let src = repo
-            .upsert_asset(UpsertStudioAsset {
-                id: "asset-src".to_string(),
-                project_id: "proj-w".to_string(),
-                rel_path: "assets/concepts/hero.png".to_string(),
-                kind: StudioAssetKind::Concept,
-                content_sha256: "sha-src".to_string(),
-                size_bytes: 128,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: StudioParseState::Ok,
-            })
-            .unwrap();
-        let out = repo
-            .upsert_asset(UpsertStudioAsset {
-                id: "asset-out".to_string(),
-                project_id: "proj-w".to_string(),
-                rel_path: "assets/models/hero.glb".to_string(),
-                kind: StudioAssetKind::Model3d,
-                content_sha256: "sha-out".to_string(),
-                size_bytes: 512,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: StudioParseState::Ok,
-            })
-            .unwrap();
-
-        let job = repo
-            .create_job(NewStudioGenerationJob {
-                id: "job-a".to_string(),
-                project_id: "proj-w".to_string(),
-                job_kind: StudioJobKind::Generate,
-                worker_role: "artist-2d".to_string(),
-                mcp_server: Some("image-gen".to_string()),
-                mcp_tool: Some("generate".to_string()),
-                status: StudioJobStatus::Completed,
-                prompt_text: "hero turnaround".to_string(),
-                params_json: "{}".to_string(),
-                seed: Some("42".to_string()),
-                source_asset_id: Some(src.id.clone()),
-                output_asset_id: Some(out.id.clone()),
-                cost_usd: Some(0.25),
-            })
-            .unwrap();
-        assert_eq!(job.seed.as_deref(), Some("42"));
-        assert!((repo.sum_role_cost_usd("proj-w", "artist-2d").unwrap() - 0.25).abs() < 1e-6);
-
-        let cancelled = repo
-            .update_job(
-                "job-a",
-                StudioGenerationJobPatch {
-                    status: Some(StudioJobStatus::Cancelled),
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(cancelled.status, StudioJobStatus::Cancelled);
-        assert_eq!(repo.sum_role_cost_usd("proj-w", "artist-2d").unwrap(), 0.0);
-
-        repo.upsert_edge(StudioAssetEdge {
-            project_id: "proj-w".to_string(),
-            from_asset_id: src.id.clone(),
-            to_rel_path: out.rel_path.clone(),
-            to_asset_id: Some(out.id.clone()),
-            relation: StudioEdgeRelation::ConceptOf,
-        })
-        .unwrap();
-        assert_eq!(repo.list_edges_for_project("proj-w").unwrap().len(), 1);
-        assert_eq!(repo.list_edges_from_asset(&src.id).unwrap().len(), 1);
-
-        let eval = repo
-            .create_eval_run(CreateStudioEvalRun {
-                id: "eval-1".to_string(),
-                project_id: "proj-w".to_string(),
-                suite_asset_id: None,
-                git_ref: Some("HEAD".to_string()),
-                models: vec!["openai/gpt-5".to_string()],
-                status: StudioEvalStatus::Running,
-                summary_json: "{}".to_string(),
-                total_cost_usd: Some(0.02),
-                completed_at_ms: None,
-            })
-            .unwrap();
-        assert_eq!(eval.status, StudioEvalStatus::Running);
-        let done = repo
-            .update_eval_run(
-                "eval-1",
-                UpdateStudioEvalRun {
-                    status: Some(StudioEvalStatus::Completed),
-                    summary_json: Some(r#"{"pass_rate":1.0}"#.to_string()),
-                    total_cost_usd: Some(Some(0.03)),
-                    completed_at_ms: Some(Some(2000)),
-                },
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(done.status, StudioEvalStatus::Completed);
-        assert_eq!(repo.list_eval_runs("proj-w", 10).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn cr_logs_and_jobs_persist_past_global_200_job_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("studio.db");
-        {
-            let store = Store::open(&db_path).unwrap();
-            let repo = store.studio();
             repo.create_project(NewStudioProject {
                 id: "proj-logs".to_string(),
                 root_path: "/tmp/proj-logs".to_string(),

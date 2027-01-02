@@ -503,27 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn a_small_surface_stays_full() {
-        let lazy = LazyToolset::new(Box::new(FakeInner::new(2, 10)));
-        assert!(!lazy.is_indexed());
-        assert_eq!(lazy.definition().len(), 2);
-        assert!(lazy.contain("fake-tool_0"));
-    }
+    fn lazy_surface_collapses_above_threshold_and_evicts_lru() {
+        let small = LazyToolset::new(Box::new(FakeInner::new(2, 10)));
+        assert!(!small.is_indexed());
+        assert_eq!(small.definition().len(), 2);
+        assert!(small.contain("fake-tool_0"));
 
-    #[test]
-    fn a_large_surface_collapses_to_a_loader_and_index() {
-        let lazy = LazyToolset::new(Box::new(FakeInner::new(8, 4_000)));
-        assert!(lazy.is_indexed());
-        let definitions = lazy.definition();
+        let large = LazyToolset::new(Box::new(FakeInner::new(8, 4_000)));
+        assert!(large.is_indexed());
+        let definitions = large.definition();
         assert_eq!(definitions.len(), 1);
         assert_eq!(definitions[0].name, "fake-load_tool");
         assert!(definitions[0].description.contains("fake-tool_0"));
-        assert!(lazy.contain("fake-load_tool"));
-        assert!(!lazy.contain("fake-tool_0"));
-    }
+        assert!(large.contain("fake-load_tool"));
+        assert!(!large.contain("fake-tool_0"));
 
-    #[test]
-    fn always_indexed_lists_many_tools_and_evicts_lru() {
         let lazy = LazyToolset::with_policy(
             Box::new(FakeInner::new(60, 20)),
             "fake-load_tool",

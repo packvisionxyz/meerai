@@ -554,6 +554,15 @@ pub struct StudioChangeRequest {
     pub total_cost_usd: f64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<i64>,
+}
+
+fn is_done_status(status: StudioChangeRequestStatus) -> bool {
+    matches!(
+        status,
+        StudioChangeRequestStatus::Applied | StudioChangeRequestStatus::Cancelled
+    )
 }
 
 impl StudioChangeRequest {
@@ -909,6 +918,8 @@ struct StoredChangeRequest {
     created_at_ms: i64,
     #[serde(default)]
     updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1218,6 +1229,22 @@ fn hydrate_cr(
         .map(|lookup| lookup.commits_for(&issue_key))
         .unwrap_or_default();
     let commit_sha = commits.first().map(|c| c.sha.clone());
+    let effective_status = rt.and_then(|r| r.live_status).unwrap_or(cr.status);
+    let completed_at_ms = cr.completed_at_ms.or_else(|| {
+        is_done_status(effective_status).then(|| {
+            cr.history
+                .iter()
+                .rev()
+                .find(|h| {
+                    h.kind == "applied"
+                        || (h.kind == "status"
+                            && (h.summary.ends_with("-> applied")
+                                || h.summary.ends_with("-> cancelled")))
+                })
+                .map(|h| h.timestamp_ms)
+                .unwrap_or(cr.updated_at_ms)
+        })
+    });
     StudioChangeRequest {
         id: cr.id,
         project_id: project_id.to_string(),
@@ -1232,7 +1259,7 @@ fn hydrate_cr(
         depends_on: cr.depends_on,
         owned_paths: cr.owned_paths,
         requirement_blockers: cr.requirement_blockers,
-        status: rt.and_then(|r| r.live_status).unwrap_or(cr.status),
+        status: effective_status,
         attention_reason: cr.attention_reason,
         priority: cr.priority,
         assignee: cr.assignee,
@@ -1260,6 +1287,7 @@ fn hydrate_cr(
         total_cost_usd: cr.total_cost_usd,
         created_at_ms: cr.created_at_ms,
         updated_at_ms: cr.updated_at_ms,
+        completed_at_ms,
     }
 }
 
@@ -1954,6 +1982,7 @@ impl StudioEngine {
                 subtasks: Vec::new(),
                 created_at_ms: now,
                 updated_at_ms: now,
+                completed_at_ms: is_done_status(stored_status).then_some(now),
             };
             if !rt_entry.is_empty() {
                 runtime.change_requests.insert(input.id.clone(), rt_entry);
@@ -2183,6 +2212,9 @@ impl StudioEngine {
                         rt.live_status = Some(StudioChangeRequestStatus::InProgress);
                         runtime_changed = true;
                     }
+                    if cr.completed_at_ms.take().is_some() {
+                        portable_changed = true;
+                    }
                 } else {
                     let prev_effective = rt.live_status.unwrap_or(cr.status);
                     if rt.live_status.take().is_some() {
@@ -2208,6 +2240,13 @@ impl StudioEngine {
                             format!("Status: {} -> {}", prev_effective.as_str(), status.as_str()),
                         );
                         cr.status = status;
+                        if is_done_status(status) {
+                            cr.completed_at_ms = Some(now);
+                        } else {
+                            cr.completed_at_ms = None;
+                        }
+                        portable_changed = true;
+                    } else if !is_done_status(status) && cr.completed_at_ms.take().is_some() {
                         portable_changed = true;
                     }
                 }

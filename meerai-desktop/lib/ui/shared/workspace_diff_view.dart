@@ -11,6 +11,7 @@ import '../../theme/app_theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/drag_auto_scroller.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/file_language_icon.dart';
 import '../widgets/open_ide_button.dart';
@@ -291,6 +292,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
   _DropHoverTarget _dropHoverTarget = _DropHoverTarget.none;
   final TextEditingController _fileFilterCtrl = TextEditingController();
   final ScrollController _fileListScrollCtrl = ScrollController();
+  final DragAutoScrollController _dragAutoScroll = DragAutoScrollController();
   final ScrollController _unifiedVerticalScrollCtrl = ScrollController();
   final ScrollController _unifiedHorizontalScrollCtrl = ScrollController();
   final ScrollController _splitScrollCtrl = ScrollController();
@@ -722,82 +724,89 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     )
-                  : Scrollbar(
-                      controller: _fileListScrollCtrl,
-                      child: ListView(
+                  : DragAutoScrollArea(
+                      controller: _dragAutoScroll,
+                      verticalController: _fileListScrollCtrl,
+                      child: Scrollbar(
                         controller: _fileListScrollCtrl,
-                        padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
-                        children: canDragStage
-                            ? [
-                                if (showStagedSection)
-                                  _buildStageDropSection(
-                                    context,
-                                    dropKey: const Key('diff-staged-drop-zone'),
-                                    label: 'Staged Changes',
-                                    emptyDropLabel: 'Drop here to stage',
-                                    items: stagedChanges,
-                                    expanded: _stagedExpanded,
-                                    onToggleExpanded: () => setState(
-                                      () => _stagedExpanded = !_stagedExpanded,
+                        child: ListView(
+                          controller: _fileListScrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(6, 6, 6, 10),
+                          children: canDragStage
+                              ? [
+                                  if (showStagedSection)
+                                    _buildStageDropSection(
+                                      context,
+                                      dropKey: const Key(
+                                        'diff-staged-drop-zone',
+                                      ),
+                                      label: 'Staged Changes',
+                                      emptyDropLabel: 'Drop here to stage',
+                                      items: stagedChanges,
+                                      expanded: _stagedExpanded,
+                                      onToggleExpanded: () => setState(
+                                        () =>
+                                            _stagedExpanded = !_stagedExpanded,
+                                      ),
+                                      isStagedSection: true,
+                                      hovered:
+                                          _dropHoverTarget ==
+                                          _DropHoverTarget.staged,
+                                      onHoverChanged: (v) {
+                                        if (mounted) {
+                                          setState(() {
+                                            if (v) {
+                                              _dropHoverTarget =
+                                                  _DropHoverTarget.staged;
+                                            } else if (_dropHoverTarget ==
+                                                _DropHoverTarget.staged) {
+                                              _dropHoverTarget =
+                                                  _DropHoverTarget.none;
+                                            }
+                                          });
+                                        }
+                                      },
                                     ),
-                                    isStagedSection: true,
-                                    hovered:
-                                        _dropHoverTarget ==
-                                        _DropHoverTarget.staged,
-                                    onHoverChanged: (v) {
-                                      if (mounted) {
-                                        setState(() {
-                                          if (v) {
-                                            _dropHoverTarget =
-                                                _DropHoverTarget.staged;
-                                          } else if (_dropHoverTarget ==
-                                              _DropHoverTarget.staged) {
-                                            _dropHoverTarget =
-                                                _DropHoverTarget.none;
-                                          }
-                                        });
-                                      }
-                                    },
-                                  ),
-                                if (showUnstagedSection)
-                                  _buildStageDropSection(
-                                    context,
-                                    dropKey: const Key(
-                                      'diff-unstaged-drop-zone',
+                                  if (showUnstagedSection)
+                                    _buildStageDropSection(
+                                      context,
+                                      dropKey: const Key(
+                                        'diff-unstaged-drop-zone',
+                                      ),
+                                      label: 'Unstaged Changes',
+                                      emptyDropLabel: 'Drop here to unstage',
+                                      items: unstagedChanges,
+                                      expanded: _unstagedExpanded,
+                                      onToggleExpanded: () => setState(
+                                        () => _unstagedExpanded =
+                                            !_unstagedExpanded,
+                                      ),
+                                      isStagedSection: false,
+                                      hovered:
+                                          _dropHoverTarget ==
+                                          _DropHoverTarget.unstaged,
+                                      onHoverChanged: (v) {
+                                        if (mounted) {
+                                          setState(() {
+                                            if (v) {
+                                              _dropHoverTarget =
+                                                  _DropHoverTarget.unstaged;
+                                            } else if (_dropHoverTarget ==
+                                                _DropHoverTarget.unstaged) {
+                                              _dropHoverTarget =
+                                                  _DropHoverTarget.none;
+                                            }
+                                          });
+                                        }
+                                      },
                                     ),
-                                    label: 'Unstaged Changes',
-                                    emptyDropLabel: 'Drop here to unstage',
-                                    items: unstagedChanges,
-                                    expanded: _unstagedExpanded,
-                                    onToggleExpanded: () => setState(
-                                      () => _unstagedExpanded =
-                                          !_unstagedExpanded,
-                                    ),
-                                    isStagedSection: false,
-                                    hovered:
-                                        _dropHoverTarget ==
-                                        _DropHoverTarget.unstaged,
-                                    onHoverChanged: (v) {
-                                      if (mounted) {
-                                        setState(() {
-                                          if (v) {
-                                            _dropHoverTarget =
-                                                _DropHoverTarget.unstaged;
-                                          } else if (_dropHoverTarget ==
-                                              _DropHoverTarget.unstaged) {
-                                            _dropHoverTarget =
-                                                _DropHoverTarget.none;
-                                          }
-                                        });
-                                      }
-                                    },
-                                  ),
-                              ]
-                            : _buildGroupedRows(
-                                context,
-                                filteredChanges,
-                                draggable: false,
-                              ),
+                                ]
+                              : _buildGroupedRows(
+                                  context,
+                                  filteredChanges,
+                                  draggable: false,
+                                ),
+                        ),
                       ),
                     ),
             ),
@@ -1370,26 +1379,26 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
     );
 
     if (!draggable) return row;
+    void endEntryDrag() {
+      _dragAutoScroll.stopDrag();
+      if (mounted) {
+        setState(() {
+          _draggingEntry = null;
+          _dropHoverTarget = _DropHoverTarget.none;
+        });
+      }
+    }
+
     return Draggable<WorkspaceGitChangeEntryInfo>(
       data: change,
       maxSimultaneousDrags: 1,
-      onDragStarted: () => setState(() => _draggingEntry = change),
-      onDragEnd: (_) {
-        if (mounted) {
-          setState(() {
-            _draggingEntry = null;
-            _dropHoverTarget = _DropHoverTarget.none;
-          });
-        }
+      onDragStarted: () {
+        setState(() => _draggingEntry = change);
+        _dragAutoScroll.startDrag();
       },
-      onDraggableCanceled: (_, _) {
-        if (mounted) {
-          setState(() {
-            _draggingEntry = null;
-            _dropHoverTarget = _DropHoverTarget.none;
-          });
-        }
-      },
+      onDragCompleted: endEntryDrag,
+      onDragEnd: (_) => endEntryDrag(),
+      onDraggableCanceled: (_, _) => endEntryDrag(),
       feedback: Material(
         color: Colors.transparent,
         child: Container(

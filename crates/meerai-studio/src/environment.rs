@@ -1223,7 +1223,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn service_command_guard_blocks_destructive_infra_and_shell_commands() {
+    fn environment_guards_commands_cwds_and_detects_services() {
         assert!(classify_service_command("terraform apply -auto-approve").is_some());
         assert!(classify_service_command("terraform   destroy").is_some());
         assert!(classify_service_command("docker compose down -v").is_some());
@@ -1232,10 +1232,7 @@ mod tests {
         assert!(classify_service_command("docker compose -f compose.yml up -d").is_none());
         assert!(classify_service_command("pnpm run dev").is_none());
         assert!(classify_service_command("cargo check --workspace").is_none());
-    }
 
-    #[test]
-    fn resolve_safe_service_cwd_rejects_traversal() {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("apps/web");
         fs::create_dir_all(&sub).unwrap();
@@ -1244,11 +1241,7 @@ mod tests {
         assert!(abs.ends_with("apps/web"));
         assert!(resolve_safe_service_cwd(dir.path(), Some("../outside")).is_err());
         assert!(resolve_safe_service_cwd(dir.path(), Some("/etc")).is_err());
-    }
 
-    #[test]
-    fn detects_multi_bin_rust_and_just_web_build() {
-        let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("Cargo.toml"),
             "[package]\nname = \"towers\"\n\n[[bin]]\nname = \"towers\"\npath = \"src/main.rs\"\n\n[[bin]]\nname = \"mesh_gen\"\npath = \"src/bin/mesh_gen.rs\"\n",

@@ -100,7 +100,14 @@ Uses `miniz_oxide` (workspace dependency) to deflate-compress `encode_rgba8_png`
 | `studio-browser_probe` | `Read` | Yes (`save_snapshots=true` blocked) | Capture / contact sheet + optional filmstrip & onion skin (max 4) |
 | `studio-inspect_image` | `Read` | Yes | Raw image (default `true`) |
 | `studio-compare_renders` | `Read` | Yes | 3-panel `REF \| ACTUAL \| DIFF` sheet (or raw pair if non-PNG without `ffmpeg`) |
-| `studio-inspect_3d` | `Read` | Yes | Optional 6-angle labeled contact sheet (`beauty`/`clay`/`wireframe`/`normal`/`depth`) |
+| `studio-inspect_3d` | `Read` | Yes | Optional 6-angle labeled contact sheet (`beauty`/`clay`/`wireframe`/`normal`/`depth`) + skeletal `rig_health` |
+| `studio-build_rigged_glb` | `Write` | No | 6-angle beauty contact sheet for built static or rigged `.glb` |
+| `studio-audit_3d_scene` | `Read` | Yes | 6-angle blockout contact sheet for `.map3d.json` scenes |
+| `studio-spine_eval` | `Read` | Yes | Optional multi-frame filmstrip + onion-skin PNG + `motion_health` |
+| `studio-inspect_motion` | `Read` | Yes | Multi-frame filmstrip + onion-skin PNG + `MotionChoreographyHealth` |
+| `studio-render_pose_guide` | `Write` | No | Pose-skeleton contact sheet + hand-protected mask previews |
+| `studio-audit_timeline` | `Read` | Yes | None (JSON audit + FFmpeg render plan) |
+| `studio-render_timeline` | `Execute` | No | None (pre-flight audit + FFmpeg master output) |
 | `studio-capture_turntable` | `Write` | No | 6-angle labeled contact sheet (`contact_sheet: true`, `attach_image: true`) |
 | `studio-probe_shader` | `Read` | Yes | 2x2 time-sweep PNG when fragment shader runs in Chromium |
 | `studio-inspect_audio` | `Read` | Yes | 2D log-frequency spectrogram + waveform + RMS PNG |
@@ -113,6 +120,11 @@ Uses `miniz_oxide` (workspace dependency) to deflate-compress `encode_rgba8_png`
 | `PixelHealthReport` | `unique_color_bins <= 3`, `shannon_entropy_bits < 0.8`, `luminance_mean < 12` or `> 245`, `non_background_ratio < 0.05` | `near_black_ratio > 0.25`, `border_black_ratio > 0.25`, `largest_dark_block_ratio > 0.18`, `saturation_mean < 0.12`, `edge_density < 0.005`, `edge_jaggedness_ratio > 0.06` |
 | `AudioHealthMetrics` | `non_finite_samples > 0`, `silence_ratio >= 0.98`, `clipped_sample_ratio > 0.01`, `true_peak_dbtp > -0.1`, `abs(dc_offset) > 0.05` | `stereo_correlation < -0.2`, `loop_seam_delta > 0.15` |
 | `MeshGeometryHealth` | `triangle_count == 0`, `nan_or_inf_vertices > 0`, `inverted_normal_triangles > triangle_count / 10` | Any inverted/degenerate triangles, open boundary edges, non-manifold edges, `abs(floor_offset_y) > 0.05` |
+| `MeshRigHealth` | Node hierarchy cycle, invalid skin joint ref, out-of-range `JOINTS_0`, unnormalized `WEIGHTS_0` (`\|sum - 1.0\| > 0.02`) | Rotation step `> 55 deg`, cyclic clip loop seam `> 12 deg` |
+| `SpineMotionHealth` | Requested animation missing from skeleton | Linear-only animated keys (`>= 2`), step turn `> 45 deg`, planted foot slide `> 8.0` units |
+| `MotionChoreographyHealth` | Native `16:9` clipped layers or unreachable `dotLottie` states | `linear_keyframe_ratio > 0.75`, 3+ simultaneous layer entrances, `9:16` / `1:1` clipped layers |
+| `PoseGuideAuditReport` | `head_to_shoulder_ratio` outside `[0.35, 0.72]` or out-of-frame joints | Max cue wrist error `> 24 px` |
+| `TimelineStructureAudit` | Missing referenced assets or uncovered video gaps (`> 16 ms`) | Audio/video duration delta `> 100 ms`, beat-marker offset `> 2` frames |
 
 ## 6. Invariants and Non-Guarantees
 

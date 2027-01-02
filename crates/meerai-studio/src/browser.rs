@@ -3250,11 +3250,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_loopback_urls_and_rejects_remote_and_file_schemes() {
+    fn browser_probe_validates_loopback_urls_requests_and_preview_dirs() {
         assert!(validate_loopback_probe_url("http://127.0.0.1:5173/").is_ok());
         assert!(validate_loopback_probe_url("http://localhost:8080/app?cam=hero").is_ok());
         assert!(validate_loopback_probe_url("http://[::1]:3000/").is_ok());
-
         for bad in [
             "",
             "https://127.0.0.1:5173/",
@@ -3272,10 +3271,7 @@ mod tests {
                 "expected reject for {bad}"
             );
         }
-    }
 
-    #[test]
-    fn browser_probe_request_keeps_url_compatibility_and_parses_actions() {
         let legacy: StudioBrowserProbeRequest =
             serde_json::from_str(r#"{"url":"http://127.0.0.1:5173/"}"#).unwrap();
         assert_eq!(legacy.url.as_deref(), Some("http://127.0.0.1:5173/"));
@@ -3304,6 +3300,18 @@ mod tests {
         assert_eq!(modern.path.as_deref(), Some("play.html"));
         assert!(modern.save_ephemeral);
         assert_eq!(modern.actions.len(), 7);
+
+        let dir = tempfile::tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("index.html"), "<h1>game</h1>").unwrap();
+        fs::create_dir_all(dir.path().join("empty")).unwrap();
+        let (resolved, rel) = resolve_preview_dir(dir.path(), None).unwrap();
+        assert_eq!(rel, "dist");
+        assert_eq!(resolved, fs::canonicalize(&dist).unwrap());
+        assert_eq!(available_preview_dirs(dir.path()), vec!["dist".to_string()]);
+        assert!(resolve_preview_dir(dir.path(), Some("../outside")).is_err());
+        assert!(resolve_preview_dir(dir.path(), Some("empty")).is_err());
     }
 
     #[tokio::test]
@@ -3373,22 +3381,5 @@ mod tests {
         assert!(resp.starts_with("HTTP/1.1 403"), "unexpected: {resp}");
 
         server.shutdown();
-    }
-
-    #[test]
-    fn resolve_preview_dir_detects_dist_and_rejects_traversal() {
-        let dir = tempfile::tempdir().unwrap();
-        let dist = dir.path().join("dist");
-        fs::create_dir_all(&dist).unwrap();
-        fs::write(dist.join("index.html"), "<h1>game</h1>").unwrap();
-        let empty = dir.path().join("empty");
-        fs::create_dir_all(&empty).unwrap();
-
-        let (resolved, rel) = resolve_preview_dir(dir.path(), None).unwrap();
-        assert_eq!(rel, "dist");
-        assert_eq!(resolved, fs::canonicalize(&dist).unwrap());
-        assert_eq!(available_preview_dirs(dir.path()), vec!["dist".to_string()]);
-        assert!(resolve_preview_dir(dir.path(), Some("../outside")).is_err());
-        assert!(resolve_preview_dir(dir.path(), Some("empty")).is_err());
     }
 }

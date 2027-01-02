@@ -10,6 +10,7 @@ import '../../ui/pick_directory.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/copy_button.dart';
+import '../../ui/widgets/drag_auto_scroller.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/app_icons.dart';
@@ -1365,55 +1366,58 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                           vertical: AppSpacing.sm,
                         ),
                       )
-                    : ListView(
-                        controller: _railScrollCtrl,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        children: [
-                          for (
-                            var i = 0;
-                            i < flatEntries.length &&
-                                i <
-                                    (_flatExpanded
-                                        ? flatEntries.length
-                                        : kRailVisibleLimit * 2);
-                            i++
-                          )
-                            _buildThreadRow(
-                              context,
-                              flatEntries[i].workspace,
-                              controller.threadsForWorkspace(
+                    : DragAutoScrollArea(
+                        verticalController: _railScrollCtrl,
+                        child: ListView(
+                          controller: _railScrollCtrl,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          children: [
+                            for (
+                              var i = 0;
+                              i < flatEntries.length &&
+                                  i <
+                                      (_flatExpanded
+                                          ? flatEntries.length
+                                          : kRailVisibleLimit * 2);
+                              i++
+                            )
+                              _buildThreadRow(
+                                context,
                                 flatEntries[i].workspace,
+                                controller.threadsForWorkspace(
+                                  flatEntries[i].workspace,
+                                ),
+                                flatEntries[i].thread,
+                                i,
+                                fallbackAgentId: flatEntries[i].fallbackAgentId,
+                                indent: 10,
                               ),
-                              flatEntries[i].thread,
-                              i,
-                              fallbackAgentId: flatEntries[i].fallbackAgentId,
-                              indent: 10,
-                            ),
-                          if (flatEntries.length > kRailVisibleLimit * 2)
-                            CollapsibleOverflow(
-                              toggleKey: const Key('hub-flat-show-more'),
-                              expanded: _flatExpanded,
-                              hiddenCount:
-                                  flatEntries.length - kRailVisibleLimit * 2,
-                              hasActiveHidden: flatEntries
-                                  .skip(kRailVisibleLimit * 2)
-                                  .any(
-                                    (e) =>
-                                        e.thread.sessionId ==
-                                            controller.activeSessionId ||
-                                        controller.isSessionRunning(
-                                          e.thread.sessionId,
-                                        ) ||
-                                        _hasPendingAttention(
-                                          e.thread.sessionId,
-                                        ),
-                                  ),
-                              onToggle: () => setState(
-                                () => _flatExpanded = !_flatExpanded,
+                            if (flatEntries.length > kRailVisibleLimit * 2)
+                              CollapsibleOverflow(
+                                toggleKey: const Key('hub-flat-show-more'),
+                                expanded: _flatExpanded,
+                                hiddenCount:
+                                    flatEntries.length - kRailVisibleLimit * 2,
+                                hasActiveHidden: flatEntries
+                                    .skip(kRailVisibleLimit * 2)
+                                    .any(
+                                      (e) =>
+                                          e.thread.sessionId ==
+                                              controller.activeSessionId ||
+                                          controller.isSessionRunning(
+                                            e.thread.sessionId,
+                                          ) ||
+                                          _hasPendingAttention(
+                                            e.thread.sessionId,
+                                          ),
+                                    ),
+                                onToggle: () => setState(
+                                  () => _flatExpanded = !_flatExpanded,
+                                ),
+                                children: const [],
                               ),
-                              children: const [],
-                            ),
-                        ],
+                          ],
+                        ),
                       ),
               )
             else ...[
@@ -1436,16 +1440,19 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
               else ...[
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView(
-                    controller: _railScrollCtrl,
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    children: [
-                      for (var i = 0; i < visibleWorkspaces.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 6),
-                        _buildWorkspaceSection(context, visibleWorkspaces[i]),
+                  child: DragAutoScrollArea(
+                    verticalController: _railScrollCtrl,
+                    child: ListView(
+                      controller: _railScrollCtrl,
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      children: [
+                        for (var i = 0; i < visibleWorkspaces.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 6),
+                          _buildWorkspaceSection(context, visibleWorkspaces[i]),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
                 if (currentWs != null && selected != null) ...[

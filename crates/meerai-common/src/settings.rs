@@ -823,32 +823,26 @@ mod tests {
     }
 
     #[test]
-    fn model_context_window_creates_a_provider_entry_and_clears_it() {
-        let mut settings = AppSettings::default();
+    fn user_settings_round_trip_context_windows_and_secret_expansion() {
+        let mut ctx_settings = AppSettings::default();
         assert_eq!(
-            settings.model_context_window("llama-cpp", "org/model"),
+            ctx_settings.model_context_window("llama-cpp", "org/model"),
             None
         );
-
-        settings.set_model_context_window("llama-cpp", "org/model", Some(32_768));
+        ctx_settings.set_model_context_window("llama-cpp", "org/model", Some(32_768));
         assert_eq!(
-            settings.model_context_window("llama-cpp", "org/model"),
+            ctx_settings.model_context_window("llama-cpp", "org/model"),
             Some(32_768)
         );
-
-        settings.set_model_context_window("llama-cpp", "org/model", None);
+        ctx_settings.set_model_context_window("llama-cpp", "org/model", None);
         assert_eq!(
-            settings.model_context_window("llama-cpp", "org/model"),
+            ctx_settings.model_context_window("llama-cpp", "org/model"),
             None
         );
-        assert!(!settings.providers.contains_key("llama-cpp"));
-    }
+        assert!(!ctx_settings.providers.contains_key("llama-cpp"));
 
-    #[test]
-    fn settings_roundtrip() {
         let dir = temp_dir("settings");
         assert_eq!(load_settings_from(&dir).unwrap(), AppSettings::default());
-
         let permissions: serde_yaml::Value = serde_yaml::from_str(
             "- { action: read, resource: \"*\", effect: allow }\n\
              - { action: shell, resource: \"rm *\", effect: deny }\n",
@@ -899,33 +893,26 @@ mod tests {
         settings.record_provider_model("opencode", "glm-5.3-flash-free");
         assert_eq!(
             settings.recent_models_for("opencode"),
-            &["glm-5.3-flash-free".to_string(), "big-pickle".to_string(),]
+            &["glm-5.3-flash-free".to_string(), "big-pickle".to_string()]
         );
         assert_eq!(
             settings.provider_model("opencode"),
             Some("glm-5.3-flash-free")
         );
-
         save_settings_to(&dir, &settings).unwrap();
         assert_eq!(load_settings_from(&dir).unwrap(), settings);
         assert!(!dir.join("settings.yml").exists());
-
         settings.set_provider_base_url("opencode", None);
         assert_eq!(
             settings.provider_model("opencode"),
             Some("glm-5.3-flash-free")
         );
-
         let _ = fs::remove_dir_all(&dir);
-    }
 
-    #[test]
-    fn expands_config_secrets_and_provider_options_api_key() {
         let lookup = |name: &str| match name {
             "OPENAI_API_KEY" => Some("sk-from-env".to_string()),
             _ => None,
         };
-
         assert_eq!(
             expand_config_secret_with("{env:OPENAI_API_KEY}", &lookup).as_deref(),
             Some("sk-from-env")
@@ -946,16 +933,10 @@ mod tests {
             expand_config_secret_with("  sk-literal  ", &lookup).as_deref(),
             Some("sk-literal")
         );
-
-        let yaml = r#"
-providers:
-  opencode:
-    options:
-      apiKey: "  sk-inline-key  "
-  openai:
-    api_key: "sk-direct"
-"#;
-        let parsed: AppSettings = serde_yaml::from_str(yaml).unwrap();
+        let parsed: AppSettings = serde_yaml::from_str(
+            "providers:\n  opencode:\n    options:\n      apiKey: \"  sk-inline-key  \"\n  openai:\n    api_key: \"sk-direct\"\n",
+        )
+        .unwrap();
         assert_eq!(
             parsed.provider_api_key("opencode").as_deref(),
             Some("sk-inline-key")

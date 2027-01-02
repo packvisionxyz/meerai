@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_matrix_covers_every_mode_and_effect_class() {
+    fn policy_preset_precedence_plan_grants_and_sensitive_rules() {
         let cases = [
             (PermissionAction::Read, "a.rs", EffectClass::Read),
             (PermissionAction::Edit, "a.rs", EffectClass::Write),
@@ -1039,7 +1039,6 @@ mod tests {
                 ],
             ),
         ];
-
         for (mode, expected) in matrix {
             let engine = PolicyEngine::new(mode);
             for (index, (action, resource, effect)) in cases.iter().enumerate() {
@@ -1050,10 +1049,7 @@ mod tests {
                 );
             }
         }
-    }
 
-    #[test]
-    fn last_matching_global_rule_wins() {
         let deny_then_allow = PolicyEngine::new(ApprovalMode::Ask).with_rules(vec![
             rule(read_any(), "*", Effect::Deny),
             rule(read_any(), "*", Effect::Allow),
@@ -1062,7 +1058,6 @@ mod tests {
             deny_then_allow.decide(&check(PermissionAction::Read, "a", EffectClass::Read)),
             Decision::Allow
         );
-
         let allow_then_deny = PolicyEngine::new(ApprovalMode::Ask).with_rules(vec![
             rule(read_any(), "*", Effect::Allow),
             rule(read_any(), "*", Effect::Deny),
@@ -1071,11 +1066,8 @@ mod tests {
             allow_then_deny.decide(&check(PermissionAction::Read, "a", EffectClass::Read)),
             deny()
         );
-    }
 
-    #[test]
-    fn agent_rules_refine_global_rules() {
-        let engine = PolicyEngine::new(ApprovalMode::Ask)
+        let agent_refine = PolicyEngine::new(ApprovalMode::Ask)
             .with_rules(vec![rule(
                 ActionSelector::Action(PermissionAction::Shell),
                 "rm",
@@ -1086,29 +1078,24 @@ mod tests {
                 "rm",
                 Effect::Allow,
             )]);
-
         assert_eq!(
-            engine.decide(&check(PermissionAction::Shell, "rm", EffectClass::Execute)),
+            agent_refine.decide(&check(PermissionAction::Shell, "rm", EffectClass::Execute)),
             Decision::Allow
         );
-    }
 
-    #[test]
-    fn plan_mode_denies_every_mcp_call() {
-        let engine = PolicyEngine::new(ApprovalMode::Plan).with_rules(vec![rule(
+        let plan_mcp = PolicyEngine::new(ApprovalMode::Plan).with_rules(vec![rule(
             ActionSelector::Action(PermissionAction::Mcp),
             "*",
             Effect::Allow,
         )]);
-
-        engine.record_grant(Grant {
+        plan_mcp.record_grant(Grant {
             action: PermissionAction::Mcp,
             resource: "github/search_issues".to_string(),
             scope: GrantScope::Session,
         });
         for effect in [EffectClass::Read, EffectClass::External] {
             assert_eq!(
-                engine.decide(&check(
+                plan_mcp.decide(&check(
                     PermissionAction::Mcp,
                     "github/search_issues",
                     effect
@@ -1116,24 +1103,20 @@ mod tests {
                 plan_deny()
             );
         }
-    }
 
-    #[test]
-    fn session_grants_are_literal_and_do_not_override_deny_rules() {
-        let engine = PolicyEngine::new(ApprovalMode::Ask).with_rules(vec![
+        let grant_engine = PolicyEngine::new(ApprovalMode::Ask).with_rules(vec![
             rule(read_any(), "src/**", Effect::Ask),
             rule(read_any(), "src/secrets.txt", Effect::Deny),
         ]);
         for resource in ["src/*", "src/secrets.txt"] {
-            engine.record_grant(Grant {
+            grant_engine.record_grant(Grant {
                 action: PermissionAction::Read,
                 resource: resource.to_string(),
                 scope: GrantScope::Session,
             });
         }
-
         assert_eq!(
-            engine.decide(&check(
+            grant_engine.decide(&check(
                 PermissionAction::Read,
                 "src/secrets.txt",
                 EffectClass::Read
@@ -1141,25 +1124,21 @@ mod tests {
             deny()
         );
         assert_eq!(
-            engine.decide(&check(
+            grant_engine.decide(&check(
                 PermissionAction::Read,
                 "src/other.rs",
                 EffectClass::Read
             )),
             Decision::Ask
         );
-    }
 
-    #[test]
-    fn plan_mode_denies_writes_despite_allow_rules() {
-        let engine = PolicyEngine::new(ApprovalMode::Plan).with_rules(vec![
+        let plan_allow = PolicyEngine::new(ApprovalMode::Plan).with_rules(vec![
             rule(ActionSelector::Any, "*", Effect::Allow),
             rule(read_any(), "secrets.txt", Effect::Deny),
             rule(read_any(), "docs/**", Effect::Ask),
         ]);
-
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::Edit,
                 "src/main.rs",
                 EffectClass::Write
@@ -1167,7 +1146,7 @@ mod tests {
             plan_deny()
         );
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::Shell,
                 "cargo test",
                 EffectClass::Execute
@@ -1175,7 +1154,7 @@ mod tests {
             plan_deny()
         );
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::WebFetch,
                 "https://x.test",
                 EffectClass::External
@@ -1183,7 +1162,7 @@ mod tests {
             plan_deny()
         );
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::Read,
                 "src/main.rs",
                 EffectClass::Read
@@ -1191,7 +1170,7 @@ mod tests {
             Decision::Allow
         );
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::Read,
                 "secrets.txt",
                 EffectClass::Read
@@ -1199,17 +1178,14 @@ mod tests {
             deny()
         );
         assert_eq!(
-            engine.decide(&check(
+            plan_allow.decide(&check(
                 PermissionAction::Read,
                 "docs/guide.md",
                 EffectClass::Read
             )),
             Decision::Ask
         );
-    }
 
-    #[test]
-    fn default_sensitive_rules_deny_reads_and_edits_in_ask_and_auto() {
         let sensitive_paths = [
             ".env",
             "config/.env.local",
@@ -1244,12 +1220,10 @@ mod tests {
             "db-credential.yaml",
             "credentials.toml",
         ];
-
         for mode in [ApprovalMode::Ask, ApprovalMode::Auto] {
             let engine = PolicyEngine::new(mode);
             assert!(engine.rules().is_empty());
             assert!(engine.warnings().is_empty());
-
             for path in sensitive_paths {
                 assert_eq!(
                     engine.decide(&check(PermissionAction::Read, path, EffectClass::Read)),
@@ -1266,8 +1240,8 @@ mod tests {
     }
 
     #[test]
-    fn dir_rules_enforce_read_write_and_block_traversal() {
-        let engine = PolicyEngine::new(ApprovalMode::Auto)
+    fn dir_rules_enforce_containment_symlinks_and_artifact_owners() {
+        let dir_engine = PolicyEngine::new(ApprovalMode::Auto)
             .with_workspace_root("/tmp/meerai-dir-test")
             .with_dir_rules(vec![
                 DirPermissionRule {
@@ -1283,9 +1257,8 @@ mod tests {
                     level: DirAccessLevel::None,
                 },
             ]);
-
         assert_eq!(
-            engine.decide(&check(
+            dir_engine.decide(&check(
                 PermissionAction::Read,
                 "src/main.rs",
                 EffectClass::Read
@@ -1293,7 +1266,7 @@ mod tests {
             Decision::Allow
         );
         assert!(matches!(
-            engine.decide(&check(
+            dir_engine.decide(&check(
                 PermissionAction::Edit,
                 "src/main.rs",
                 EffectClass::Write
@@ -1301,7 +1274,7 @@ mod tests {
             Decision::Deny { .. }
         ));
         assert_eq!(
-            engine.decide(&check(
+            dir_engine.decide(&check(
                 PermissionAction::Edit,
                 "docs/guide.md",
                 EffectClass::Write
@@ -1309,7 +1282,7 @@ mod tests {
             Decision::Allow
         );
         assert!(matches!(
-            engine.decide(&check(
+            dir_engine.decide(&check(
                 PermissionAction::Read,
                 "docs/private/notes.md",
                 EffectClass::Read
@@ -1317,72 +1290,68 @@ mod tests {
             Decision::Deny { .. }
         ));
         assert!(matches!(
-            engine.decide(&check(
+            dir_engine.decide(&check(
                 PermissionAction::Edit,
                 "docs/../src/main.rs",
                 EffectClass::Write
             )),
             Decision::Deny { .. }
         ));
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn dir_rules_block_symlink_escape_from_writable_dir() {
-        let base = std::env::temp_dir().join(format!("meerai-symlink-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let ws = base.join("ws");
-        let writable = ws.join("out");
-        let forbidden = ws.join("secret");
-        std::fs::create_dir_all(&writable).unwrap();
-        std::fs::create_dir_all(&forbidden).unwrap();
-        std::fs::write(forbidden.join("token.txt"), "topsecret").unwrap();
-        std::os::unix::fs::symlink(&forbidden, writable.join("link")).unwrap();
+        #[cfg(unix)]
+        {
+            let base =
+                std::env::temp_dir().join(format!("meerai-symlink-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let ws = base.join("ws");
+            let writable = ws.join("out");
+            let forbidden = ws.join("secret");
+            std::fs::create_dir_all(&writable).unwrap();
+            std::fs::create_dir_all(&forbidden).unwrap();
+            std::fs::write(forbidden.join("token.txt"), "topsecret").unwrap();
+            std::os::unix::fs::symlink(&forbidden, writable.join("link")).unwrap();
 
-        let engine = PolicyEngine::new(ApprovalMode::Auto)
-            .with_workspace_root(&ws)
-            .with_dir_rules(vec![
-                DirPermissionRule {
-                    path: writable.clone(),
-                    level: DirAccessLevel::ReadWrite,
-                },
-                DirPermissionRule {
-                    path: forbidden.clone(),
-                    level: DirAccessLevel::None,
-                },
-            ]);
-        assert!(matches!(
-            engine.decide(&check(
-                PermissionAction::Read,
-                "out/link/token.txt",
-                EffectClass::Read
-            )),
-            Decision::Deny { .. }
-        ));
-        assert!(matches!(
-            engine.decide(&check(
-                PermissionAction::Edit,
-                "out/link/../secret/token.txt",
-                EffectClass::Write
-            )),
-            Decision::Deny { .. }
-        ));
-        let _ = std::fs::remove_dir_all(&base);
-    }
+            let sym_engine = PolicyEngine::new(ApprovalMode::Auto)
+                .with_workspace_root(&ws)
+                .with_dir_rules(vec![
+                    DirPermissionRule {
+                        path: writable,
+                        level: DirAccessLevel::ReadWrite,
+                    },
+                    DirPermissionRule {
+                        path: forbidden,
+                        level: DirAccessLevel::None,
+                    },
+                ]);
+            assert!(matches!(
+                sym_engine.decide(&check(
+                    PermissionAction::Read,
+                    "out/link/token.txt",
+                    EffectClass::Read
+                )),
+                Decision::Deny { .. }
+            ));
+            assert!(matches!(
+                sym_engine.decide(&check(
+                    PermissionAction::Edit,
+                    "out/link/../secret/token.txt",
+                    EffectClass::Write
+                )),
+                Decision::Deny { .. }
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+        }
 
-    #[test]
-    fn session_artifact_owner_protects_other_sessions_in_auto_mode() {
         let base =
             std::env::temp_dir().join(format!("meerai_artifact_owner_test_{}", std::process::id()));
         let ws = base.join("ws");
         std::fs::create_dir_all(ws.join(".meerai/artifacts/ses-a")).unwrap();
         std::fs::create_dir_all(ws.join(".meerai/artifacts/ses-b")).unwrap();
-        let engine = PolicyEngine::new(ApprovalMode::Auto)
+        let owner_engine = PolicyEngine::new(ApprovalMode::Auto)
             .with_workspace_root(&ws)
             .with_session_artifact_owner("ses-a");
-
         assert_eq!(
-            engine.decide(&check(
+            owner_engine.decide(&check(
                 PermissionAction::Edit,
                 ".meerai/artifacts/ses-a/plan.md",
                 EffectClass::Write
@@ -1390,7 +1359,7 @@ mod tests {
             Decision::Allow
         );
         assert_eq!(
-            engine.decide(&check(
+            owner_engine.decide(&check(
                 PermissionAction::Edit,
                 ".meerai/artifacts/ses-b/plan.md",
                 EffectClass::Write
@@ -1398,7 +1367,7 @@ mod tests {
             Decision::Ask
         );
         assert_eq!(
-            engine.matched_effect(&check(
+            owner_engine.matched_effect(&check(
                 PermissionAction::Edit,
                 ".meerai/artifacts/ses-b/plan.md",
                 EffectClass::Write
@@ -1406,21 +1375,20 @@ mod tests {
             Some(Effect::Ask)
         );
         assert_eq!(
-            engine.decide(&check(
+            owner_engine.decide(&check(
                 PermissionAction::Read,
                 ".meerai/artifacts/ses-b/plan.md",
                 EffectClass::Read
             )),
             Decision::Allow
         );
-
-        engine.record_grant(Grant {
+        owner_engine.record_grant(Grant {
             action: PermissionAction::Edit,
             resource: ".meerai/artifacts/ses-b/plan.md".to_string(),
             scope: GrantScope::Turn,
         });
         assert_eq!(
-            engine.decide(&check(
+            owner_engine.decide(&check(
                 PermissionAction::Edit,
                 ".meerai/artifacts/ses-b/plan.md",
                 EffectClass::Write

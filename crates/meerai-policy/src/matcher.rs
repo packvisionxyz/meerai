@@ -184,17 +184,14 @@ mod tests {
     }
 
     #[test]
-    fn star_does_not_cross_directories() {
-        let pattern = path_pattern(".", "src/*.rs");
-        assert!(pattern.matches(&path_candidate(".", "src/main.rs")));
-        assert!(!pattern.matches(&path_candidate(".", "src/nested/main.rs")));
-    }
+    fn glob_star_and_double_star_respect_directory_boundaries() {
+        let star = path_pattern(".", "src/*.rs");
+        assert!(star.matches(&path_candidate(".", "src/main.rs")));
+        assert!(!star.matches(&path_candidate(".", "src/nested/main.rs")));
 
-    #[test]
-    fn double_star_crosses_directories() {
-        let pattern = path_pattern(".", "src/**");
-        assert!(pattern.matches(&path_candidate(".", "src/main.rs")));
-        assert!(pattern.matches(&path_candidate(".", "src/nested/deep/main.rs")));
-        assert!(!pattern.matches(&path_candidate(".", "tests/main.rs")));
+        let double = path_pattern(".", "src/**");
+        assert!(double.matches(&path_candidate(".", "src/main.rs")));
+        assert!(double.matches(&path_candidate(".", "src/nested/deep/main.rs")));
+        assert!(!double.matches(&path_candidate(".", "tests/main.rs")));
     }
 }

@@ -13,6 +13,7 @@ export 'confirm_dialog.dart';
 export 'copy_button.dart';
 export 'app_divider.dart';
 export 'drawer_tab_controller.dart';
+export 'drag_auto_scroller.dart';
 export 'drawer_terminal_pane.dart';
 export 'empty_state.dart';
 export 'fade_menu.dart';

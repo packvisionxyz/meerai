@@ -19,7 +19,7 @@ fn audit_actions(engine: &meerai_hub::HubEngine) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn audit_records_workspace_agent_and_trigger_events() {
+async fn audit_records_lifecycle_and_run_events_with_filters() {
     let dir = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("meerai.db")).unwrap();
@@ -71,37 +71,31 @@ async fn audit_records_workspace_agent_and_trigger_events() {
             .iter()
             .all(|entry| entry.outcome == HubAuditOutcome::Allowed)
     );
-}
 
-#[tokio::test]
-async fn audit_records_run_start_and_supports_filters() {
-    let dir = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path().join("meerai.db")).unwrap();
-    let opener = Arc::new(FakeOpener::new(store.clone()));
-    let engine = start_engine(dir.path(), default_runtime(), store, opener);
-
-    register_ws(&engine, ws.path(), "boss");
-    let worker = create_worker_with(&engine, worker_req(ws.path(), "helper"));
+    engine
+        .runner()
+        .set_agent_state(&worker.id, meerai_store::HubAgentState::Active)
+        .unwrap();
     trigger_manual_run(&engine, &worker.id, "do work").await;
 
-    let entries = engine
+    let run_entries = engine
         .runner()
         .list_audit(HubAuditQuery {
             action: Some(ACTION_RUN_START.to_string()),
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].target_kind.as_deref(), Some("run"));
-    assert!(entries[0].target_id.is_some());
-
-    let denied = engine
-        .runner()
-        .list_audit(HubAuditQuery {
-            outcome: Some(HubAuditOutcome::Denied),
-            ..Default::default()
-        })
-        .unwrap();
-    assert!(denied.is_empty());
+    assert_eq!(run_entries.len(), 1);
+    assert_eq!(run_entries[0].target_kind.as_deref(), Some("run"));
+    assert!(run_entries[0].target_id.is_some());
+    assert!(
+        engine
+            .runner()
+            .list_audit(HubAuditQuery {
+                outcome: Some(HubAuditOutcome::Denied),
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
 }

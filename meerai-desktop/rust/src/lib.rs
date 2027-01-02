@@ -309,20 +309,25 @@ pub extern "C" fn meerai_pty_foreground_process(id: u64) -> BridgeBuf {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn renders_markdown_and_highlights_code() {
+    fn renders_markdown_highlights_code_and_completes_commands() {
         let md = meerai_client_core::markdown_render_tree_json("# Hello\n\n- one\n").unwrap();
         assert!(md.contains("Hello"));
         let hl = meerai_client_core::highlight_json("rust", "fn main() {}\n").unwrap();
         assert!(hl.contains("fn"));
-    }
-
-    #[test]
-    fn lists_parses_and_completes_commands() {
-        let list = meerai_client_core::list_commands_json().unwrap();
-        assert!(list.contains("help"));
-        let parsed = meerai_client_core::parse_slash_command_json("/help").unwrap();
-        assert!(parsed.contains("help"));
-        let completions = meerai_client_core::complete_command_json("/he").unwrap();
-        assert!(completions.contains("help"));
+        assert!(
+            meerai_client_core::list_commands_json()
+                .unwrap()
+                .contains("help")
+        );
+        assert!(
+            meerai_client_core::parse_slash_command_json("/help")
+                .unwrap()
+                .contains("help")
+        );
+        assert!(
+            meerai_client_core::complete_command_json("/he")
+                .unwrap()
+                .contains("help")
+        );
     }
 }

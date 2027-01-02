@@ -890,33 +890,24 @@ mod tests {
     }
 
     #[test]
-    fn creates_reuses_and_removes_agent_worktree() {
+    fn agent_worktree_lifecycle_and_non_git_rejection() {
         let dir = TempDir::new().unwrap();
         let ws = dir.path().join("repo");
         let data_dir = dir.path().join("hub-data");
         fs::create_dir_all(&ws).unwrap();
         init_git_repo(&ws);
-
         let wt1 = ensure_agent_worktree(&data_dir, &ws, "worker-1").unwrap();
         assert!(wt1.join(".git").exists());
         assert!(wt1.join("README.md").exists());
         assert_ne!(wt1.canonicalize().unwrap(), ws.canonicalize().unwrap());
-
         let wt2 = ensure_agent_worktree(&data_dir, &ws, "worker-1").unwrap();
         assert_eq!(wt1, wt2);
-
         remove_agent_worktree(&data_dir, &ws, "worker-1");
         assert!(!wt1.exists());
-    }
 
-    #[test]
-    fn non_git_workspace_rejects_git_worktree_isolation() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("plain-dir");
-        let data_dir = dir.path().join("hub-data");
-        fs::create_dir_all(&ws).unwrap();
-
-        let err = ensure_agent_worktree(&data_dir, &ws, "worker-2").unwrap_err();
+        let plain = dir.path().join("plain-dir");
+        fs::create_dir_all(&plain).unwrap();
+        let err = ensure_agent_worktree(&data_dir, &plain, "worker-2").unwrap_err();
         assert!(matches!(err, WorkspaceVcsError::BadRequest(_)));
     }
 }

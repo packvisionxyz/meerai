@@ -85,6 +85,10 @@ const PATH_TRACING_SETUP: &str = include_str!("../skills/studio-path-tracing/pat
 const VIDEO_EDITING_SKILL: &str = include_str!("../skills/studio-video-editing/SKILL.md");
 const VIDEO_EDITING_FFMPEG: &str = include_str!("../skills/studio-video-editing/ffmpeg-recipes.md");
 
+const HYBRID_VIDEO_SKILL: &str = include_str!("../skills/studio-hybrid-video/SKILL.md");
+const HYBRID_VIDEO_POSE: &str =
+    include_str!("../skills/studio-hybrid-video/pose-and-mask-conditioning.md");
+
 const SOUND_MIXING_SKILL: &str = include_str!("../skills/studio-sound-mixing/SKILL.md");
 const SOUND_MIXING_TARGETS: &str =
     include_str!("../skills/studio-sound-mixing/mix-and-dsp-targets.md");
@@ -336,6 +340,13 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         ],
         body: VIDEO_EDITING_SKILL,
         files: &[("ffmpeg-recipes.md", VIDEO_EDITING_FFMPEG)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-hybrid-video",
+        description: "Hybrid AI video with pose guides, hand-protected masks, audio-locked timing, and timeline QA.",
+        modules: &[StudioModuleId::Video, StudioModuleId::Motion],
+        body: HYBRID_VIDEO_SKILL,
+        files: &[("pose-and-mask-conditioning.md", HYBRID_VIDEO_POSE)],
     },
     BuiltinStudioSkillSpec {
         id: "studio-sound-mixing",
@@ -799,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_antipattern_scanner_catches_new_rules_and_allows_negated_guards() {
+    fn studio_skills_security_budgets_links_and_wgsl_compile() {
         assert_eq!(
             find_prompt_antipattern("CRITICAL! Do this."),
             Some("CRITICAL")
@@ -836,12 +847,9 @@ mod tests {
                 "```md\n[ghost](ghost.md)\n```\n[real](real.md)"
             )) == vec!["real.md"]
         );
-    }
 
-    #[test]
-    fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 30);
+        assert_eq!(skills.len(), 31);
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
             assert!(skill.model_invocable);
@@ -902,7 +910,7 @@ mod tests {
             for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                 assert!(
                     !skill.body.contains(banned),
-                    "{} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/ffprobe/sculta/rg/just)",
+                    "{} references '{banned}'",
                     skill.id
                 );
             }
@@ -926,21 +934,17 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing embedded file {name} in {}", skill.id));
                 assert!(!text.trim().is_empty());
                 assert!(text.len() <= MAX_EMBEDDED_BYTES);
-                assert!(
-                    text.ends_with('\n'),
-                    "{}/{name} must end with a trailing newline",
-                    skill.id
-                );
+                assert!(text.ends_with('\n'), "{}/{name} trailing newline", skill.id);
                 assert!(
                     find_prompt_antipattern(text).is_none(),
-                    "{}/{name} contains prompt anti-pattern {:?}",
+                    "{}/{name} anti-pattern {:?}",
                     skill.id,
                     find_prompt_antipattern(text)
                 );
                 for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                     assert!(
                         !text.contains(banned),
-                        "{}/{name} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/ffprobe/sculta/rg/just)",
+                        "{}/{name} references '{banned}'",
                         skill.id
                     );
                 }
@@ -961,7 +965,7 @@ mod tests {
             for name in &skill.supporting_files {
                 assert!(
                     reachable.contains(name),
-                    "{} has unreachable supporting file '{name}' (must be linked via Markdown link)",
+                    "{} has unreachable supporting file '{name}'",
                     skill.id
                 );
             }
@@ -979,10 +983,7 @@ mod tests {
                 pack_index_bytes
             );
         }
-    }
 
-    #[test]
-    fn wgsl_skill_recipes_compile_with_naga() {
         let mut blocks = Vec::new();
         let mut in_wgsl = false;
         let mut current = String::new();
@@ -1003,16 +1004,12 @@ mod tests {
                 current.push('\n');
             }
         }
-        assert!(
-            blocks.len() >= 4,
-            "expected at least 4 wgsl recipe blocks, found {}",
-            blocks.len()
-        );
+        assert!(blocks.len() >= 4, "found {}", blocks.len());
         for (idx, block) in blocks.iter().enumerate() {
             let report = meerai_studio_render::shader::validate_wgsl(block);
             assert!(
                 report.valid,
-                "wgsl block {idx} failed naga validation: {:?}",
+                "wgsl block {idx} failed: {:?}",
                 report.diagnostics
             );
         }

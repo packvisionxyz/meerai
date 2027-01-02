@@ -1543,17 +1543,13 @@ mod tests {
                 },
             ]
         );
-    }
 
-    #[test]
-    fn readonly_workspace_dir_cannot_be_widened_to_read_write() {
-        let orch = sample_orch("ask", HubToolProfile::Full);
         let ws_dirs = vec![HubWorkspaceDir {
             path: "/tmp/shared-docs".into(),
             permission: HubDirPermission::Read,
         }];
         let err = check_request_within_orchestrator_ceiling(
-            &orch,
+            &sample_orch("ask", HubToolProfile::Full),
             &ws_dirs,
             HubPermissionRequestKind::WorkingDir,
             "/tmp/shared-docs/spec",
@@ -1561,9 +1557,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("403 ceiling exceeded"));
-
         check_request_within_orchestrator_ceiling(
-            &orch,
+            &sample_orch("ask", HubToolProfile::Full),
             &ws_dirs,
             HubPermissionRequestKind::WorkingDir,
             "/tmp/shared-docs/spec",

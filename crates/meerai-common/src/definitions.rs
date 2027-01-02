@@ -880,15 +880,18 @@ mod tests {
     }
 
     #[test]
-    fn parses_agent_frontmatter_and_preserves_body() {
-        let dir = temp_dir("agent_frontmatter");
+    fn parses_agent_and_skill_frontmatter() {
+        let dir = temp_dir("frontmatter");
         write_file(
             &dir.join(".agents/agents/reviewer.md"),
             "---\nname: reviewer\ndescription: Reviews changes for correctness\nmodel: openrouter:deepseek-v4.1#high\nsteps: 8\nmode: subagent\n---\nReview the changes.\n\nList findings by severity.\n",
         );
+        write_file(
+            &dir.join(".agents/skills/investigate/SKILL.md"),
+            "---\nname: investigate\ndescription: Investigate a codebase\nlicense: MIT\nmetadata:\n  version: \"1.2.0\"\n---\n\n# Explore\n\nRead-only reconnaissance.\n",
+        );
 
         let catalog = load_definitions(&dir);
-
         assert!(catalog.warnings.is_empty());
         assert_eq!(catalog.agents.len(), 1);
         let agent = &catalog.agents[0];
@@ -911,20 +914,6 @@ mod tests {
         assert_eq!(agent.path, dir.join(".agents/agents/reviewer.md"));
         assert_eq!(agent.token_estimate, token_estimate(&agent.prompt));
 
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn loads_agents_skill_with_frontmatter() {
-        let dir = temp_dir("agents_skill");
-        write_file(
-            &dir.join(".agents/skills/investigate/SKILL.md"),
-            "---\nname: investigate\ndescription: Investigate a codebase\nlicense: MIT\nmetadata:\n  version: \"1.2.0\"\n---\n\n# Explore\n\nRead-only reconnaissance.\n",
-        );
-
-        let catalog = load_definitions(&dir);
-
-        assert!(catalog.warnings.is_empty());
         assert_eq!(catalog.skills.len(), 1);
         let skill = &catalog.skills[0];
         assert_eq!(skill.id, "investigate");

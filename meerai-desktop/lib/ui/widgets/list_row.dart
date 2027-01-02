@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import 'app_icons.dart';
+import 'drag_auto_scroller.dart';
 import 'status_badge.dart';
 import 'tap_surface.dart';
 
@@ -653,37 +654,61 @@ class DraggableSessionRow extends StatelessWidget {
             Draggable<_DraggedRailItem>(
               data: payload,
               axis: Axis.vertical,
+              dragAnchorStrategy: pointerDragAnchorStrategy,
               maxSimultaneousDrags: 1,
-              feedback: Material(
-                type: MaterialType.transparency,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 210),
-                  child: Container(
-                    height: 30,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    alignment: Alignment.centerLeft,
-                    decoration: BoxDecoration(
-                      color: colors.popover,
-                      borderRadius: AppRadii.radiusMd,
-                      border: Border.all(
-                        color: colors.activeAccent.withValues(alpha: 0.6),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: colors.ambientShadow,
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
+              onDragStarted: () {
+                if (context.mounted) {
+                  DragAutoScrollArea.maybeOf(context)?.startDrag();
+                }
+              },
+              onDragCompleted: () {
+                if (context.mounted) {
+                  DragAutoScrollArea.maybeOf(context)?.stopDrag();
+                }
+              },
+              onDragEnd: (_) {
+                if (context.mounted) {
+                  DragAutoScrollArea.maybeOf(context)?.stopDrag();
+                }
+              },
+              onDraggableCanceled: (_, _) {
+                if (context.mounted) {
+                  DragAutoScrollArea.maybeOf(context)?.stopDrag();
+                }
+              },
+              feedback: Transform.translate(
+                offset: const Offset(-16, -14),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 210),
+                    child: Container(
+                      height: 30,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      alignment: Alignment.centerLeft,
+                      decoration: BoxDecoration(
+                        color: colors.popover,
+                        borderRadius: AppRadii.radiusMd,
+                        border: Border.all(
+                          color: colors.activeAccent.withValues(alpha: 0.6),
                         ),
-                      ],
-                    ),
-                    child: Text(
-                      dragLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: colors.foreground,
+                        boxShadow: [
+                          BoxShadow(
+                            color: colors.ambientShadow,
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        dragLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: colors.foreground,
+                        ),
                       ),
                     ),
                   ),

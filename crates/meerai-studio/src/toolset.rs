@@ -97,6 +97,10 @@ impl StudioToolset {
                 | "studio-inspect_image"
                 | "studio-compare_renders"
                 | "studio-inspect_3d"
+                | "studio-audit_3d_scene"
+                | "studio-inspect_motion"
+                | "studio-audit_timeline"
+                | "studio-spine_eval"
                 | "studio-probe_shader"
                 | "studio-validate_shader"
                 | "studio-inspect_audio"
@@ -175,6 +179,9 @@ impl StudioToolset {
                     | "studio-render_pixel_spec"
                     | "studio-extract_sprite_sheet"
                     | "studio-capture_turntable"
+                    | "studio-build_rigged_glb"
+                    | "studio-render_pose_guide"
+                    | "studio-render_timeline"
                     | "studio-audio_bounce"
                     | "studio-checkpoint_restore"
                     | "studio-handoff"
@@ -328,6 +335,14 @@ impl StudioToolset {
                         "output_rel_path": {"type": "string"},
                         "source_rel_path": {"type": "string"},
                         "reference_paths": {"type": "array", "items": {"type": "string"}},
+                        "pose_rel_path": {"type": "string"},
+                        "mask_rel_path": {"type": "string"},
+                        "last_frame_rel_path": {"type": "string"},
+                        "audio_rel_path": {"type": "string"},
+                        "duration_sec": {"type": "number"},
+                        "fps": {"type": "number"},
+                        "aspect_ratio": {"type": "string"},
+                        "seed": {"type": "integer"},
                         "size": {"type": "string"},
                         "voice": {"type": "string"}
                     },
@@ -1145,21 +1160,31 @@ impl StudioToolset {
             ),
         ];
 
-        if self.has_module(StudioModule::Game) {
+        if self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Motion)
+            || self.has_module(StudioModule::Video)
+        {
             defs.push(tool_def(
                 "studio-spine_eval",
-                "Evaluate a Spine 4.2 skeleton pose at a timestamp.",
+                "Evaluate a Spine 4.2 skeleton pose or sample a multi-frame filmstrip, onion-skin PNG, and motion-health report.",
                 json!({
                     "type": "object",
                     "properties": {
                         "rel_path": {"type": "string", "description": "Project-relative Spine JSON path"},
                         "raw_spine": {"type": "string", "description": "Inline Spine JSON when rel_path is omitted"},
                         "animation": {"type": "string", "description": "Animation name"},
-                        "time_s": {"type": "number", "minimum": 0, "description": "Timestamp in seconds"}
+                        "time_s": {"type": "number", "minimum": 0, "description": "Timestamp in seconds"},
+                        "duration_s": {"type": "number", "minimum": 0.01, "description": "Override clip duration in seconds for filmstrip sampling"},
+                        "sample_frames": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Sample 2-12 poses into a contact sheet and run motion-health checks"},
+                        "attach_image": {"type": "boolean", "description": "Attach pose sheet inline when sample_frames is set (default true)"},
+                        "onion_skin": {"type": "boolean", "description": "Attach onion-skin motion overlay when sample_frames >= 2 (default true)"}
                     },
                     "additionalProperties": false
                 }),
             ));
+        }
+
+        if self.has_module(StudioModule::Game) {
             defs.push(tool_def(
                 "studio-physics_step",
                 "Step a deterministic physics world forward.",
@@ -1170,6 +1195,127 @@ impl StudioToolset {
                         "raw_physics": {"type": "string", "description": "Inline physics JSON when rel_path is omitted"},
                         "ticks": {"type": "integer", "minimum": 1, "description": "Number of simulation ticks"},
                         "dt": {"type": "number", "description": "Timestep duration in seconds"}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Spatial3d)
+            || self.has_module(StudioModule::Video)
+            || self.has_module(StudioModule::Motion)
+        {
+            defs.push(tool_def(
+                "studio-build_rigged_glb",
+                "Build a rigged or static PBR .glb from primitives, bones, and procedural or keyframed clips, with a 6-angle sheet.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spec_rel_path": {"type": "string", "description": "Project-relative JSON spec path"},
+                        "spec": {"type": "object", "description": "Inline RiggedGlbSpec JSON"},
+                        "output_rel_path": {"type": "string", "description": "Output .glb path under assets/models/"},
+                        "attach_image": {"type": "boolean", "description": "Attach 6-angle beauty contact sheet inline (default true)"}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Spatial3d)
+            || self.has_module(StudioModule::Video)
+        {
+            defs.push(tool_def(
+                "studio-audit_3d_scene",
+                "Audit a .map3d.json 3D scene for missing assets, floating or clipping props, rig clips, and a 6-angle blockout sheet.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string", "description": "Project-relative .map3d.json path"},
+                        "raw_map3d": {"type": "string", "description": "Inline .map3d.json when rel_path is omitted"},
+                        "render_contact_sheet": {"type": "boolean", "description": "Render and attach a 6-angle scene blockout sheet (default true)"}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Video)
+            || self.has_module(StudioModule::Motion)
+            || self.has_module(StudioModule::Audio)
+        {
+            defs.push(tool_def(
+                "studio-audit_timeline",
+                "Audit a .timeline.json for missing assets, black gaps, beat-cue drift, A/V delta, and preview the FFmpeg render plan.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string", "description": "Project-relative .timeline.json path"},
+                        "raw_timeline": {"type": "string", "description": "Inline timeline JSON when rel_path is omitted"},
+                        "output_format": {"type": "string", "enum": ["mp4", "webm", "mov"]}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Video) || self.has_module(StudioModule::Motion) {
+            defs.push(tool_def(
+                "studio-render_timeline",
+                "Audit and render a .timeline.json to MP4, WebM, or MOV via opt-in FFmpeg with bt709 color and loudness normalization.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string", "description": "Project-relative .timeline.json path"},
+                        "raw_timeline": {"type": "string", "description": "Inline timeline JSON when rel_path is omitted"},
+                        "output_format": {"type": "string", "enum": ["mp4", "webm", "mov"]},
+                        "output_rel_path": {"type": "string", "description": "Optional output path under studio/renders/"}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Video)
+            || self.has_module(StudioModule::Motion)
+            || self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Spatial3d)
+        {
+            defs.push(tool_def(
+                "studio-render_pose_guide",
+                "Render a timed pose-skeleton guide and hand-protected garment masks for hybrid AI video, with proportion checks and PNGs.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spec_rel_path": {"type": "string", "description": "Project-relative pose guide JSON path"},
+                        "spec": {"type": "object", "description": "Inline PoseGuideSpec JSON"},
+                        "output_dir": {"type": "string", "description": "Output directory under assets/video/guides/"},
+                        "sample_frames": {"type": "integer", "minimum": 4, "maximum": 8, "description": "Contact sheet sample count (default 6)"},
+                        "encode_mp4": {"type": "boolean", "description": "Encode pose.mp4 and mask MP4s when opt-in ffmpeg is available (default true)"},
+                        "attach_image": {"type": "boolean", "description": "Attach pose sheet and mask previews inline (default true)"}
+                    },
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Motion)
+            || self.has_module(StudioModule::Video)
+            || self.has_module(StudioModule::Design)
+            || self.has_module(StudioModule::Game)
+        {
+            defs.push(tool_def(
+                "studio-inspect_motion",
+                "Inspect a .motion.json composition for easing, stagger, aspect clipping, and attach a filmstrip and onion-skin PNG.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string", "description": "Project-relative .motion.json path"},
+                        "raw_motion": {"type": "string", "description": "Inline motion JSON when rel_path is omitted"},
+                        "state_machine_rel_path": {"type": "string", "description": "Optional dotLottie state machine JSON path"},
+                        "sample_frames": {"type": "integer", "minimum": 2, "maximum": 8, "description": "Sampled filmstrip frames (default 4)"},
+                        "attach_image": {"type": "boolean", "description": "Attach filmstrip and onion-skin PNGs inline (default true)"}
                     },
                     "additionalProperties": false
                 }),
@@ -1631,6 +1777,12 @@ pub enum StudioToolId {
     ValidateShader,
     ProbeShader,
     CaptureTurntable,
+    BuildRiggedGlb,
+    Audit3dScene,
+    InspectMotion,
+    RenderPoseGuide,
+    AuditTimeline,
+    RenderTimeline,
     ComicValidate,
     CourseValidate,
     InspectIfc,
@@ -1722,6 +1874,12 @@ impl StudioToolId {
             "studio-validate_shader" => Some(Self::ValidateShader),
             "studio-probe_shader" => Some(Self::ProbeShader),
             "studio-capture_turntable" => Some(Self::CaptureTurntable),
+            "studio-build_rigged_glb" => Some(Self::BuildRiggedGlb),
+            "studio-audit_3d_scene" => Some(Self::Audit3dScene),
+            "studio-inspect_motion" => Some(Self::InspectMotion),
+            "studio-render_pose_guide" => Some(Self::RenderPoseGuide),
+            "studio-audit_timeline" => Some(Self::AuditTimeline),
+            "studio-render_timeline" => Some(Self::RenderTimeline),
             "studio-comic_validate" => Some(Self::ComicValidate),
             "studio-course_validate" => Some(Self::CourseValidate),
             "studio-inspect_ifc" => Some(Self::InspectIfc),
@@ -1770,6 +1928,9 @@ impl StudioToolId {
             | Self::SpineEval
             | Self::PhysicsStep
             | Self::TimelineOtio
+            | Self::Audit3dScene
+            | Self::InspectMotion
+            | Self::AuditTimeline
             | Self::DesignAudit
             | Self::A2aValidate
             | Self::MotionReframe
@@ -1817,8 +1978,11 @@ impl StudioToolId {
             | Self::RenderPixelSpec
             | Self::ExtractSpriteSheet
             | Self::CaptureTurntable
+            | Self::BuildRiggedGlb
+            | Self::RenderPoseGuide
             | Self::MigrateProject => EffectClass::Write,
             Self::AudioBounce
+            | Self::RenderTimeline
             | Self::RequestQa
             | Self::VerifyChangeRequest
             | Self::ControlChangeRequest
@@ -1862,7 +2026,7 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
 }
 
 fn diff_requires_multimodal_evidence(paths: &[&str]) -> bool {
-    const EXTS: [&str; 15] = [
+    const EXTS: [&str; 20] = [
         ".wgsl",
         ".glsl",
         ".vert",
@@ -1878,8 +2042,13 @@ fn diff_requires_multimodal_evidence(paths: &[&str]) -> bool {
         ".vfx.json",
         ".pixelspec.json",
         ".daw.json",
+        ".timeline.json",
+        ".motion.json",
+        ".spine.json",
+        ".anim-sm.json",
+        ".map3d.json",
     ];
-    const PREFIXES: [&str; 9] = [
+    const PREFIXES: [&str; 11] = [
         "src/render/",
         "src/hud/",
         "src/ui/",
@@ -1888,6 +2057,8 @@ fn diff_requires_multimodal_evidence(paths: &[&str]) -> bool {
         "assets/sprites/",
         "assets/vfx/",
         "assets/audio/",
+        "assets/video/",
+        "assets/motion/",
         "studio/renders/",
     ];
     paths.iter().any(|raw| {
@@ -2021,6 +2192,7 @@ impl Toolset for StudioToolset {
             | StudioToolId::DeleteSubtask => (PermissionAction::Shell, None),
             StudioToolId::GenerateMedia => (PermissionAction::WebFetch, Some("modality")),
             StudioToolId::AudioBounce
+            | StudioToolId::RenderTimeline
             | StudioToolId::RequestQa
             | StudioToolId::VerifyChangeRequest
             | StudioToolId::ControlChangeRequest
@@ -2042,6 +2214,19 @@ impl Toolset for StudioToolset {
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
         let parsed = serde_json::from_str::<Value>(args).ok()?;
+        if StudioToolId::from_name(fn_name) == Some(StudioToolId::BrowserProbe) {
+            for key in ["static_dir", "url"] {
+                if let Some(value) = parsed
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(value.to_string());
+                }
+            }
+            return None;
+        }
         for key in [
             "rel_path",
             "path",
@@ -2064,7 +2249,6 @@ impl Toolset for StudioToolset {
                 return Some(value.to_string());
             }
         }
-        let _ = fn_name;
         None
     }
 
@@ -2607,6 +2791,11 @@ impl Toolset for StudioToolset {
                     Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
                 };
                 let health = meerai_studio_render::analyze_glb_geometry_health(&bytes).ok();
+                let rig_health = if summary.skin_count > 0 || summary.animation_count > 0 {
+                    meerai_studio_render::analyze_glb_rig_health(&bytes).ok()
+                } else {
+                    None
+                };
                 if want_sheet
                     && let Ok(geom) = meerai_studio_render::extract_glb_geometry(&bytes)
                     && let Ok(png) = meerai_studio_render::render_mesh_contact_sheet_png(
@@ -2636,6 +2825,14 @@ impl Toolset for StudioToolset {
                     obj.insert(
                         "geometry_health".to_string(),
                         serde_json::to_value(h).unwrap_or(json!({})),
+                    );
+                }
+                if let Some(rh) = rig_health
+                    && let Some(obj) = v.as_object_mut()
+                {
+                    obj.insert(
+                        "rig_health".to_string(),
+                        serde_json::to_value(rh).unwrap_or(json!({})),
                     );
                 }
                 v
@@ -2778,6 +2975,519 @@ impl Toolset for StudioToolset {
                 }
                 Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
             };
+        }
+        if fn_name == "studio-build_rigged_glb" {
+            let raw_spec_val = match parsed
+                .get("spec_rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(content) => match serde_json::from_str::<Value>(&content) {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                                "invalid JSON in '{rel}': {err}"
+                            ))));
+                        }
+                    },
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => match parsed.get("spec").cloned() {
+                    Some(v) => v,
+                    None => {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(
+                            "provide spec or spec_rel_path".to_string(),
+                        )));
+                    }
+                },
+            };
+            let spec =
+                match serde_json::from_value::<meerai_studio_render::RiggedGlbSpec>(raw_spec_val) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                            "invalid RiggedGlbSpec: {err}"
+                        ))));
+                    }
+                };
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let stem: String = spec
+                .name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let output_rel = parsed
+                .get("output_rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("assets/models/{}.glb", stem.trim_matches('_')));
+            let project = match self.engine.get_project(&self.project_id) {
+                Ok(p) => p,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let root = self.effective_root(&project);
+            let root_s = root.to_string_lossy().into_owned();
+            if output_rel.contains("..")
+                || output_rel.starts_with('/')
+                || output_rel.starts_with('\\')
+            {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "output_rel_path escapes project root".to_string(),
+                )));
+            }
+            let out_full = crate::indexer::resolve_safe_path(&root_s, &output_rel)
+                .map(|s| s.path)
+                .unwrap_or_else(|_| root.join(&output_rel));
+            let glb_bytes = match meerai_studio_render::build_rigged_glb_bytes(&spec) {
+                Ok(b) => b,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            if let Err(err) = crate::scaffold::write_file_atomic(&out_full, &glb_bytes) {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string())));
+            }
+            let summary = meerai_studio_render::inspect_glb(&glb_bytes).ok();
+            let geometry_health =
+                meerai_studio_render::analyze_glb_geometry_health(&glb_bytes).ok();
+            let rig_health = if !spec.bones.is_empty() {
+                meerai_studio_render::analyze_glb_rig_health(&glb_bytes).ok()
+            } else {
+                None
+            };
+            let mut images = Vec::new();
+            if attach
+                && let Ok(geom) = meerai_studio_render::extract_glb_geometry(&glb_bytes)
+                && let Ok(png) = meerai_studio_render::render_mesh_contact_sheet_png(
+                    &geom,
+                    meerai_studio_render::RenderPassMode::Beauty,
+                    [14, 18, 26],
+                    "cobalt",
+                    192,
+                    192,
+                    Some(&format!("RIG {}", spec.name.to_ascii_uppercase())),
+                )
+                && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                    &png,
+                    Some(format!("rigged_{}.png", stem.trim_matches('_'))),
+                )
+            {
+                images.push(img);
+            }
+            let _ = self.engine.reindex_project(&self.project_id);
+            let body = json!({
+                "ok": true,
+                "relPath": output_rel,
+                "bytes": glb_bytes.len(),
+                "summary": summary,
+                "geometry_health": geometry_health,
+                "rig_health": rig_health,
+            });
+            return Ok(ToolRun::from_output(ToolOutput::Text(body.to_string())).with_images(images));
+        }
+        if fn_name == "studio-audit_3d_scene" {
+            let raw = match parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => parsed
+                    .get("raw_map3d")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let render_sheet = parsed
+                .get("render_contact_sheet")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return match self.engine.audit_project_3d_scene(
+                &self.project_id,
+                self.workspace_root.as_deref(),
+                &raw,
+                render_sheet,
+            ) {
+                Ok((report, sheet_opt)) => {
+                    let mut images = Vec::new();
+                    if let Some(png) = sheet_opt
+                        && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                            &png,
+                            Some("scene3d_audit_sheet.png".to_string()),
+                        )
+                    {
+                        images.push(img);
+                    }
+                    self.record_verification_tool("studio-audit_3d_scene");
+                    let text = serde_json::to_value(&report)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio-inspect_motion" {
+            let raw = match parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => parsed
+                    .get("raw_motion")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let comp = match meerai_studio_core::video::parse_motion_comp(&raw) {
+                Ok(c) => c,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let sm = parsed
+                .get("state_machine_rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|rel| self.read_project_utf8_file(rel).ok())
+                .and_then(|s| meerai_studio_core::video::parse_dotlottie_sm(&s).ok());
+            let health = meerai_studio_core::video::audit_motion_choreography(&comp, sm.as_ref());
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let samples = parsed
+                .get("sample_frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(4)
+                .clamp(2, 8) as usize;
+            let mut images = Vec::new();
+            if attach {
+                let dur = meerai_studio_core::video::infer_motion_duration_ms(&comp);
+                let mut sheet_frames = Vec::with_capacity(samples);
+                let mut onion_frames = Vec::with_capacity(samples);
+                for i in 0..samples {
+                    let t = ((dur as f64) * (i as f64 / (samples - 1) as f64)).round() as u64;
+                    let (fw, fh, rgba) = meerai_studio_core::video::render_motion_frame_rgba8(
+                        &comp, t, 256, 144, true,
+                    );
+                    sheet_frames.push((format!("{t}MS"), fw, fh, rgba.clone()));
+                    onion_frames.push((fw, fh, rgba));
+                }
+                let cols = if samples <= 4 { samples as u32 } else { 4 };
+                if let Ok((sw, sh, srgba)) = meerai_studio_core::qa::render_contact_sheet_rgba8(
+                    &sheet_frames,
+                    cols,
+                    256,
+                    144,
+                    Some(&format!("MOTION {}", comp.id.to_ascii_uppercase())),
+                ) {
+                    let png = meerai_studio_render::encode_rgba8_png(sw, sh, &srgba);
+                    if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some("motion_filmstrip.png".to_string()),
+                    ) {
+                        images.push(img);
+                    }
+                }
+                if onion_frames.len() >= 2
+                    && let Ok((ow, oh, orgba)) =
+                        meerai_studio_core::qa::render_onion_skin_rgba8(&onion_frames)
+                {
+                    let png = meerai_studio_render::encode_rgba8_png(ow, oh, &orgba);
+                    if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some("motion_onion_skin.png".to_string()),
+                    ) {
+                        images.push(img);
+                    }
+                }
+            }
+            self.record_verification_tool("studio-inspect_motion");
+            let text = serde_json::to_value(&health)
+                .unwrap_or_else(|_| json!({}))
+                .to_string();
+            return Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(images));
+        }
+        if fn_name == "studio-render_pose_guide" {
+            let raw_spec = match parsed
+                .get("spec_rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => match parsed.get("spec") {
+                    Some(v) => v.to_string(),
+                    None => {
+                        return Ok(ToolRun::from_output(ToolOutput::Fail(
+                            "provide spec or spec_rel_path".to_string(),
+                        )));
+                    }
+                },
+            };
+            let output_dir = parsed.get("output_dir").and_then(Value::as_str);
+            let sample_frames = parsed
+                .get("sample_frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(6) as u32;
+            let encode_mp4 = parsed
+                .get("encode_mp4")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return match self.engine.render_pose_guide_assets(
+                &self.project_id,
+                self.workspace_root.as_deref(),
+                &raw_spec,
+                output_dir,
+                sample_frames,
+                encode_mp4,
+            ) {
+                Ok(res) => {
+                    let mut images = Vec::new();
+                    if attach {
+                        if let Some(png) = res.contact_sheet_png
+                            && let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                &png,
+                                Some("pose_contact_sheet.png".to_string()),
+                            )
+                        {
+                            images.push(img);
+                        }
+                        for (idx, png) in res.mask_preview_pngs.into_iter().take(3).enumerate() {
+                            if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                                &png,
+                                Some(format!("mask_preview_{idx}.png")),
+                            ) {
+                                images.push(img);
+                            }
+                        }
+                    }
+                    let text = serde_json::to_value(&res.output)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio-audit_timeline" {
+            let raw = match parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => parsed
+                    .get("raw_timeline")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let fmt = parsed
+                .get("output_format")
+                .and_then(Value::as_str)
+                .unwrap_or("mp4");
+            return match self.engine.audit_project_timeline(
+                &self.project_id,
+                self.workspace_root.as_deref(),
+                &raw,
+                fmt,
+            ) {
+                Ok(report) => {
+                    self.record_verification_tool("studio-audit_timeline");
+                    let text = serde_json::to_value(&report)
+                        .unwrap_or_else(|_| json!({}))
+                        .to_string();
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio-render_timeline" {
+            let raw = match parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => parsed
+                    .get("raw_timeline")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let fmt = parsed
+                .get("output_format")
+                .and_then(Value::as_str)
+                .unwrap_or("mp4");
+            let out_rel = parsed.get("output_rel_path").and_then(Value::as_str);
+            let audit = match self.engine.audit_project_timeline(
+                &self.project_id,
+                self.workspace_root.as_deref(),
+                &raw,
+                fmt,
+            ) {
+                Ok(a) => a,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            if !audit.missing_assets.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                    "timeline pre-flight failed: missing assets {}",
+                    audit.missing_assets.join(", ")
+                ))));
+            }
+            return match self.engine.execute_ffmpeg_timeline_render(
+                &self.project_id,
+                &raw,
+                fmt,
+                out_rel,
+            ) {
+                Ok(plan) => {
+                    let body = json!({
+                        "audit": audit,
+                        "render": plan,
+                    });
+                    Ok(ToolRun::from_output(ToolOutput::Text(body.to_string())))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+        }
+        if fn_name == "studio-spine_eval"
+            && parsed
+                .get("sample_frames")
+                .and_then(Value::as_u64)
+                .is_some()
+        {
+            let raw = match parsed
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(rel) => match self.read_project_utf8_file(rel) {
+                    Ok(s) => s,
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+                },
+                None => parsed
+                    .get("raw_spine")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            let skel = match meerai_studio_core::game::parse_spine_skeleton(&raw) {
+                Ok(s) => s,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let anim = parsed.get("animation").and_then(Value::as_str);
+            let dur = parsed.get("duration_s").and_then(Value::as_f64);
+            let sample_frames = parsed
+                .get("sample_frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(6)
+                .clamp(2, 12) as usize;
+            let attach = parsed
+                .get("attach_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let want_onion = parsed
+                .get("onion_skin")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (poses, health) =
+                meerai_studio_core::game::audit_spine_animation(&skel, anim, dur, sample_frames);
+            let mut images = Vec::new();
+            if attach && !poses.is_empty() {
+                let mut sheet_frames = Vec::with_capacity(poses.len());
+                let mut onion_frames = Vec::with_capacity(poses.len());
+                for (idx, pose) in poses.iter().enumerate() {
+                    let (pw, ph, rgba) =
+                        meerai_studio_core::game::render_spine_pose_rgba8(&skel, pose, 192, 192);
+                    sheet_frames.push((
+                        format!("F{idx} {:.2}S", pose.time_s),
+                        pw,
+                        ph,
+                        rgba.clone(),
+                    ));
+                    onion_frames.push((pw, ph, rgba));
+                }
+                let cols = if poses.len() <= 4 {
+                    poses.len() as u32
+                } else {
+                    4
+                };
+                if let Ok((sw, sh, srgba)) = meerai_studio_core::qa::render_contact_sheet_rgba8(
+                    &sheet_frames,
+                    cols,
+                    192,
+                    192,
+                    Some(&format!(
+                        "SPINE {}",
+                        anim.unwrap_or("BIND").to_ascii_uppercase()
+                    )),
+                ) {
+                    let png = meerai_studio_render::encode_rgba8_png(sw, sh, &srgba);
+                    if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some("spine_filmstrip.png".to_string()),
+                    ) {
+                        images.push(img);
+                    }
+                }
+                if want_onion
+                    && onion_frames.len() >= 2
+                    && let Ok((ow, oh, orgba)) =
+                        meerai_studio_core::qa::render_onion_skin_rgba8(&onion_frames)
+                {
+                    let png = meerai_studio_render::encode_rgba8_png(ow, oh, &orgba);
+                    if let Some(img) = crate::visual_qa::make_tool_image_from_png(
+                        &png,
+                        Some("spine_onion_skin.png".to_string()),
+                    ) {
+                        images.push(img);
+                    }
+                }
+            }
+            self.record_verification_tool("studio-spine_eval");
+            let body = json!({
+                "pose": poses.first(),
+                "motion_health": health,
+            });
+            return Ok(ToolRun::from_output(ToolOutput::Text(body.to_string())).with_images(images));
         }
         if fn_name == "studio-audio_bounce" {
             let raw_buf = match parsed
@@ -6555,14 +7265,81 @@ async fn execute_generate_media(
                     "voice": args.get("voice").and_then(Value::as_str).unwrap_or("alloy"),
                 }),
             ),
-            _ => (
-                base_url.to_string(),
-                json!({
+            _ => {
+                let mut payload = json!({
                     "modality": modality,
                     "model": model,
                     "prompt": prompt,
-                }),
-            ),
+                });
+                if let Some(obj) = payload.as_object_mut() {
+                    for key in ["duration_sec", "fps", "aspect_ratio", "seed", "size"] {
+                        if let Some(val) = args.get(key)
+                            && !val.is_null()
+                        {
+                            obj.insert(key.to_string(), val.clone());
+                        }
+                    }
+                    let cond_refs = load_media_reference_images(&root_path, args)?;
+                    if !cond_refs.is_empty() {
+                        let enc_refs: Vec<Value> = cond_refs
+                            .into_iter()
+                            .map(|(rel, mime, raw)| {
+                                json!({
+                                    "rel_path": rel,
+                                    "mime_type": mime,
+                                    "data_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+                                })
+                            })
+                            .collect();
+                        obj.insert("references".to_string(), Value::Array(enc_refs));
+                    }
+                    for (arg_key, out_key) in [
+                        ("pose_rel_path", "pose"),
+                        ("mask_rel_path", "mask"),
+                        ("last_frame_rel_path", "last_frame"),
+                        ("audio_rel_path", "audio"),
+                    ] {
+                        if let Some(rel) = args
+                            .get(arg_key)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let safe = crate::indexer::resolve_safe_path(&root_path, rel)
+                                .map_err(|e| e.to_string())?;
+                            let bytes = std::fs::read(&safe.path).map_err(|e| e.to_string())?;
+                            if bytes.len() > 16 * 1024 * 1024 {
+                                return Err(format!(
+                                    "conditioning file '{rel}' exceeds 16 MiB limit"
+                                ));
+                            }
+                            let lower = rel.to_ascii_lowercase();
+                            let mime = if lower.ends_with(".mp4") {
+                                "video/mp4"
+                            } else if lower.ends_with(".webm") {
+                                "video/webm"
+                            } else if lower.ends_with(".wav") {
+                                "audio/wav"
+                            } else if lower.ends_with(".mp3") {
+                                "audio/mpeg"
+                            } else if lower.ends_with(".ogg") {
+                                "audio/ogg"
+                            } else {
+                                infer_image_mime(rel)
+                            };
+                            obj.insert(
+                                out_key.to_string(),
+                                json!({
+                                    "rel_path": rel,
+                                    "mime_type": mime,
+                                    "data_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                                }),
+                            );
+                        }
+                    }
+                }
+                (base_url.to_string(), payload)
+            }
         };
         client
             .post(&url)
@@ -6805,100 +7582,101 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readonly_toolset_allows_review_pins_and_snapshots_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "QA Review".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
-        assert!(ro.contain("studio-create_review"));
-        assert!(ro.contain("studio-diff_change_request"));
-        assert!(ro.contain("studio-submit_cr_review"));
-        assert!(ro.contain("studio-list_snapshots"));
-        assert!(ro.contain("studio-inspect_video"));
-        assert!(ro.contain("studio-verify_change_request"));
-        assert!(!ro.contain("studio-apply_codegen"));
-        let traversal = ro
-            .invoke_structured("studio-inspect_video", r#"{"path":"../outside.mp4"}"#)
-            .await
-            .unwrap();
-        assert!(matches!(traversal.output, ToolOutput::Fail(_)));
-        let rw = StudioToolset::new(engine.clone(), &proj.id);
-        assert!(rw.contain("studio-verify_change_request"));
-        assert!(rw.contain("studio-control_change_request"));
-        assert!(rw.contain("studio-control_subtask"));
-        assert!(!ro.contain("studio-control_change_request"));
-        assert!(!ro.contain("studio-control_subtask"));
-        assert!(!ro.contain("studio-capture_turntable"));
-
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Verify in readonly",
-                "Check verify tool access",
-                vec!["Passes".to_string()],
-                None,
-            )
-            .unwrap();
-        let verified = ro
-            .invoke(
-                "studio-verify_change_request",
-                &json!({ "change_request_id": cr.id }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(verified, ToolOutput::Text(ref s) if s.contains("\"verification\"")));
-
-        engine
-            .store()
-            .studio()
-            .upsert_asset(meerai_store::UpsertStudioAsset {
-                id: "asset-qa".to_string(),
-                project_id: proj.id.clone(),
-                rel_path: "assets/models/hero.glb".to_string(),
-                kind: meerai_store::StudioAssetKind::Model3d,
-                content_sha256: "qa-sha".to_string(),
-                size_bytes: 12,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: meerai_store::StudioParseState::Ok,
-            })
-            .unwrap();
-
-        let created = ro
-            .invoke(
-                "studio-create_review",
-                &json!({
-                    "asset_id": "asset-qa",
-                    "title": "Check shadow acne",
-                    "severity": "major",
-                    "anchor_kind": "camera_3d",
-                    "anchor_json": "{\"yaw\":45}"
+    async fn readonly_and_role_scoped_toolsets_enforce_permissions_and_pins() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "QA Review".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
                 })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(created, ToolOutput::Text(ref s) if s.contains("Check shadow acne")));
+                .unwrap();
+            let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+            assert!(ro.contain("studio-create_review"));
+            assert!(ro.contain("studio-diff_change_request"));
+            assert!(ro.contain("studio-submit_cr_review"));
+            assert!(ro.contain("studio-list_snapshots"));
+            assert!(ro.contain("studio-inspect_video"));
+            assert!(ro.contain("studio-verify_change_request"));
+            assert!(!ro.contain("studio-apply_codegen"));
+            let traversal = ro
+                .invoke_structured("studio-inspect_video", r#"{"path":"../outside.mp4"}"#)
+                .await
+                .unwrap();
+            assert!(matches!(traversal.output, ToolOutput::Fail(_)));
+            let rw = StudioToolset::new(engine.clone(), &proj.id);
+            assert!(rw.contain("studio-verify_change_request"));
+            assert!(rw.contain("studio-control_change_request"));
+            assert!(rw.contain("studio-control_subtask"));
+            assert!(!ro.contain("studio-control_change_request"));
+            assert!(!ro.contain("studio-control_subtask"));
+            assert!(!ro.contain("studio-capture_turntable"));
 
-        let snaps = ro.invoke("studio-list_snapshots", "{}").await.unwrap();
-        assert!(matches!(snaps, ToolOutput::Text(ref s) if s.contains("snapshots")));
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Verify in readonly",
+                    "Check verify tool access",
+                    vec!["Passes".to_string()],
+                    None,
+                )
+                .unwrap();
+            let verified = ro
+                .invoke(
+                    "studio-verify_change_request",
+                    &json!({ "change_request_id": cr.id }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(verified, ToolOutput::Text(ref s) if s.contains("\"verification\"")));
 
-        let denied_codegen = ro.invoke("studio-apply_codegen", "{}").await.unwrap();
-        assert!(matches!(denied_codegen, ToolOutput::Fail(ref s) if s.contains("readonly")));
+            engine
+                .store()
+                .studio()
+                .upsert_asset(meerai_store::UpsertStudioAsset {
+                    id: "asset-qa".to_string(),
+                    project_id: proj.id.clone(),
+                    rel_path: "assets/models/hero.glb".to_string(),
+                    kind: meerai_store::StudioAssetKind::Model3d,
+                    content_sha256: "qa-sha".to_string(),
+                    size_bytes: 12,
+                    metadata_json: "{}".to_string(),
+                    diagnostics_json: "[]".to_string(),
+                    thumbnail_rel_path: None,
+                    parse_state: meerai_store::StudioParseState::Ok,
+                })
+                .unwrap();
 
-        let denied_turntable = ro
+            let created = ro
+                .invoke(
+                    "studio-create_review",
+                    &json!({
+                        "asset_id": "asset-qa",
+                        "title": "Check shadow acne",
+                        "severity": "major",
+                        "anchor_kind": "camera_3d",
+                        "anchor_json": "{\"yaw\":45}"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(created, ToolOutput::Text(ref s) if s.contains("Check shadow acne")));
+
+            let snaps = ro.invoke("studio-list_snapshots", "{}").await.unwrap();
+            assert!(matches!(snaps, ToolOutput::Text(ref s) if s.contains("snapshots")));
+
+            let denied_codegen = ro.invoke("studio-apply_codegen", "{}").await.unwrap();
+            assert!(matches!(denied_codegen, ToolOutput::Fail(ref s) if s.contains("readonly")));
+
+            let denied_turntable = ro
             .invoke(
                 "studio-capture_turntable",
                 &json!({
@@ -6911,86 +7689,1195 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(matches!(denied_turntable, ToolOutput::Fail(ref s) if s.contains("readonly")));
+            assert!(matches!(denied_turntable, ToolOutput::Fail(ref s) if s.contains("readonly")));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "PermTool".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+            assert!(rw.contain("studio-list_binaries"));
+            assert!(rw.contain("studio-request_permission"));
+
+            let listed = rw.invoke("studio-list_binaries", "{}").await.unwrap();
+            assert!(
+                matches!(listed, ToolOutput::Text(ref s) if s.contains("\"bun\"") && s.contains("\"uv\""))
+            );
+
+            let requested = rw
+                .invoke(
+                    "studio-request_permission",
+                    r#"{"kind":"network","target":"registry.npmjs.org","reason":"install deps"}"#,
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(requested, ToolOutput::Text(ref s) if s.contains("product-manager") && s.contains("pending"))
+            );
+
+            let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
+            assert!(ro.contain("studio-list_binaries"));
+            assert!(!ro.contain("studio-request_permission"));
+            let denied = ro
+                .invoke(
+                    "studio-request_permission",
+                    r#"{"kind":"binary","target":"bun","reason":"readonly test"}"#,
+                )
+                .await
+                .unwrap();
+            assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "ProbeRO".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let ro = StudioToolset::new(engine, &proj.id)
+                .with_role_id("critic-qa")
+                .with_read_only(true)
+                .with_workspace_root(dir.path().to_path_buf());
+
+            let rejected = ro
+                .invoke(
+                    "studio-browser_probe",
+                    &json!({
+                        "url": "http://127.0.0.1:5173/",
+                        "save_snapshots": true
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Fail(msg) = rejected else {
+                panic!("expected save_snapshots rejection, got {rejected:?}");
+            };
+            assert!(msg.contains("save_ephemeral=true"), "got: {msg}");
+
+            let ephemeral = ro
+                .invoke(
+                    "studio-browser_probe",
+                    &json!({
+                        "save_ephemeral": true
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Fail(eph_msg) = ephemeral else {
+                panic!("expected target validation error, got {ephemeral:?}");
+            };
+            assert!(
+                eph_msg.contains("provide either url or static_dir"),
+                "unexpected error: {eph_msg}"
+            );
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "ProbePerm".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let toolset = StudioToolset::new(engine, &proj.id);
+
+            assert_eq!(
+                toolset
+                    .permission_resource(
+                        "studio-browser_probe",
+                        r#"{"static_dir":"dist","path":"/"}"#,
+                    )
+                    .as_deref(),
+                Some("dist")
+            );
+            assert_eq!(
+                toolset
+                    .permission_resource(
+                        "studio-browser_probe",
+                        r#"{"static_dir":"../outside","path":"/"}"#,
+                    )
+                    .as_deref(),
+                Some("../outside")
+            );
+            assert_eq!(
+                toolset
+                    .permission_resource(
+                        "studio-browser_probe",
+                        r#"{"url":"http://127.0.0.1:5173/","path":"/"}"#,
+                    )
+                    .as_deref(),
+                Some("http://127.0.0.1:5173/")
+            );
+            assert_eq!(
+                toolset.permission_resource("studio-browser_probe", r#"{"path":"/"}"#),
+                None
+            );
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "ReviewScope".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let pin = engine
+                .create_review(
+                    &proj.id,
+                    "asset-main",
+                    None,
+                    "Main scene unwired",
+                    StudioReviewSeverity::Major,
+                    StudioAnchorKind::Image2d,
+                    "{}",
+                )
+                .unwrap();
+
+            let dev = StudioToolset::new(engine.clone(), &proj.id).with_role_id("dev");
+            assert!(dev.contain("studio-list_reviews"));
+            assert!(dev.contain("studio-comment_review"));
+            assert!(!dev.contain("studio-update_review"));
+
+            let denied = dev
+                .invoke(
+                    "studio-update_review",
+                    &json!({ "review_id": pin.id, "status": "resolved" }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(denied, ToolOutput::Fail(ref msg) if msg.contains("studio-comment_review"))
+            );
+
+            let open_list = dev
+                .invoke(
+                    "studio-list_reviews",
+                    &json!({ "status": "open" }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(open_list, ToolOutput::Text(ref s) if s.contains(&pin.id)));
+
+            let commented = dev
+                .invoke(
+                    "studio-comment_review",
+                    &json!({ "review_id": pin.id, "body": "Wired main.ts entry point." })
+                        .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(commented, ToolOutput::Text(ref s) if s.contains("[dev] Wired main.ts entry point."))
+            );
+
+            let pm = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+            assert!(pm.contain("studio-update_review"));
+            let resolved = pm
+                .invoke(
+                    "studio-update_review",
+                    &json!({
+                        "review_id": pin.id,
+                        "status": "resolved",
+                        "note": "Verified in built dist/."
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(resolved, ToolOutput::Text(ref s) if s.contains("\"resolved\"")));
+
+            let qa = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("critic-qa")
+                .with_read_only(true);
+            assert!(qa.contain("studio-update_review"));
+            let reopened = qa
+                .invoke(
+                    "studio-update_review",
+                    &json!({
+                        "review_id": pin.id,
+                        "status": "open",
+                        "note": "Regression spotted on mobile viewport."
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(reopened, ToolOutput::Text(ref s) if s.contains("\"open\"")));
+
+            let final_pin = engine.get_review(&proj.id, &pin.id).unwrap().unwrap();
+            assert_eq!(final_pin.status, StudioReviewStatus::Open);
+            let comments = engine.list_review_comments(&proj.id, &pin.id).unwrap();
+            assert_eq!(comments.len(), 3);
+            assert!(comments[0].body.starts_with("[dev] "));
+            assert!(comments[1].body.starts_with("[product-manager] "));
+            assert!(comments[2].body.starts_with("[critic-qa] "));
+        }
     }
 
     #[tokio::test]
-    async fn list_binaries_and_request_permission_tools_work_and_respect_readonly() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "PermTool".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
+    async fn board_lifecycle_tools_enforce_coordinator_gates_and_cleanup() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "CR Cleanup".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+            let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+            assert!(rw.contain("studio-control_change_request"));
+            assert!(rw.contain("studio-delete_change_request"));
+            assert!(!ro.contain("studio-control_change_request"));
+            assert!(!ro.contain("studio-delete_change_request"));
 
-        let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
-        assert!(rw.contain("studio-list_binaries"));
-        assert!(rw.contain("studio-request_permission"));
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Cancel via issue key",
+                    "Check cancel cleanup",
+                    vec!["Cleaned up".to_string()],
+                    None,
+                )
+                .unwrap();
+            let (_, subtask) = engine
+                .add_cr_subtask(
+                    &proj.id,
+                    &cr.id,
+                    "Draft",
+                    Some("dev"),
+                    Some("Do work"),
+                    Some(crate::board_store::StudioSubtaskStatus::Pending),
+                )
+                .unwrap();
+            engine.append_cr_log(&proj.id, &cr.id, "decision", "dev", "Decided approach");
+            engine
+                .create_review(
+                    &proj.id,
+                    &cr.id,
+                    None,
+                    "CR blocker",
+                    StudioReviewSeverity::Major,
+                    StudioAnchorKind::ScreenNode,
+                    "{}",
+                )
+                .unwrap();
 
-        let listed = rw.invoke("studio-list_binaries", "{}").await.unwrap();
-        assert!(
-            matches!(listed, ToolOutput::Text(ref s) if s.contains("\"bun\"") && s.contains("\"uv\""))
-        );
+            let cancelled = rw
+                .invoke(
+                    "studio-control_change_request",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "action": "cancel",
+                        "reason": "Superseded by newer plan"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
+            let (after_cancel, subtasks_after) =
+                engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            assert_eq!(after_cancel.status, StudioChangeRequestStatus::Cancelled);
+            assert_eq!(
+                subtasks_after
+                    .iter()
+                    .find(|s| s.id == subtask.id)
+                    .unwrap()
+                    .status,
+                crate::board_store::StudioSubtaskStatus::Cancelled
+            );
+            assert!(
+                engine
+                    .store()
+                    .studio()
+                    .list_cr_logs(&proj.id, &cr.id, 50, None)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+            assert!(
+                engine
+                    .list_reviews(&proj.id, None)
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.asset_id != cr.id)
+            );
+            let history_path = dir
+                .path()
+                .join(crate::history::history_summary_rel_path(&cr.issue_key).unwrap());
+            let history = std::fs::read_to_string(history_path).unwrap();
+            assert!(history.contains("Superseded by newer plan"));
+            assert!(history.contains("Decided approach"));
 
-        let requested = rw
-            .invoke(
-                "studio-request_permission",
-                r#"{"kind":"network","target":"registry.npmjs.org","reason":"install deps"}"#,
+            let applied = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Applied CR",
+                    "Cannot cancel",
+                    Vec::new(),
+                    None,
+                )
+                .unwrap();
+            engine
+                .update_change_request(
+                    &proj.id,
+                    &applied.id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::Applied),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let refused = rw
+                .invoke(
+                    "studio-control_change_request",
+                    &json!({ "change_request_id": applied.id, "action": "cancel" }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(refused, ToolOutput::Fail(ref s) if s.contains("already applied")));
+
+            let deleted = rw
+                .invoke(
+                    "studio-delete_change_request",
+                    &json!({ "change_request_id": cr.issue_key }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
+            assert!(engine.get_change_request_detail(&proj.id, &cr.id).is_err());
+
+            let tail = engine
+                .create_change_request(&proj.id, None, "Tail CR", "Third key", Vec::new(), None)
+                .unwrap();
+            assert!(tail.issue_key.ends_with("-3"));
+            rw.invoke(
+                "studio-delete_change_request",
+                &json!({ "change_request_id": tail.issue_key }).to_string(),
             )
             .await
             .unwrap();
-        assert!(
-            matches!(requested, ToolOutput::Text(ref s) if s.contains("product-manager") && s.contains("pending"))
-        );
+            let reused_tail = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Replacement CR",
+                    "Follows remaining max + 1",
+                    Vec::new(),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(reused_tail.issue_key, tail.issue_key);
+            for id in [&applied.id, &reused_tail.id] {
+                engine.delete_change_request(&proj.id, id).unwrap();
+            }
+            let reset = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Fresh CR",
+                    "Resets when empty",
+                    Vec::new(),
+                    None,
+                )
+                .unwrap();
+            assert!(reset.issue_key.ends_with("-1"));
+        }
 
-        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
-        assert!(ro.contain("studio-list_binaries"));
-        assert!(!ro.contain("studio-request_permission"));
-        let denied = ro
-            .invoke(
-                "studio-request_permission",
-                r#"{"kind":"binary","target":"bun","reason":"readonly test"}"#,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
-    }
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Subtask Cleanup".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+            let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+            assert!(rw.contain("studio-create_subtask"));
+            assert!(rw.contain("studio-delete_subtask"));
+            assert!(!ro.contain("studio-create_subtask"));
+            assert!(!ro.contain("studio-delete_subtask"));
 
-    #[tokio::test]
-    async fn sprite_pipeline_pixelspec_extract_and_mode_b_relay() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Sprite Pipe".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let cr = engine
-            .create_change_request(
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Subtask lifecycle",
+                    "Test cancel and delete subtasks",
+                    vec!["Done".to_string()],
+                    None,
+                )
+                .unwrap();
+            let created_first = rw
+                .invoke(
+                    "studio-create_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "title": "First",
+                        "role_id": "dev",
+                        "prompt_text": "Step 1",
+                        "kind": "implementation"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let created_first_json: Value = match created_first {
+                ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+                other => panic!("expected text output, got {other:?}"),
+            };
+            let st_first_id = created_first_json["subtask"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let bad_dep = rw
+                .invoke(
+                    "studio-create_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "title": "Bad dep",
+                        "depends_on": ["missing_subtask"]
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(bad_dep, ToolOutput::Fail(ref s) if s.contains("not found")));
+            let created_second = rw
+                .invoke(
+                    "studio-create_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "title": "Second",
+                        "role_id": "dev",
+                        "prompt_text": "Step 2",
+                        "depends_on": [st_first_id]
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let created_second_json: Value = match created_second {
+                ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+                other => panic!("expected text output, got {other:?}"),
+            };
+            let st_second_id = created_second_json["subtask"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let (_, st_done) = engine
+                .add_cr_subtask(
+                    &proj.id,
+                    &cr.id,
+                    "Completed",
+                    Some("dev"),
+                    Some("Already done"),
+                    Some(crate::board_store::StudioSubtaskStatus::Completed),
+                )
+                .unwrap();
+            let (_, cr_subtasks) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            let st_first = cr_subtasks
+                .iter()
+                .find(|s| s.id == st_first_id)
+                .unwrap()
+                .clone();
+            let st_second = cr_subtasks
+                .iter()
+                .find(|s| s.id == st_second_id)
+                .unwrap()
+                .clone();
+            assert_eq!(st_second.depends_on, vec![st_first.id.clone()]);
+            engine.append_cr_log_for_task(
                 &proj.id,
+                &cr.id,
+                "info",
+                "dev",
+                "Subtask log",
                 None,
-                "Add drone sprite",
-                "Author custom sprite",
-                vec![],
-                None,
+                Some(st_first.id.clone()),
+            );
+
+            let cancelled = rw
+                .invoke(
+                    "studio-control_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "subtask_id": st_first.id,
+                        "action": "cancel"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
+
+            let refused_done = rw
+                .invoke(
+                    "studio-control_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "subtask_id": st_done.id,
+                        "action": "cancel"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(refused_done, ToolOutput::Fail(ref s) if s.contains("already completed"))
+            );
+
+            let deleted = rw
+                .invoke(
+                    "studio-delete_subtask",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "subtask_id": st_first.id
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
+
+            let (_, remaining) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            assert!(!remaining.iter().any(|s| s.id == st_first.id));
+            let sibling = remaining.iter().find(|s| s.id == st_second.id).unwrap();
+            assert!(sibling.depends_on.is_empty());
+            assert!(
+                engine
+                    .store()
+                    .studio()
+                    .list_cr_logs(&proj.id, &cr.id, 50, None)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .all(|e| e.subtask_id.as_deref() != Some(st_first.id.as_str()))
+            );
+
+            engine
+                .update_change_request(
+                    &proj.id,
+                    &cr.id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::Applied),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let refused_delete = rw
+                .invoke(
+                    "studio-delete_subtask",
+                    &json!({
+                        "change_request_id": cr.id,
+                        "subtask_id": st_second.id
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(refused_delete, ToolOutput::Fail(ref s) if s.contains("already applied"))
+            );
+            let refused_cancel = rw
+                .invoke(
+                    "studio-control_subtask",
+                    &json!({
+                        "change_request_id": cr.id,
+                        "subtask_id": st_second.id,
+                        "action": "cancel"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(refused_cancel, ToolOutput::Fail(ref s) if s.contains("already applied"))
+            );
+            let refused_create = rw
+                .invoke(
+                    "studio-create_subtask",
+                    &json!({
+                        "change_request_id": cr.id,
+                        "title": "Late subtask"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(refused_create, ToolOutput::Fail(ref s) if s.contains("already applied"))
+            );
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "CoordTest".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: None,
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let acp_err = engine.upsert_worker_config(
+                &proj.id,
+                "product-manager",
+                crate::UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: Some("agy".to_string()),
+                    mcp_servers: Vec::new(),
+                    tool_profile: meerai_store::StudioToolProfile::Coordinator,
+                    approval_mode: meerai_store::StudioApprovalMode::Auto,
+                    max_cost_usd: None,
+                },
+            );
+            assert!(acp_err.is_err());
+
+            let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
+            assert!(!ro.contain("studio-delete_initiative"));
+            assert!(!ro.contain("studio-delete_epic"));
+
+            let director = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("director")
+                .with_tool_profile(StudioSessionToolProfile::Coordinator);
+            assert!(director.contain("studio-create_initiative"));
+            assert!(director.contain("studio-delete_initiative"));
+            assert!(director.contain("studio-delete_epic"));
+            assert!(director.contain("studio-handoff_to_pm"));
+            assert!(!director.contain("studio-control_change_request"));
+            assert!(!director.contain("studio-orchestrate_todo"));
+            assert!(!director.contain("studio-generate_media"));
+
+            let subagent_ro = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("critic-qa")
+                .with_tool_profile(StudioSessionToolProfile::ReadonlySubagent);
+            assert!(subagent_ro.contain("studio-list_board"));
+            assert!(!subagent_ro.contain("studio-verify_change_request"));
+            assert!(!subagent_ro.contain("studio-create_review"));
+            assert!(!subagent_ro.contain("studio-submit_cr_review"));
+            assert!(!subagent_ro.contain("studio-escalate"));
+            assert!(!subagent_ro.contain("studio-orchestrate_todo"));
+
+            let creative = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("game-specialist")
+                .with_tool_profile(StudioSessionToolProfile::Creative);
+            assert!(!creative.contain("studio-delete_initiative"));
+            assert!(!creative.contain("studio-delete_epic"));
+            assert!(!creative.contain("studio-delete_change_request"));
+            assert!(!creative.contain("studio-orchestrate_todo"));
+            assert!(creative.contain("studio-handoff"));
+
+            let pm = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("product-manager")
+                .with_tool_profile(StudioSessionToolProfile::Coordinator);
+            assert!(!pm.contain("studio-handoff_to_pm"));
+            assert!(!pm.contain("studio-migrate_project"));
+            assert!(!pm.contain("studio-generate_media"));
+            assert!(pm.contain("studio-create_epic"));
+            assert!(pm.contain("studio-delete_initiative"));
+            assert!(pm.contain("studio-delete_epic"));
+            assert!(pm.contain("studio-plan_change_request"));
+            assert!(pm.contain("studio-control_change_request"));
+
+            let init_out = director
+                .invoke(
+                    "studio-create_initiative",
+                    &json!({
+                        "title": "MVP Slice",
+                        "description": "Playable core loop",
+                        "goals": ["60 fps"],
+                        "non_goals": ["multiplayer"],
+                        "constraints": ["no external server"]
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(init_raw) = init_out else {
+                panic!("expected initiative text output");
+            };
+            let init_val: Value = serde_json::from_str(&init_raw).unwrap();
+            let init_id = init_val["initiative"]["id"].as_str().unwrap().to_string();
+            assert_eq!(init_val["initiative"]["goals"][0], "60 fps");
+            assert_eq!(init_val["initiative"]["non_goals"][0], "multiplayer");
+            assert_eq!(
+                init_val["initiative"]["constraints"][0],
+                "no external server"
+            );
+
+            let epic_out = pm
+                .invoke(
+                    "studio-create_epic",
+                    &json!({
+                        "title": "Combat Loop",
+                        "brief": "Attack, hitstop, dodge",
+                        "initiative_id": init_id,
+                        "priority": "high",
+                        "acceptance_goals": ["responsive dodge"]
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(epic_raw) = epic_out else {
+                panic!("expected epic text output");
+            };
+            let epic_val: Value = serde_json::from_str(&epic_raw).unwrap();
+            let epic_id = epic_val["epic"]["id"].as_str().unwrap().to_string();
+
+            let cr_out = pm
+                .invoke(
+                    "studio-plan_change_request",
+                    &json!({
+                        "title": "Add Dodge Roll",
+                        "brief": "Implement dodge i-frames",
+                        "epic_id": epic_id,
+                        "owned_paths": ["src/combat/"]
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(cr_raw) = cr_out else {
+                panic!("expected cr text output");
+            };
+            let cr_val: Value = serde_json::from_str(&cr_raw).unwrap();
+            assert_eq!(cr_val["changeRequest"]["epic_id"], epic_id);
+            assert_eq!(cr_val["changeRequest"]["initiative_id"], init_id);
+
+            let board_out = pm.invoke("studio-list_board", "{}").await.unwrap();
+            let ToolOutput::Text(board_raw) = board_out else {
+                panic!("expected board text output");
+            };
+            let board_val: Value = serde_json::from_str(&board_raw).unwrap();
+            assert_eq!(board_val["epics"].as_array().unwrap().len(), 1);
+
+            let delete_out = pm
+                .invoke(
+                    "studio-delete_epic",
+                    &json!({ "epic_id": epic_id }).to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(delete_raw) = delete_out else {
+                panic!("expected delete epic text output");
+            };
+            let delete_val: Value = serde_json::from_str(&delete_raw).unwrap();
+            assert_eq!(delete_val, json!({ "epicId": epic_id, "deleted": true }));
+
+            let board_after_out = pm.invoke("studio-list_board", "{}").await.unwrap();
+            let ToolOutput::Text(board_after_raw) = board_after_out else {
+                panic!("expected board text output after delete");
+            };
+            let board_after_val: Value = serde_json::from_str(&board_after_raw).unwrap();
+            assert!(board_after_val["epics"].as_array().unwrap().is_empty());
+            let crs_after = board_after_val["changeRequests"].as_array().unwrap();
+            assert_eq!(crs_after.len(), 1);
+            assert_eq!(crs_after[0]["changeRequest"]["epic_id"], Value::Null);
+
+            let delete_missing = pm
+                .invoke(
+                    "studio-delete_epic",
+                    &json!({ "epic_id": epic_id }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(delete_missing, ToolOutput::Fail(ref msg) if msg.contains("not found"))
+            );
+
+            let delete_init_out = director
+                .invoke(
+                    "studio-delete_initiative",
+                    &json!({ "initiative_id": init_id }).to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(delete_init_raw) = delete_init_out else {
+                panic!("expected delete initiative text output");
+            };
+            let delete_init_val: Value = serde_json::from_str(&delete_init_raw).unwrap();
+            assert_eq!(
+                delete_init_val,
+                json!({ "initiativeId": init_id, "deleted": true })
+            );
+
+            let delete_init_missing = director
+                .invoke(
+                    "studio-delete_initiative",
+                    &json!({ "initiative_id": init_id }).to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(delete_init_missing, ToolOutput::Fail(ref msg) if msg.contains("not found"))
+            );
+
+            let blocked = director
+                .invoke(
+                    "studio-control_change_request",
+                    &json!({
+                        "change_request_id": cr_val["changeRequest"]["id"],
+                        "action": "start"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(blocked, ToolOutput::Fail(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn multimodal_qa_oracles_and_evidence_gate_enforce_visual_inspection() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "MultimodalQA".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game, StudioModule::Audio]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let mut img_a = vec![0u8; 64 * 64 * 4];
+            let mut img_b = vec![0u8; 64 * 64 * 4];
+            for y in 0..64u32 {
+                for x in 0..64u32 {
+                    let i = ((y * 64 + x) * 4) as usize;
+                    img_a[i] = ((x * 4) % 255) as u8;
+                    img_a[i + 1] = ((y * 4) % 255) as u8;
+                    img_a[i + 2] = 160;
+                    img_a[i + 3] = 255;
+                    img_b[i] = img_a[i].saturating_sub(60);
+                    img_b[i + 1] = img_a[i + 1];
+                    img_b[i + 2] = 80;
+                    img_b[i + 3] = 255;
+                }
+            }
+            std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
+            std::fs::write(
+                dir.path().join("studio/renders/baseline/ref.png"),
+                meerai_studio_render::encode_rgba8_png(64, 64, &img_a),
             )
             .unwrap();
-        let ts = StudioToolset::new(engine.clone(), &proj.id).with_role_id("artist-2d");
+            std::fs::write(
+                dir.path().join("studio/renders/baseline/cand.png"),
+                meerai_studio_render::encode_rgba8_png(64, 64, &img_b),
+            )
+            .unwrap();
 
-        let s_out = ts
+            let sr = 44100u32;
+            let samples: Vec<f32> = (0..11025)
+                .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.4)
+                .collect();
+            let wav_bytes = meerai_studio_core::audio::encode_wav_pcm16(
+                &meerai_studio_core::audio::WavBuffer {
+                    sample_rate: sr,
+                    channels: 1,
+                    samples,
+                },
+            );
+            std::fs::create_dir_all(dir.path().join("assets/audio")).unwrap();
+            std::fs::write(dir.path().join("assets/audio/cue.wav"), wav_bytes).unwrap();
+
+            let obj = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nf 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+            std::fs::create_dir_all(dir.path().join("assets/models")).unwrap();
+            std::fs::write(dir.path().join("assets/models/cube.obj"), obj).unwrap();
+
+            let ro = StudioToolset::new(engine, &proj.id)
+                .with_role_id("critic-qa")
+                .with_read_only(true)
+                .with_workspace_root(dir.path().to_path_buf());
+
+            let img_run = ro
+                .invoke_structured(
+                    "studio-inspect_image",
+                    r#"{"rel_path":"studio/renders/baseline/ref.png"}"#,
+                )
+                .await
+                .unwrap();
+            assert_eq!(img_run.images.len(), 1);
+            assert!(
+                matches!(img_run.output, ToolOutput::Text(ref s) if s.contains("\"pass\":true"))
+            );
+
+            let cmp_run = ro
+            .invoke_structured(
+                "studio-compare_renders",
+                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png"}"#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(cmp_run.images.len(), 1);
+            assert!(
+                matches!(cmp_run.output, ToolOutput::Text(ref s) if s.contains("palette_l1_distance"))
+            );
+
+            let aud_run = ro
+                .invoke_structured(
+                    "studio-inspect_audio",
+                    r#"{"rel_path":"assets/audio/cue.wav"}"#,
+                )
+                .await
+                .unwrap();
+            assert_eq!(aud_run.images.len(), 1);
+            assert!(
+                matches!(aud_run.output, ToolOutput::Text(ref s) if s.contains("spectral_centroid_hz"))
+            );
+
+            let mesh_run = ro
+            .invoke_structured(
+                "studio-inspect_3d",
+                r#"{"rel_path":"assets/models/cube.obj","render_contact_sheet":true,"render_mode":"wireframe"}"#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(mesh_run.images.len(), 1);
+            assert!(
+                matches!(mesh_run.output, ToolOutput::Text(ref s) if s.contains("\"is_watertight\":true"))
+            );
+
+            let bad_shader = ro
+                .invoke_structured(
+                    "studio-probe_shader",
+                    r#"{"kind":"wgsl","source":"fn broken("}"#,
+                )
+                .await
+                .unwrap();
+            assert!(bad_shader.images.is_empty());
+            assert!(
+                matches!(bad_shader.output, ToolOutput::Text(ref s) if s.contains("skipped_static_validation_failed"))
+            );
+
+            let template_wgsl = include_str!("../templates/rust-gpu/src/shader.wgsl");
+            let wgsl_report = meerai_studio_render::validate_wgsl(template_wgsl);
+            assert!(
+                wgsl_report.valid,
+                "template shader invalid: {wgsl_report:?}"
+            );
+
+            let crop_grid = ro
+            .invoke_structured(
+                "studio-inspect_image",
+                r#"{"rel_path":"studio/renders/baseline/ref.png","crop":{"x":8,"y":8,"width":32,"height":32},"grid_overlay":true}"#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(crop_grid.images.len(), 1);
+            assert!(
+                matches!(crop_grid.output, ToolOutput::Text(ref s) if s.contains("\"width\":32") && s.contains("largest_dark_block_ratio"))
+            );
+
+            let cmp_grid = ro
+            .invoke_structured(
+                "studio-compare_renders",
+                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png","crop":{"x":0,"y":0,"width":32,"height":32},"grid_overlay":true}"#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(cmp_grid.images.len(), 1);
+            assert!(
+                matches!(cmp_grid.output, ToolOutput::Text(ref s) if s.contains("\"compared_width\":32"))
+            );
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("src/render")).unwrap();
+            std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "EvidenceGate".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let base_cp = engine
+                .create_checkpoint(
+                    &proj.id,
+                    "base".to_string(),
+                    Some("base".to_string()),
+                    None,
+                    Vec::new(),
+                )
+                .unwrap();
+            std::fs::write(
+                dir.path().join("src/render/scene.ts"),
+                "export const ok = true;\n",
+            )
+            .unwrap();
+            let img = vec![140u8; 32 * 32 * 4];
+            std::fs::write(
+                dir.path().join("studio/renders/baseline/frame.png"),
+                meerai_studio_render::encode_rgba8_png(32, 32, &img),
+            )
+            .unwrap();
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Update scene render",
+                    "Adjust lighting",
+                    vec!["Scene renders".to_string()],
+                    Some(StudioExecutionMode::CheckpointDirect),
+                )
+                .unwrap();
+            engine
+                .update_change_request(
+                    &proj.id,
+                    &cr.id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::InReview),
+                        base_checkpoint_id: Some(Some(base_cp.id)),
+                        owned_paths: Some(vec!["src/render/scene.ts".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+            let ro = StudioToolset::new(engine, &proj.id)
+                .with_role_id("critic-qa")
+                .with_read_only(true)
+                .with_workspace_root(dir.path().to_path_buf());
+
+            let blocked = ro
+                .invoke(
+                    "studio-submit_cr_review",
+                    &json!({
+                        "change_request_id": cr.id,
+                        "verdict": "approve",
+                        "summary": "Looks good from code reading"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(blocked, ToolOutput::Fail(ref s) if s.contains("evidence gate")));
+
+            let _ = ro
+                .invoke_structured(
+                    "studio-inspect_image",
+                    r#"{"rel_path":"studio/renders/baseline/frame.png"}"#,
+                )
+                .await
+                .unwrap();
+
+            let allowed = ro
+                .invoke(
+                    "studio-submit_cr_review",
+                    &json!({
+                        "change_request_id": cr.id,
+                        "verdict": "approve",
+                        "summary": "Inspected live frame"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(allowed, ToolOutput::Text(ref s) if s.contains("\"approved\"")));
+        }
+    }
+
+    #[tokio::test]
+    async fn creative_pipeline_tools_author_sprites_rigs_poses_and_timelines() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Sprite Pipe".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Add drone sprite",
+                    "Author custom sprite",
+                    vec![],
+                    None,
+                )
+                .unwrap();
+            let ts = StudioToolset::new(engine.clone(), &proj.id).with_role_id("artist-2d");
+
+            let s_out = ts
             .invoke(
                 "studio-render_pixel_spec",
                 &json!({
@@ -7014,29 +8901,29 @@ mod tests {
             )
             .await
             .unwrap();
-        let ToolOutput::Text(s_raw) = s_out else {
-            panic!("expected pixelspec output, got {s_out:?}");
-        };
-        let s_val: Value = serde_json::from_str(&s_raw).unwrap();
-        assert_eq!(s_val["artSource"], "pixelspec");
-        assert_eq!(s_val["frameCount"], 4);
-        assert!(
-            dir.path()
-                .join(s_val["pngPath"].as_str().unwrap())
-                .is_file()
-        );
-        assert!(
-            dir.path()
-                .join(s_val["specPath"].as_str().unwrap())
-                .is_file()
-        );
-        assert!(
-            dir.path()
-                .join(s_val["atlasPath"].as_str().unwrap())
-                .is_file()
-        );
+            let ToolOutput::Text(s_raw) = s_out else {
+                panic!("expected pixelspec output, got {s_out:?}");
+            };
+            let s_val: Value = serde_json::from_str(&s_raw).unwrap();
+            assert_eq!(s_val["artSource"], "pixelspec");
+            assert_eq!(s_val["frameCount"], 4);
+            assert!(
+                dir.path()
+                    .join(s_val["pngPath"].as_str().unwrap())
+                    .is_file()
+            );
+            assert!(
+                dir.path()
+                    .join(s_val["specPath"].as_str().unwrap())
+                    .is_file()
+            );
+            assert!(
+                dir.path()
+                    .join(s_val["atlasPath"].as_str().unwrap())
+                    .is_file()
+            );
 
-        let m_out = ts
+            let m_out = ts
             .invoke(
                 "studio-render_pixel_spec",
                 &json!({
@@ -7056,1104 +8943,316 @@ mod tests {
             )
             .await
             .unwrap();
-        let ToolOutput::Text(m_raw) = m_out else {
-            panic!("expected mannequin output, got {m_out:?}");
-        };
-        let m_val: Value = serde_json::from_str(&m_raw).unwrap();
-        let mannequin_path = m_val["pngPath"].as_str().unwrap();
+            let ToolOutput::Text(m_raw) = m_out else {
+                panic!("expected mannequin output, got {m_out:?}");
+            };
+            let m_val: Value = serde_json::from_str(&m_raw).unwrap();
+            let mannequin_path = m_val["pngPath"].as_str().unwrap();
 
-        let e_out = ts
-            .invoke(
-                "studio-extract_sprite_sheet",
-                &json!({
-                    "name": "drone_ext",
-                    "source_rel_path": mannequin_path,
-                    "cols": 1,
-                    "rows": 1,
-                    "target_cell_w": 8,
-                    "target_cell_h": 8,
-                    "perspective": "side_2d",
-                    "auto_mirror": false,
-                    "binary_alpha": true
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(e_raw) = e_out else {
-            panic!("expected extract output, got {e_out:?}");
-        };
-        let e_val: Value = serde_json::from_str(&e_raw).unwrap();
-        assert_eq!(e_val["metrics"]["frame_count"], 1);
-        assert_eq!(e_val["metrics"]["partial_alpha_px"], 0);
+            let e_out = ts
+                .invoke(
+                    "studio-extract_sprite_sheet",
+                    &json!({
+                        "name": "drone_ext",
+                        "source_rel_path": mannequin_path,
+                        "cols": 1,
+                        "rows": 1,
+                        "target_cell_w": 8,
+                        "target_cell_h": 8,
+                        "perspective": "side_2d",
+                        "auto_mirror": false,
+                        "binary_alpha": true
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(e_raw) = e_out else {
+                panic!("expected extract output, got {e_out:?}");
+            };
+            let e_val: Value = serde_json::from_str(&e_raw).unwrap();
+            assert_eq!(e_val["metrics"]["frame_count"], 1);
+            assert_eq!(e_val["metrics"]["partial_alpha_px"], 0);
 
-        let drop_path = "assets/raw/drone_raw.png";
-        let esc_out = ts
-            .invoke(
-                "studio-escalate",
-                &json!({
-                    "change_request_id": cr.issue_key,
-                    "category": "missing_media_provider",
-                    "message": "No Gemini/OpenAI image provider configured",
-                    "drop_path": drop_path,
-                    "reference_paths": [mannequin_path],
-                    "prompt_text": "Restyle the custom drone mannequin on #FF00FF"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(esc_raw) = esc_out else {
-            panic!("expected escalation output, got {esc_out:?}");
-        };
-        let esc_val: Value = serde_json::from_str(&esc_raw).unwrap();
-        assert_eq!(esc_val["dropPath"], drop_path);
-        assert_eq!(esc_val["referencePaths"][0], mannequin_path);
-    }
-
-    #[tokio::test]
-    async fn browser_probe_readonly_rejects_save_snapshots_but_allows_ephemeral_validation() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "ProbeRO".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine, &proj.id)
-            .with_role_id("critic-qa")
-            .with_read_only(true)
-            .with_workspace_root(dir.path().to_path_buf());
-
-        let rejected = ro
-            .invoke(
-                "studio-browser_probe",
-                &json!({
-                    "url": "http://127.0.0.1:5173/",
-                    "save_snapshots": true
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Fail(msg) = rejected else {
-            panic!("expected save_snapshots rejection, got {rejected:?}");
-        };
-        assert!(msg.contains("save_ephemeral=true"), "got: {msg}");
-
-        let ephemeral = ro
-            .invoke(
-                "studio-browser_probe",
-                &json!({
-                    "save_ephemeral": true
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Fail(eph_msg) = ephemeral else {
-            panic!("expected target validation error, got {ephemeral:?}");
-        };
-        assert!(
-            eph_msg.contains("provide either url or static_dir"),
-            "unexpected error: {eph_msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn review_pin_tools_enforce_role_scoping_and_comment_audit() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "ReviewScope".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let pin = engine
-            .create_review(
-                &proj.id,
-                "asset-main",
-                None,
-                "Main scene unwired",
-                StudioReviewSeverity::Major,
-                StudioAnchorKind::Image2d,
-                "{}",
-            )
-            .unwrap();
-
-        let dev = StudioToolset::new(engine.clone(), &proj.id).with_role_id("dev");
-        assert!(dev.contain("studio-list_reviews"));
-        assert!(dev.contain("studio-comment_review"));
-        assert!(!dev.contain("studio-update_review"));
-
-        let denied = dev
-            .invoke(
-                "studio-update_review",
-                &json!({ "review_id": pin.id, "status": "resolved" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(
-            matches!(denied, ToolOutput::Fail(ref msg) if msg.contains("studio-comment_review"))
-        );
-
-        let open_list = dev
-            .invoke(
-                "studio-list_reviews",
-                &json!({ "status": "open" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(open_list, ToolOutput::Text(ref s) if s.contains(&pin.id)));
-
-        let commented = dev
-            .invoke(
-                "studio-comment_review",
-                &json!({ "review_id": pin.id, "body": "Wired main.ts entry point." }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(
-            matches!(commented, ToolOutput::Text(ref s) if s.contains("[dev] Wired main.ts entry point."))
-        );
-
-        let pm = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
-        assert!(pm.contain("studio-update_review"));
-        let resolved = pm
-            .invoke(
-                "studio-update_review",
-                &json!({
-                    "review_id": pin.id,
-                    "status": "resolved",
-                    "note": "Verified in built dist/."
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(resolved, ToolOutput::Text(ref s) if s.contains("\"resolved\"")));
-
-        let qa = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("critic-qa")
-            .with_read_only(true);
-        assert!(qa.contain("studio-update_review"));
-        let reopened = qa
-            .invoke(
-                "studio-update_review",
-                &json!({
-                    "review_id": pin.id,
-                    "status": "open",
-                    "note": "Regression spotted on mobile viewport."
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(reopened, ToolOutput::Text(ref s) if s.contains("\"open\"")));
-
-        let final_pin = engine.get_review(&proj.id, &pin.id).unwrap().unwrap();
-        assert_eq!(final_pin.status, StudioReviewStatus::Open);
-        let comments = engine.list_review_comments(&proj.id, &pin.id).unwrap();
-        assert_eq!(comments.len(), 3);
-        assert!(comments[0].body.starts_with("[dev] "));
-        assert!(comments[1].body.starts_with("[product-manager] "));
-        assert!(comments[2].body.starts_with("[critic-qa] "));
-    }
-
-    #[tokio::test]
-    async fn cancel_and_delete_change_request_tools_clean_up_and_guard_applied() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "CR Cleanup".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
-        let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
-        assert!(rw.contain("studio-control_change_request"));
-        assert!(rw.contain("studio-delete_change_request"));
-        assert!(!ro.contain("studio-control_change_request"));
-        assert!(!ro.contain("studio-delete_change_request"));
-
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Cancel via issue key",
-                "Check cancel cleanup",
-                vec!["Cleaned up".to_string()],
-                None,
-            )
-            .unwrap();
-        let (_, subtask) = engine
-            .add_cr_subtask(
-                &proj.id,
-                &cr.id,
-                "Draft",
-                Some("dev"),
-                Some("Do work"),
-                Some(crate::board_store::StudioSubtaskStatus::Pending),
-            )
-            .unwrap();
-        engine.append_cr_log(&proj.id, &cr.id, "decision", "dev", "Decided approach");
-        engine
-            .create_review(
-                &proj.id,
-                &cr.id,
-                None,
-                "CR blocker",
-                StudioReviewSeverity::Major,
-                StudioAnchorKind::ScreenNode,
-                "{}",
-            )
-            .unwrap();
-
-        let cancelled = rw
-            .invoke(
-                "studio-control_change_request",
-                &json!({
-                    "change_request_id": cr.issue_key,
-                    "action": "cancel",
-                    "reason": "Superseded by newer plan"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
-        let (after_cancel, subtasks_after) =
-            engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        assert_eq!(after_cancel.status, StudioChangeRequestStatus::Cancelled);
-        assert_eq!(
-            subtasks_after
-                .iter()
-                .find(|s| s.id == subtask.id)
-                .unwrap()
-                .status,
-            crate::board_store::StudioSubtaskStatus::Cancelled
-        );
-        assert!(
-            engine
-                .store()
-                .studio()
-                .list_cr_logs(&proj.id, &cr.id, 50, None)
-                .unwrap()
-                .entries
-                .is_empty()
-        );
-        assert!(
-            engine
-                .list_reviews(&proj.id, None)
-                .unwrap()
-                .iter()
-                .all(|r| r.asset_id != cr.id)
-        );
-        let history_path = dir
-            .path()
-            .join(crate::history::history_summary_rel_path(&cr.issue_key).unwrap());
-        let history = std::fs::read_to_string(history_path).unwrap();
-        assert!(history.contains("Superseded by newer plan"));
-        assert!(history.contains("Decided approach"));
-
-        let applied = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Applied CR",
-                "Cannot cancel",
-                Vec::new(),
-                None,
-            )
-            .unwrap();
-        engine
-            .update_change_request(
-                &proj.id,
-                &applied.id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::Applied),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let refused = rw
-            .invoke(
-                "studio-control_change_request",
-                &json!({ "change_request_id": applied.id, "action": "cancel" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(refused, ToolOutput::Fail(ref s) if s.contains("already applied")));
-
-        let deleted = rw
-            .invoke(
-                "studio-delete_change_request",
-                &json!({ "change_request_id": cr.issue_key }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
-        assert!(engine.get_change_request_detail(&proj.id, &cr.id).is_err());
-
-        let tail = engine
-            .create_change_request(&proj.id, None, "Tail CR", "Third key", Vec::new(), None)
-            .unwrap();
-        assert!(tail.issue_key.ends_with("-3"));
-        rw.invoke(
-            "studio-delete_change_request",
-            &json!({ "change_request_id": tail.issue_key }).to_string(),
-        )
-        .await
-        .unwrap();
-        let reused_tail = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Replacement CR",
-                "Follows remaining max + 1",
-                Vec::new(),
-                None,
-            )
-            .unwrap();
-        assert_eq!(reused_tail.issue_key, tail.issue_key);
-        for id in [&applied.id, &reused_tail.id] {
-            engine.delete_change_request(&proj.id, id).unwrap();
+            let drop_path = "assets/raw/drone_raw.png";
+            let esc_out = ts
+                .invoke(
+                    "studio-escalate",
+                    &json!({
+                        "change_request_id": cr.issue_key,
+                        "category": "missing_media_provider",
+                        "message": "No Gemini/OpenAI image provider configured",
+                        "drop_path": drop_path,
+                        "reference_paths": [mannequin_path],
+                        "prompt_text": "Restyle the custom drone mannequin on #FF00FF"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(esc_raw) = esc_out else {
+                panic!("expected escalation output, got {esc_out:?}");
+            };
+            let esc_val: Value = serde_json::from_str(&esc_raw).unwrap();
+            assert_eq!(esc_val["dropPath"], drop_path);
+            assert_eq!(esc_val["referencePaths"][0], mannequin_path);
         }
-        let reset = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Fresh CR",
-                "Resets when empty",
-                Vec::new(),
-                None,
-            )
-            .unwrap();
-        assert!(reset.issue_key.ends_with("-1"));
-    }
 
-    #[tokio::test]
-    async fn cancel_and_delete_subtask_tools_clean_up_and_guard_applied() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Subtask Cleanup".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
-        let rw = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
-        assert!(rw.contain("studio-create_subtask"));
-        assert!(rw.contain("studio-delete_subtask"));
-        assert!(!ro.contain("studio-create_subtask"));
-        assert!(!ro.contain("studio-delete_subtask"));
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let engine = test_engine();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "HybridStudios".to_string(),
+                    root_path: dir.path().to_path_buf(),
+                    template_id: "game".to_string(),
+                    studio_kind: Some(StudioKind::Game),
+                    modules: Some(vec![
+                        StudioModule::Game,
+                        StudioModule::Video,
+                        StudioModule::Motion,
+                        StudioModule::Audio,
+                    ]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
 
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Subtask lifecycle",
-                "Test cancel and delete subtasks",
-                vec!["Done".to_string()],
-                None,
-            )
-            .unwrap();
-        let created_first = rw
-            .invoke(
-                "studio-create_subtask",
+            let builder = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("artist-3d")
+                .with_workspace_root(dir.path().to_path_buf());
+            let ro = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("critic-qa")
+                .with_read_only(true)
+                .with_workspace_root(dir.path().to_path_buf());
+            let director = StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("director")
+                .with_tool_profile(StudioSessionToolProfile::Coordinator)
+                .with_workspace_root(dir.path().to_path_buf());
+
+            assert!(builder.contain("studio-build_rigged_glb"));
+            assert!(builder.contain("studio-render_pose_guide"));
+            assert!(builder.contain("studio-render_timeline"));
+            assert!(!ro.contain("studio-build_rigged_glb"));
+            assert!(!ro.contain("studio-render_pose_guide"));
+            assert!(!ro.contain("studio-render_timeline"));
+            assert!(ro.contain("studio-audit_3d_scene"));
+            assert!(ro.contain("studio-inspect_motion"));
+            assert!(ro.contain("studio-audit_timeline"));
+            assert!(ro.contain("studio-spine_eval"));
+            assert!(!director.contain("studio-build_rigged_glb"));
+            assert!(director.contain("studio-audit_3d_scene"));
+
+            let glb_run = builder
+            .invoke_structured(
+                "studio-build_rigged_glb",
                 &json!({
-                    "change_request_id": cr.issue_key,
-                    "title": "First",
-                    "role_id": "dev",
-                    "prompt_text": "Step 1",
-                    "kind": "implementation"
+                    "output_rel_path": "assets/models/dancer.glb",
+                    "spec": {
+                        "name": "dancer",
+                        "bones": [
+                            { "name": "hips", "pivot": [0.0, 0.9, 0.0] },
+                            { "name": "spine", "parent": "hips", "pivot": [0.0, 1.15, 0.0] }
+                        ],
+                        "parts": [
+                            { "id": "hips_box", "bone": "hips", "shape": "box", "center": [0.0, 0.9, 0.0], "half": [0.16, 0.12, 0.1] },
+                            { "id": "torso", "bone": "spine", "blend_parent_weight": 0.25, "shape": "capsule", "center": [0.0, 1.25, 0.0], "radius": 0.15, "length": 0.25 }
+                        ],
+                        "animations": [
+                            { "name": "idle", "duration_s": 1.0, "sample_fps": 12, "preset": "idle_breathe" }
+                        ]
+                    }
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        let created_first_json: Value = match created_first {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("expected text output, got {other:?}"),
-        };
-        let st_first_id = created_first_json["subtask"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let bad_dep = rw
-            .invoke(
-                "studio-create_subtask",
-                &json!({
-                    "change_request_id": cr.issue_key,
-                    "title": "Bad dep",
-                    "depends_on": ["missing_subtask"]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(bad_dep, ToolOutput::Fail(ref s) if s.contains("not found")));
-        let created_second = rw
-            .invoke(
-                "studio-create_subtask",
-                &json!({
-                    "change_request_id": cr.issue_key,
-                    "title": "Second",
-                    "role_id": "dev",
-                    "prompt_text": "Step 2",
-                    "depends_on": [st_first_id]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let created_second_json: Value = match created_second {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("expected text output, got {other:?}"),
-        };
-        let st_second_id = created_second_json["subtask"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        let (_, st_done) = engine
-            .add_cr_subtask(
-                &proj.id,
-                &cr.id,
-                "Completed",
-                Some("dev"),
-                Some("Already done"),
-                Some(crate::board_store::StudioSubtaskStatus::Completed),
-            )
-            .unwrap();
-        let (_, cr_subtasks) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        let st_first = cr_subtasks
-            .iter()
-            .find(|s| s.id == st_first_id)
-            .unwrap()
-            .clone();
-        let st_second = cr_subtasks
-            .iter()
-            .find(|s| s.id == st_second_id)
-            .unwrap()
-            .clone();
-        assert_eq!(st_second.depends_on, vec![st_first.id.clone()]);
-        engine.append_cr_log_for_task(
-            &proj.id,
-            &cr.id,
-            "info",
-            "dev",
-            "Subtask log",
-            None,
-            Some(st_first.id.clone()),
-        );
+            assert_eq!(glb_run.images.len(), 1);
+            let ToolOutput::Text(glb_txt) = glb_run.output else {
+                panic!("expected rigged glb output");
+            };
+            let glb_val: Value = serde_json::from_str(&glb_txt).unwrap();
+            assert_eq!(glb_val["summary"]["skin_count"], 1);
+            assert_eq!(glb_val["rig_health"]["pass"], true);
 
-        let cancelled = rw
-            .invoke(
-                "studio-control_subtask",
+            let inspect_run = ro
+                .invoke_structured(
+                    "studio-inspect_3d",
+                    r#"{"rel_path":"assets/models/dancer.glb"}"#,
+                )
+                .await
+                .unwrap();
+            let ToolOutput::Text(inspect_txt) = inspect_run.output else {
+                panic!("expected inspect_3d output");
+            };
+            let inspect_val: Value = serde_json::from_str(&inspect_txt).unwrap();
+            assert_eq!(inspect_val["rig_health"]["pass"], true);
+
+            let scene_bad_run = ro
+            .invoke_structured(
+                "studio-audit_3d_scene",
                 &json!({
-                    "change_request_id": cr.issue_key,
-                    "subtask_id": st_first.id,
-                    "action": "cancel"
+                    "raw_map3d": serde_json::to_string(&json!({
+                        "id": "stage",
+                        "ground_y": 0.0,
+                        "placements": [
+                            { "id": "d1", "asset_rel_path": "assets/models/dancer.glb", "position": [0.0, 0.5, 0.0], "grounded": true, "animation_clip": "idle" },
+                            { "id": "m1", "asset_rel_path": "assets/models/missing.glb", "position": [2.0, 0.0, 0.0] }
+                        ]
+                    })).unwrap(),
+                    "render_contact_sheet": true
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(cancelled, ToolOutput::Text(ref s) if s.contains("\"cancelled\"")));
+            assert_eq!(scene_bad_run.images.len(), 1);
+            let ToolOutput::Text(scene_txt) = scene_bad_run.output else {
+                panic!("expected audit_3d_scene output");
+            };
+            let scene_val: Value = serde_json::from_str(&scene_txt).unwrap();
+            assert_eq!(scene_val["pass"], false);
+            assert_eq!(scene_val["missing_assets"][0], "assets/models/missing.glb");
+            assert_eq!(scene_val["floating_placements"][0], "d1");
 
-        let refused_done = rw
-            .invoke(
-                "studio-control_subtask",
+            let pose_run = builder
+            .invoke_structured(
+                "studio-render_pose_guide",
                 &json!({
-                    "change_request_id": cr.issue_key,
-                    "subtask_id": st_done.id,
-                    "action": "cancel"
+                    "encode_mp4": false,
+                    "sample_frames": 4,
+                    "spec": {
+                        "id": "dance_guide",
+                        "width": 512,
+                        "height": 896,
+                        "fps": 24,
+                        "duration_ms": 1000,
+                        "cues": [
+                            { "time_ms": 0, "preset": "point_hair" },
+                            { "time_ms": 1000, "preset": "point_blouse" }
+                        ],
+                        "mask_windows": [
+                            { "id": "pink", "region": "upper_garment", "start_frame": 10, "end_frame": 20, "protect_head": true, "protect_hands": true }
+                        ]
+                    }
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(refused_done, ToolOutput::Fail(ref s) if s.contains("already completed")));
+            assert_eq!(pose_run.images.len(), 2);
+            let ToolOutput::Text(pose_txt) = pose_run.output else {
+                panic!("expected pose guide output");
+            };
+            let pose_val: Value = serde_json::from_str(&pose_txt).unwrap();
+            assert_eq!(pose_val["audit"]["pass"], true);
 
-        let deleted = rw
-            .invoke(
-                "studio-delete_subtask",
+            let motion_run = ro
+            .invoke_structured(
+                "studio-inspect_motion",
                 &json!({
-                    "change_request_id": cr.issue_key,
-                    "subtask_id": st_first.id
+                    "sample_frames": 4,
+                    "raw_motion": serde_json::to_string(&json!({
+                        "id": "title_card",
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 60,
+                        "layers": [
+                            {
+                                "id": "h1", "label": "Title", "x": 200, "y": 200, "width": 600, "height": 120,
+                                "start_ms": 0, "duration_ms": 1500,
+                                "keyframes": [
+                                    { "time_ms": 0, "property": "opacity", "value": 0.0, "easing": { "type": "linear" } },
+                                    { "time_ms": 500, "property": "opacity", "value": 1.0, "easing": { "type": "linear" } },
+                                    { "time_ms": 1000, "property": "y", "value": 180.0, "easing": { "type": "linear" } }
+                                ]
+                            }
+                        ]
+                    })).unwrap()
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(deleted, ToolOutput::Text(ref s) if s.contains("\"deleted\":true")));
+            assert_eq!(motion_run.images.len(), 2);
+            let ToolOutput::Text(motion_txt) = motion_run.output else {
+                panic!("expected motion inspect output");
+            };
+            let motion_val: Value = serde_json::from_str(&motion_txt).unwrap();
+            assert_eq!(motion_val["pass"], true);
+            assert_eq!(motion_val["linear_keyframe_ratio"], 1.0);
 
-        let (_, remaining) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        assert!(!remaining.iter().any(|s| s.id == st_first.id));
-        let sibling = remaining.iter().find(|s| s.id == st_second.id).unwrap();
-        assert!(sibling.depends_on.is_empty());
-        assert!(
-            engine
-                .store()
-                .studio()
-                .list_cr_logs(&proj.id, &cr.id, 50, None)
-                .unwrap()
-                .entries
-                .iter()
-                .all(|e| e.subtask_id.as_deref() != Some(st_first.id.as_str()))
-        );
+            let spine_run = ro
+                .invoke_structured(
+                    "studio-spine_eval",
+                    &json!({
+                        "animation": "wave",
+                        "sample_frames": 4,
+                        "raw_spine": serde_json::to_string(&json!({
+                            "version": "4.2",
+                            "bones": [
+                                { "name": "root", "x": 0, "y": 0, "length": 0 },
+                                { "name": "arm", "parent": "root", "x": 0, "y": 40, "length": 30 }
+                            ],
+                            "animations": {
+                                "wave": {
+                                    "bones": {
+                                        "arm": {
+                                            "rotate": [
+                                                { "time": 0.0, "value": 0.0 },
+                                                { "time": 0.5, "value": 35.0 },
+                                                { "time": 1.0, "value": 0.0 }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        })).unwrap()
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(spine_run.images.len(), 2);
+            let ToolOutput::Text(spine_txt) = spine_run.output else {
+                panic!("expected spine eval output");
+            };
+            let spine_val: Value = serde_json::from_str(&spine_txt).unwrap();
+            assert_eq!(spine_val["motion_health"]["curve_profile"], "linear_only");
 
-        engine
-            .update_change_request(
-                &proj.id,
-                &cr.id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::Applied),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let refused_delete = rw
-            .invoke(
-                "studio-delete_subtask",
+            let timeline_run = ro
+            .invoke_structured(
+                "studio-audit_timeline",
                 &json!({
-                    "change_request_id": cr.id,
-                    "subtask_id": st_second.id
+                    "raw_timeline": serde_json::to_string(&json!({
+                        "id": "reel",
+                        "fps": 24,
+                        "duration_ms": 2000,
+                        "tracks": [
+                            {
+                                "id": "v1", "kind": "video", "name": "Video",
+                                "clips": [{ "id": "c1", "asset_rel_path": "assets/video/missing.mp4", "start_ms": 0, "duration_ms": 1000 }]
+                            }
+                        ]
+                    })).unwrap()
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(refused_delete, ToolOutput::Fail(ref s) if s.contains("already applied")));
-        let refused_cancel = rw
-            .invoke(
-                "studio-control_subtask",
-                &json!({
-                    "change_request_id": cr.id,
-                    "subtask_id": st_second.id,
-                    "action": "cancel"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(refused_cancel, ToolOutput::Fail(ref s) if s.contains("already applied")));
-        let refused_create = rw
-            .invoke(
-                "studio-create_subtask",
-                &json!({
-                    "change_request_id": cr.id,
-                    "title": "Late subtask"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(refused_create, ToolOutput::Fail(ref s) if s.contains("already applied")));
-    }
-
-    #[tokio::test]
-    async fn readonly_multimodal_qa_tools_return_oracles_and_inline_images() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "MultimodalQA".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game, StudioModule::Audio]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let mut img_a = vec![0u8; 64 * 64 * 4];
-        let mut img_b = vec![0u8; 64 * 64 * 4];
-        for y in 0..64u32 {
-            for x in 0..64u32 {
-                let i = ((y * 64 + x) * 4) as usize;
-                img_a[i] = ((x * 4) % 255) as u8;
-                img_a[i + 1] = ((y * 4) % 255) as u8;
-                img_a[i + 2] = 160;
-                img_a[i + 3] = 255;
-                img_b[i] = img_a[i].saturating_sub(60);
-                img_b[i + 1] = img_a[i + 1];
-                img_b[i + 2] = 80;
-                img_b[i + 3] = 255;
-            }
+            let ToolOutput::Text(tl_txt) = timeline_run.output else {
+                panic!("expected timeline audit output");
+            };
+            let tl_val: Value = serde_json::from_str(&tl_txt).unwrap();
+            assert_eq!(tl_val["pass"], false);
+            assert_eq!(tl_val["missing_assets"][0], "assets/video/missing.mp4");
+            assert!(
+                tl_val["ffmpeg_command_args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "-nostdin")
+            );
         }
-        std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
-        std::fs::write(
-            dir.path().join("studio/renders/baseline/ref.png"),
-            meerai_studio_render::encode_rgba8_png(64, 64, &img_a),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("studio/renders/baseline/cand.png"),
-            meerai_studio_render::encode_rgba8_png(64, 64, &img_b),
-        )
-        .unwrap();
-
-        let sr = 44100u32;
-        let samples: Vec<f32> = (0..11025)
-            .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin() * 0.4)
-            .collect();
-        let wav_bytes =
-            meerai_studio_core::audio::encode_wav_pcm16(&meerai_studio_core::audio::WavBuffer {
-                sample_rate: sr,
-                channels: 1,
-                samples,
-            });
-        std::fs::create_dir_all(dir.path().join("assets/audio")).unwrap();
-        std::fs::write(dir.path().join("assets/audio/cue.wav"), wav_bytes).unwrap();
-
-        let obj = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\nf 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
-        std::fs::create_dir_all(dir.path().join("assets/models")).unwrap();
-        std::fs::write(dir.path().join("assets/models/cube.obj"), obj).unwrap();
-
-        let ro = StudioToolset::new(engine, &proj.id)
-            .with_role_id("critic-qa")
-            .with_read_only(true)
-            .with_workspace_root(dir.path().to_path_buf());
-
-        let img_run = ro
-            .invoke_structured(
-                "studio-inspect_image",
-                r#"{"rel_path":"studio/renders/baseline/ref.png"}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(img_run.images.len(), 1);
-        assert!(matches!(img_run.output, ToolOutput::Text(ref s) if s.contains("\"pass\":true")));
-
-        let cmp_run = ro
-            .invoke_structured(
-                "studio-compare_renders",
-                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png"}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(cmp_run.images.len(), 1);
-        assert!(
-            matches!(cmp_run.output, ToolOutput::Text(ref s) if s.contains("palette_l1_distance"))
-        );
-
-        let aud_run = ro
-            .invoke_structured(
-                "studio-inspect_audio",
-                r#"{"rel_path":"assets/audio/cue.wav"}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(aud_run.images.len(), 1);
-        assert!(
-            matches!(aud_run.output, ToolOutput::Text(ref s) if s.contains("spectral_centroid_hz"))
-        );
-
-        let mesh_run = ro
-            .invoke_structured(
-                "studio-inspect_3d",
-                r#"{"rel_path":"assets/models/cube.obj","render_contact_sheet":true,"render_mode":"wireframe"}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(mesh_run.images.len(), 1);
-        assert!(
-            matches!(mesh_run.output, ToolOutput::Text(ref s) if s.contains("\"is_watertight\":true"))
-        );
-
-        let bad_shader = ro
-            .invoke_structured(
-                "studio-probe_shader",
-                r#"{"kind":"wgsl","source":"fn broken("}"#,
-            )
-            .await
-            .unwrap();
-        assert!(bad_shader.images.is_empty());
-        assert!(
-            matches!(bad_shader.output, ToolOutput::Text(ref s) if s.contains("skipped_static_validation_failed"))
-        );
-
-        let template_wgsl = include_str!("../templates/rust-gpu/src/shader.wgsl");
-        let wgsl_report = meerai_studio_render::validate_wgsl(template_wgsl);
-        assert!(
-            wgsl_report.valid,
-            "template shader invalid: {wgsl_report:?}"
-        );
-
-        let crop_grid = ro
-            .invoke_structured(
-                "studio-inspect_image",
-                r#"{"rel_path":"studio/renders/baseline/ref.png","crop":{"x":8,"y":8,"width":32,"height":32},"grid_overlay":true}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(crop_grid.images.len(), 1);
-        assert!(
-            matches!(crop_grid.output, ToolOutput::Text(ref s) if s.contains("\"width\":32") && s.contains("largest_dark_block_ratio"))
-        );
-
-        let cmp_grid = ro
-            .invoke_structured(
-                "studio-compare_renders",
-                r#"{"baseline_rel_path":"studio/renders/baseline/ref.png","candidate_rel_path":"studio/renders/baseline/cand.png","crop":{"x":0,"y":0,"width":32,"height":32},"grid_overlay":true}"#,
-            )
-            .await
-            .unwrap();
-        assert_eq!(cmp_grid.images.len(), 1);
-        assert!(
-            matches!(cmp_grid.output, ToolOutput::Text(ref s) if s.contains("\"compared_width\":32"))
-        );
-    }
-
-    #[tokio::test]
-    async fn evidence_gate_blocks_blind_approval_of_visual_cr_until_inspected() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("src/render")).unwrap();
-        std::fs::create_dir_all(dir.path().join("studio/renders/baseline")).unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "EvidenceGate".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let base_cp = engine
-            .create_checkpoint(
-                &proj.id,
-                "base".to_string(),
-                Some("base".to_string()),
-                None,
-                Vec::new(),
-            )
-            .unwrap();
-        std::fs::write(
-            dir.path().join("src/render/scene.ts"),
-            "export const ok = true;\n",
-        )
-        .unwrap();
-        let img = vec![140u8; 32 * 32 * 4];
-        std::fs::write(
-            dir.path().join("studio/renders/baseline/frame.png"),
-            meerai_studio_render::encode_rgba8_png(32, 32, &img),
-        )
-        .unwrap();
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Update scene render",
-                "Adjust lighting",
-                vec!["Scene renders".to_string()],
-                Some(StudioExecutionMode::CheckpointDirect),
-            )
-            .unwrap();
-        engine
-            .update_change_request(
-                &proj.id,
-                &cr.id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::InReview),
-                    base_checkpoint_id: Some(Some(base_cp.id)),
-                    owned_paths: Some(vec!["src/render/scene.ts".to_string()]),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-
-        let ro = StudioToolset::new(engine, &proj.id)
-            .with_role_id("critic-qa")
-            .with_read_only(true)
-            .with_workspace_root(dir.path().to_path_buf());
-
-        let blocked = ro
-            .invoke(
-                "studio-submit_cr_review",
-                &json!({
-                    "change_request_id": cr.id,
-                    "verdict": "approve",
-                    "summary": "Looks good from code reading"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(blocked, ToolOutput::Fail(ref s) if s.contains("evidence gate")));
-
-        let _ = ro
-            .invoke_structured(
-                "studio-inspect_image",
-                r#"{"rel_path":"studio/renders/baseline/frame.png"}"#,
-            )
-            .await
-            .unwrap();
-
-        let allowed = ro
-            .invoke(
-                "studio-submit_cr_review",
-                &json!({
-                    "change_request_id": cr.id,
-                    "verdict": "approve",
-                    "summary": "Inspected live frame"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(allowed, ToolOutput::Text(ref s) if s.contains("\"approved\"")));
-    }
-
-    #[tokio::test]
-    async fn coordinator_role_gates_acp_rejection_and_initiative_epic_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "CoordTest".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: None,
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let acp_err = engine.upsert_worker_config(
-            &proj.id,
-            "product-manager",
-            crate::UpdateStudioWorkerInput {
-                provider: None,
-                model: None,
-                effort: None,
-                acp_preset: Some("agy".to_string()),
-                mcp_servers: Vec::new(),
-                tool_profile: meerai_store::StudioToolProfile::Coordinator,
-                approval_mode: meerai_store::StudioApprovalMode::Auto,
-                max_cost_usd: None,
-            },
-        );
-        assert!(acp_err.is_err());
-
-        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
-        assert!(!ro.contain("studio-delete_initiative"));
-        assert!(!ro.contain("studio-delete_epic"));
-
-        let director = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("director")
-            .with_tool_profile(StudioSessionToolProfile::Coordinator);
-        assert!(director.contain("studio-create_initiative"));
-        assert!(director.contain("studio-delete_initiative"));
-        assert!(director.contain("studio-delete_epic"));
-        assert!(director.contain("studio-handoff_to_pm"));
-        assert!(!director.contain("studio-control_change_request"));
-        assert!(!director.contain("studio-orchestrate_todo"));
-        assert!(!director.contain("studio-generate_media"));
-
-        let subagent_ro = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("critic-qa")
-            .with_tool_profile(StudioSessionToolProfile::ReadonlySubagent);
-        assert!(subagent_ro.contain("studio-list_board"));
-        assert!(!subagent_ro.contain("studio-verify_change_request"));
-        assert!(!subagent_ro.contain("studio-create_review"));
-        assert!(!subagent_ro.contain("studio-submit_cr_review"));
-        assert!(!subagent_ro.contain("studio-escalate"));
-        assert!(!subagent_ro.contain("studio-orchestrate_todo"));
-
-        let creative = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("game-specialist")
-            .with_tool_profile(StudioSessionToolProfile::Creative);
-        assert!(!creative.contain("studio-delete_initiative"));
-        assert!(!creative.contain("studio-delete_epic"));
-        assert!(!creative.contain("studio-delete_change_request"));
-        assert!(!creative.contain("studio-orchestrate_todo"));
-        assert!(creative.contain("studio-handoff"));
-
-        let pm = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("product-manager")
-            .with_tool_profile(StudioSessionToolProfile::Coordinator);
-        assert!(!pm.contain("studio-handoff_to_pm"));
-        assert!(!pm.contain("studio-migrate_project"));
-        assert!(!pm.contain("studio-generate_media"));
-        assert!(pm.contain("studio-create_epic"));
-        assert!(pm.contain("studio-delete_initiative"));
-        assert!(pm.contain("studio-delete_epic"));
-        assert!(pm.contain("studio-plan_change_request"));
-        assert!(pm.contain("studio-control_change_request"));
-
-        let init_out = director
-            .invoke(
-                "studio-create_initiative",
-                &json!({
-                    "title": "MVP Slice",
-                    "description": "Playable core loop",
-                    "goals": ["60 fps"],
-                    "non_goals": ["multiplayer"],
-                    "constraints": ["no external server"]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(init_raw) = init_out else {
-            panic!("expected initiative text output");
-        };
-        let init_val: Value = serde_json::from_str(&init_raw).unwrap();
-        let init_id = init_val["initiative"]["id"].as_str().unwrap().to_string();
-        assert_eq!(init_val["initiative"]["goals"][0], "60 fps");
-        assert_eq!(init_val["initiative"]["non_goals"][0], "multiplayer");
-        assert_eq!(
-            init_val["initiative"]["constraints"][0],
-            "no external server"
-        );
-
-        let epic_out = pm
-            .invoke(
-                "studio-create_epic",
-                &json!({
-                    "title": "Combat Loop",
-                    "brief": "Attack, hitstop, dodge",
-                    "initiative_id": init_id,
-                    "priority": "high",
-                    "acceptance_goals": ["responsive dodge"]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(epic_raw) = epic_out else {
-            panic!("expected epic text output");
-        };
-        let epic_val: Value = serde_json::from_str(&epic_raw).unwrap();
-        let epic_id = epic_val["epic"]["id"].as_str().unwrap().to_string();
-
-        let cr_out = pm
-            .invoke(
-                "studio-plan_change_request",
-                &json!({
-                    "title": "Add Dodge Roll",
-                    "brief": "Implement dodge i-frames",
-                    "epic_id": epic_id,
-                    "owned_paths": ["src/combat/"]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(cr_raw) = cr_out else {
-            panic!("expected cr text output");
-        };
-        let cr_val: Value = serde_json::from_str(&cr_raw).unwrap();
-        assert_eq!(cr_val["changeRequest"]["epic_id"], epic_id);
-        assert_eq!(cr_val["changeRequest"]["initiative_id"], init_id);
-
-        let board_out = pm.invoke("studio-list_board", "{}").await.unwrap();
-        let ToolOutput::Text(board_raw) = board_out else {
-            panic!("expected board text output");
-        };
-        let board_val: Value = serde_json::from_str(&board_raw).unwrap();
-        assert_eq!(board_val["epics"].as_array().unwrap().len(), 1);
-
-        let delete_out = pm
-            .invoke(
-                "studio-delete_epic",
-                &json!({ "epic_id": epic_id }).to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(delete_raw) = delete_out else {
-            panic!("expected delete epic text output");
-        };
-        let delete_val: Value = serde_json::from_str(&delete_raw).unwrap();
-        assert_eq!(delete_val, json!({ "epicId": epic_id, "deleted": true }));
-
-        let board_after_out = pm.invoke("studio-list_board", "{}").await.unwrap();
-        let ToolOutput::Text(board_after_raw) = board_after_out else {
-            panic!("expected board text output after delete");
-        };
-        let board_after_val: Value = serde_json::from_str(&board_after_raw).unwrap();
-        assert!(board_after_val["epics"].as_array().unwrap().is_empty());
-        let crs_after = board_after_val["changeRequests"].as_array().unwrap();
-        assert_eq!(crs_after.len(), 1);
-        assert_eq!(crs_after[0]["changeRequest"]["epic_id"], Value::Null);
-
-        let delete_missing = pm
-            .invoke(
-                "studio-delete_epic",
-                &json!({ "epic_id": epic_id }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(delete_missing, ToolOutput::Fail(ref msg) if msg.contains("not found")));
-
-        let delete_init_out = director
-            .invoke(
-                "studio-delete_initiative",
-                &json!({ "initiative_id": init_id }).to_string(),
-            )
-            .await
-            .unwrap();
-        let ToolOutput::Text(delete_init_raw) = delete_init_out else {
-            panic!("expected delete initiative text output");
-        };
-        let delete_init_val: Value = serde_json::from_str(&delete_init_raw).unwrap();
-        assert_eq!(
-            delete_init_val,
-            json!({ "initiativeId": init_id, "deleted": true })
-        );
-
-        let delete_init_missing = director
-            .invoke(
-                "studio-delete_initiative",
-                &json!({ "initiative_id": init_id }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(
-            matches!(delete_init_missing, ToolOutput::Fail(ref msg) if msg.contains("not found"))
-        );
-
-        let blocked = director
-            .invoke(
-                "studio-control_change_request",
-                &json!({
-                    "change_request_id": cr_val["changeRequest"]["id"],
-                    "action": "start"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(blocked, ToolOutput::Fail(_)));
     }
 }

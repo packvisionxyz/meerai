@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn start_turn_logs_prompt_and_emits_turn_started() {
+    fn turn_state_logs_prompt_streams_deltas_and_finishes_message() {
         let mut state = AcpTurnState::new("agy");
         let emission = state.start_turn("hello");
         assert!(state.is_active());
@@ -759,12 +759,7 @@ mod tests {
             AgentEvent::TurnStarted { model, .. } => assert_eq!(model, "acp:agy"),
             other => panic!("unexpected event: {other:?}"),
         }
-    }
 
-    #[test]
-    fn text_deltas_open_one_item_and_finish_with_assistant_message() {
-        let mut state = AcpTurnState::new("agy");
-        state.start_turn("hi");
         let first = state.text_delta("OK");
         assert_eq!(first.events.len(), 2);
         let item_id = match &first.events[0] {

@@ -719,7 +719,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setting_load_on_startup_marks_only_that_section() {
+    fn setting_load_on_startup_updates_only_matching_section() {
         let existing = "[*]\nngl = 99\nload-on-startup = true\n\n[a]\nmodel = /models/a.gguf\nload-on-startup = true\n\n[b]\nmodel = /models/b.gguf\nload-on-startup = false\n\n[c]\nmodel = /models/c.gguf\nload-on-startup = false\n";
         let updated = set_load_on_startup_model(existing, "b").unwrap();
         let parsed = parse_models_ini(&updated);
@@ -735,14 +735,11 @@ mod tests {
         );
         assert_eq!(parsed.defaults.get("ngl").map(String::as_str), Some("99"));
         assert_eq!(updated.matches("load-on-startup = true").count(), 2);
-    }
 
-    #[test]
-    fn unknown_model_leaves_content_unchanged() {
-        let existing = "[a]\nmodel = /models/a.gguf\n";
+        let minimal = "[a]\nmodel = /models/a.gguf\n";
         assert_eq!(
-            set_load_on_startup_model(existing, "missing").unwrap(),
-            existing
+            set_load_on_startup_model(minimal, "missing").unwrap(),
+            minimal
         );
     }
 }

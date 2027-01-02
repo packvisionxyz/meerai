@@ -1,8 +1,8 @@
 use crate::*;
 
 #[test]
-fn api_error_round_trip() {
-    let codes = [
+fn api_error_and_transcript_entry_round_trip() {
+    for (code, expected) in [
         (ApiErrorCode::Unauthorized, "unauthorized"),
         (ApiErrorCode::Forbidden, "forbidden"),
         (ApiErrorCode::BadRequest, "badRequest"),
@@ -11,9 +11,7 @@ fn api_error_round_trip() {
         (ApiErrorCode::ConflictStale, "conflictStale"),
         (ApiErrorCode::UnsupportedBackend, "unsupportedBackend"),
         (ApiErrorCode::Internal, "internal"),
-    ];
-
-    for (code, expected) in codes {
+    ] {
         let err = ApiError {
             code,
             message: "rejected".to_owned(),
@@ -21,13 +19,9 @@ fn api_error_round_trip() {
         let value = serde_json::to_value(&err).unwrap();
         assert_eq!(value["code"], expected);
         assert_eq!(value["message"], "rejected");
-        let decoded: ApiError = serde_json::from_value(value).unwrap();
-        assert_eq!(decoded, err);
+        assert_eq!(serde_json::from_value::<ApiError>(value).unwrap(), err);
     }
-}
 
-#[test]
-fn transcript_entry_round_trip() {
     let entries = [
         TranscriptEntryDto::User {
             id: "u1".to_owned(),

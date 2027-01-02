@@ -1471,9 +1471,9 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
             _StudioRunFilter.completed => status == 'completed',
             _StudioRunFilter.failed =>
               status == 'failed' ||
-              status == 'interrupted' ||
-              status == 'cancelled' ||
-              status == 'canceled',
+                  status == 'interrupted' ||
+                  status == 'cancelled' ||
+                  status == 'canceled',
           };
           if (!matchesFilter) return false;
           if (query.isEmpty) return true;

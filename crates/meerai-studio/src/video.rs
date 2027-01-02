@@ -5,12 +5,19 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use meerai_studio_core::kernel::sha256_hex;
-use meerai_studio_core::timeline::{TimelineDocument, TimelineTrackKind, parse_timeline};
+use meerai_studio_core::qa::render_contact_sheet_rgba8;
+use meerai_studio_core::timeline::{
+    TimelineDocument, TimelineStructureAudit, TimelineTrackKind, audit_timeline_structure,
+    parse_timeline,
+};
 use meerai_studio_core::video::{
-    AspectRatio, ReframeReport, otio_json_to_timeline, parse_dotlottie_sm, parse_motion_comp,
-    parse_srt, reframe_motion_comp, render_ass, render_srt, render_vtt, scaffold_motion_canvas_ts,
+    AspectRatio, PoseGuideAuditReport, ReframeReport, audit_pose_guide, otio_json_to_timeline,
+    parse_dotlottie_sm, parse_motion_comp, parse_pose_guide, parse_srt, pose_frame_count,
+    reframe_motion_comp, render_ass, render_pose_guide_frame_rgba8,
+    render_protective_mask_frame_rgba8, render_srt, render_vtt, scaffold_motion_canvas_ts,
     scaffold_remotion_tsx, step_dotlottie_sm, timeline_to_otio_json,
 };
+use meerai_studio_render::encode_rgba8_png;
 
 use crate::binaries::{find_binary_spec, resolve_binary_status, studio_project_tmp_dir};
 use crate::engine::StudioEngine;
@@ -56,7 +63,271 @@ pub struct FfmpegRenderPlan {
     pub sha256: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimelineProjectAuditReport {
+    pub pass: bool,
+    pub structure: TimelineStructureAudit,
+    pub missing_assets: Vec<String>,
+    pub caption_warnings: Vec<String>,
+    pub ffmpeg_available: bool,
+    pub ffmpeg_command_args: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PoseGuideRenderOutput {
+    pub audit: PoseGuideAuditReport,
+    pub spec_rel_path: String,
+    pub contact_sheet_rel_path: String,
+    pub mask_preview_rel_paths: Vec<String>,
+    pub pose_mp4_rel_path: Option<String>,
+    pub mask_mp4_rel_paths: Vec<String>,
+    pub ffmpeg_available: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoseGuideRenderResult {
+    pub output: PoseGuideRenderOutput,
+    pub contact_sheet_png: Option<Vec<u8>>,
+    pub mask_preview_pngs: Vec<Vec<u8>>,
+}
+
 impl StudioEngine {
+    pub fn audit_project_timeline(
+        &self,
+        project_id: &str,
+        workspace_root: Option<&Path>,
+        raw_timeline: &str,
+        output_format: &str,
+    ) -> Result<TimelineProjectAuditReport, StudioError> {
+        let project = self.get_project(project_id)?;
+        let doc = parse_timeline(raw_timeline)?;
+        let fmt = normalize_video_format(output_format)?;
+        let root = workspace_root
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(&project.root_path));
+        let root_str = root.to_string_lossy();
+        let structure = audit_timeline_structure(&doc);
+        let mut missing_assets = Vec::new();
+        let mut caption_warnings = Vec::new();
+
+        for rel in &structure.referenced_assets {
+            match resolve_safe_path(&root_str, rel) {
+                Ok(safe) if safe.path.is_file() => {
+                    if rel.to_ascii_lowercase().ends_with(".srt")
+                        && let Ok(srt_raw) = fs::read_to_string(&safe.path)
+                        && let Ok(cues) = parse_srt(&srt_raw)
+                    {
+                        for pair in cues.windows(2) {
+                            if pair[0].end_ms > pair[1].start_ms {
+                                caption_warnings.push(format!(
+                                    "overlapping SRT cues: {}ms > {}ms",
+                                    pair[0].end_ms, pair[1].start_ms
+                                ));
+                            }
+                        }
+                        for cue in &cues {
+                            let dur_s = (cue.end_ms.saturating_sub(cue.start_ms) as f64) / 1000.0;
+                            if dur_s > 0.05 {
+                                let cps = cue.text.chars().count() as f64 / dur_s;
+                                if cps > 22.0 {
+                                    caption_warnings.push(format!(
+                                        "SRT cue reading speed {cps:.1} chars/s (> 22.0)"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => missing_assets.push(rel.clone()),
+            }
+        }
+        let default_out = format!("studio/renders/{}.{fmt}", sanitize_render_stem(&doc.id));
+        let ffmpeg_command_args = build_ffmpeg_timeline_args(root, &doc, &default_out, &fmt)?;
+        let ffmpeg_available = resolve_ffmpeg_executable(root, self.data_dir()).is_some();
+        let pass = structure.pass && missing_assets.is_empty();
+        Ok(TimelineProjectAuditReport {
+            pass,
+            structure,
+            missing_assets,
+            caption_warnings,
+            ffmpeg_available,
+            ffmpeg_command_args,
+        })
+    }
+
+    pub fn render_pose_guide_assets(
+        &self,
+        project_id: &str,
+        workspace_root: Option<&Path>,
+        raw_spec: &str,
+        output_dir: Option<&str>,
+        sample_frames: u32,
+        encode_mp4: bool,
+    ) -> Result<PoseGuideRenderResult, StudioError> {
+        let project = self.get_project(project_id)?;
+        let spec = parse_pose_guide(raw_spec)?;
+        let audit = audit_pose_guide(&spec);
+        let root = workspace_root
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(&project.root_path));
+        let root_str = root.to_string_lossy();
+        let stem = sanitize_render_stem(&spec.id);
+        let out_dir_rel = output_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| format!("assets/video/guides/{stem}"));
+        validate_output_rel_path(&out_dir_rel)?;
+        let full_out_dir = root.join(&out_dir_rel);
+        fs::create_dir_all(&full_out_dir)?;
+
+        let spec_rel_path = format!("{out_dir_rel}/pose_guide.json");
+        let spec_json = serde_json::to_string_pretty(&spec)
+            .map_err(|e| StudioError::Internal(e.to_string()))?;
+        let spec_full = root.join(&spec_rel_path);
+        fs::write(&spec_full, spec_json.as_bytes())?;
+
+        let frame_count = pose_frame_count(&spec);
+        let samples = sample_frames.clamp(4, 8).min(frame_count.max(1));
+        let cell_h = 288u32;
+        let cell_w = ((cell_h as f64 * (spec.width as f64 / spec.height.max(1) as f64)).round()
+            as u32)
+            .clamp(96, 320);
+
+        let mut sheet_frames = Vec::with_capacity(samples as usize);
+        for i in 0..samples {
+            let f_idx = if samples <= 1 {
+                0
+            } else {
+                (((i as f64 / (samples - 1) as f64) * (frame_count.saturating_sub(1) as f64))
+                    .round() as u32)
+                    .min(frame_count.saturating_sub(1))
+            };
+            let (fw, fh, rgba) = render_pose_guide_frame_rgba8(&spec, f_idx, cell_w, cell_h);
+            sheet_frames.push((format!("F{f_idx}"), fw, fh, rgba));
+        }
+        let cols = if samples <= 4 { samples } else { 4 };
+        let banner = format!(
+            "POSE {}  {}X{}  {}FPS  RATIO {:.2}",
+            stem.to_ascii_uppercase(),
+            spec.width,
+            spec.height,
+            spec.fps.round() as u32,
+            audit.head_to_shoulder_ratio
+        );
+        let (sw, sh, sheet_rgba) =
+            render_contact_sheet_rgba8(&sheet_frames, cols, cell_w, cell_h, Some(&banner))?;
+        let contact_sheet_png = encode_rgba8_png(sw, sh, &sheet_rgba);
+        let contact_sheet_rel_path = format!("{out_dir_rel}/pose_contact_sheet.png");
+        fs::write(root.join(&contact_sheet_rel_path), &contact_sheet_png)?;
+
+        let mut mask_preview_rel_paths = Vec::new();
+        let mut mask_preview_pngs = Vec::new();
+        for mw in &spec.mask_windows {
+            let mw_stem = sanitize_render_stem(&mw.id);
+            let mid_f = mw
+                .start_frame
+                .saturating_add(mw.end_frame)
+                .saturating_div(2)
+                .min(frame_count.saturating_sub(1));
+            let (mw_w, mw_h, mask_rgba) =
+                render_protective_mask_frame_rgba8(&spec, mw, mid_f, cell_w, cell_h);
+            let mask_png = encode_rgba8_png(mw_w, mw_h, &mask_rgba);
+            let rel = format!("{out_dir_rel}/{mw_stem}_mask_preview.png");
+            fs::write(root.join(&rel), &mask_png)?;
+            mask_preview_rel_paths.push(rel);
+            mask_preview_pngs.push(mask_png);
+        }
+
+        let ffmpeg_bin = resolve_ffmpeg_executable(root, self.data_dir());
+        let ffmpeg_available = ffmpeg_bin.is_some();
+        let mut pose_mp4_rel_path = None;
+        let mut mask_mp4_rel_paths = Vec::new();
+
+        if encode_mp4 && let Some(ffmpeg) = ffmpeg_bin.as_deref() {
+            let tmp_root = studio_project_tmp_dir(root).join(format!("pose_{stem}"));
+            let _ = fs::remove_dir_all(&tmp_root);
+            let pose_dir = tmp_root.join("pose");
+            fs::create_dir_all(&pose_dir)?;
+            let enc_w = ((spec.width.min(896)) / 2) * 2;
+            let enc_h = ((spec.height.min(1024)) / 2) * 2;
+            for f in 0..frame_count {
+                let (fw, fh, rgba) = render_pose_guide_frame_rgba8(&spec, f, enc_w, enc_h);
+                let png = encode_rgba8_png(fw, fh, &rgba);
+                fs::write(pose_dir.join(format!("f_{f:04}.png")), png)?;
+            }
+            let pose_rel = format!("{out_dir_rel}/pose.mp4");
+            if let Ok(safe_pose) = resolve_safe_path(&root_str, &pose_rel) {
+                let fps_arg = format!("{:.3}", spec.fps);
+                let status = Command::new(ffmpeg)
+                    .args(["-nostdin", "-y", "-framerate", &fps_arg, "-i"])
+                    .arg(pose_dir.join("f_%04d.png"))
+                    .args([
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-movflags",
+                        "+faststart",
+                    ])
+                    .arg(&safe_pose.path)
+                    .current_dir(root)
+                    .output();
+                if status.is_ok_and(|o| o.status.success()) {
+                    pose_mp4_rel_path = Some(pose_rel);
+                }
+            }
+            for mw in &spec.mask_windows {
+                let mw_stem = sanitize_render_stem(&mw.id);
+                let m_dir = tmp_root.join(format!("mask_{mw_stem}"));
+                fs::create_dir_all(&m_dir)?;
+                for f in 0..frame_count {
+                    let (fw, fh, rgba) =
+                        render_protective_mask_frame_rgba8(&spec, mw, f, enc_w, enc_h);
+                    let png = encode_rgba8_png(fw, fh, &rgba);
+                    fs::write(m_dir.join(format!("f_{f:04}.png")), png)?;
+                }
+                let m_rel = format!("{out_dir_rel}/{mw_stem}_mask.mp4");
+                if let Ok(safe_m) = resolve_safe_path(&root_str, &m_rel) {
+                    let fps_arg = format!("{:.3}", spec.fps);
+                    let status = Command::new(ffmpeg)
+                        .args(["-nostdin", "-y", "-framerate", &fps_arg, "-i"])
+                        .arg(m_dir.join("f_%04d.png"))
+                        .args([
+                            "-c:v",
+                            "libx264",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-movflags",
+                            "+faststart",
+                        ])
+                        .arg(&safe_m.path)
+                        .current_dir(root)
+                        .output();
+                    if status.is_ok_and(|o| o.status.success()) {
+                        mask_mp4_rel_paths.push(m_rel);
+                    }
+                }
+            }
+            let _ = fs::remove_dir_all(&tmp_root);
+        }
+
+        let _ = self.reindex_project(project_id);
+        Ok(PoseGuideRenderResult {
+            output: PoseGuideRenderOutput {
+                audit,
+                spec_rel_path,
+                contact_sheet_rel_path,
+                mask_preview_rel_paths,
+                pose_mp4_rel_path,
+                mask_mp4_rel_paths,
+                ffmpeg_available,
+            },
+            contact_sheet_png: Some(contact_sheet_png),
+            mask_preview_pngs,
+        })
+    }
+
     pub fn export_timeline_otio(
         &self,
         project_id: &str,
@@ -328,7 +599,7 @@ pub fn build_ffmpeg_timeline_args(
     let dur_s = (doc.duration_ms.max(100) as f64) / 1000.0;
     let any_solo = doc.tracks.iter().any(|t| t.solo);
 
-    let mut args = vec!["-y".to_string()];
+    let mut args = vec!["-nostdin".to_string(), "-y".to_string()];
     let mut video_clips = Vec::new();
     let mut audio_clips = Vec::new();
     let mut caption_path: Option<String> = None;
@@ -532,6 +803,12 @@ pub fn build_ffmpeg_timeline_args(
                 "18".to_string(),
                 "-pix_fmt".to_string(),
                 "yuv420p".to_string(),
+                "-colorspace".to_string(),
+                "bt709".to_string(),
+                "-color_primaries".to_string(),
+                "bt709".to_string(),
+                "-color_trc".to_string(),
+                "bt709".to_string(),
                 "-movflags".to_string(),
                 "+faststart".to_string(),
             ]);

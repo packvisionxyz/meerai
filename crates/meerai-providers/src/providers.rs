@@ -354,7 +354,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn custom_provider_strips_adapter_namespaces_and_uses_configured_adapter() {
+    async fn custom_and_fireworks_providers_strip_namespaces_and_route_models() {
         let openai_ok = r#"{"id":"1","object":"chat.completion","model":"deepseek-v4.1-flash-1214","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
         for input in [
             "openai::deepseek-v4.1-flash-1214",
@@ -384,10 +384,7 @@ mod tests {
                 "for input {input}"
             );
         }
-    }
 
-    #[tokio::test]
-    async fn fireworks_provider_routes_full_and_short_model_ids() {
         let ok = r#"{"id":"1","object":"chat.completion","model":"accounts/fireworks/models/deepseek-v4p1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
         for (input, expected_model) in [
             (
@@ -462,12 +459,10 @@ mod tests {
             }));
             let secrets = Arc::new(MemorySecretStore::new());
             secrets.set_key("fireworks", "fw_test_key").unwrap();
-
             let client = build_genai_client_for(runtime, secrets, "fireworks".to_string()).unwrap();
             let req = ChatRequest::new(vec![ChatMessage::user("hi")]);
             let _ = client.exec_chat(input, req, None).await.unwrap();
             let (path, auth, body) = server.await.unwrap();
-
             assert_eq!(path, "/inference/v1/chat/completions", "for input {input}");
             assert_eq!(auth.as_deref(), Some("Bearer fw_test_key"));
             assert_eq!(

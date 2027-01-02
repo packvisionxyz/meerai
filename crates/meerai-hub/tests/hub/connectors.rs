@@ -102,14 +102,10 @@ async fn orchestrator_reads_schema_and_creates_custom_connector_without_template
     assert_eq!(audit_entries[0].actor_kind, HubAuditActorKind::Orchestrator);
     assert_eq!(audit_entries[0].actor_id.as_deref(), Some(orch.id.as_str()));
     engine.shutdown();
-}
 
-#[tokio::test]
-async fn per_connector_trust_isolation_on_save_and_delete() {
-    let (_dir, ws, engine, _orch, _opener, store) = setup();
-    let runner = engine.runner();
-    let ws_str = ws.to_string_lossy().to_string();
-
+    let (_dir2, ws2, engine2, _orch2, _opener2, store2) = setup();
+    let runner2 = engine2.runner();
+    let ws_str = ws2.to_string_lossy().to_string();
     let make_push = |id: &str, secret: &str| ConnectorManifest {
         id: id.to_string(),
         title: id.to_string(),
@@ -143,12 +139,13 @@ async fn per_connector_trust_isolation_on_save_and_delete() {
         },
         ui: ConnectorUiSpec::default(),
     };
+    meerai_hub::connector::save_workspace_connector(&ws2, &make_push("alpha", "ALPHA_TOK"))
+        .unwrap();
+    meerai_hub::connector::save_workspace_connector(&ws2, &make_push("beta", "BETA_TOK")).unwrap();
+    meerai_hub::connector::save_workspace_connector(&ws2, &make_push("gamma", "GAMMA_TOK"))
+        .unwrap();
 
-    meerai_hub::connector::save_workspace_connector(&ws, &make_push("alpha", "ALPHA_TOK")).unwrap();
-    meerai_hub::connector::save_workspace_connector(&ws, &make_push("beta", "BETA_TOK")).unwrap();
-    meerai_hub::connector::save_workspace_connector(&ws, &make_push("gamma", "GAMMA_TOK")).unwrap();
-
-    let catalog = runner
+    let catalog = runner2
         .trust_workspace_connector(TrustWorkspaceConnectorRequest {
             workspace: ws_str.clone(),
             id: "alpha".to_string(),
@@ -172,7 +169,7 @@ async fn per_connector_trust_isolation_on_save_and_delete() {
         meerai_hub::TrustState::NeedsTrust
     );
 
-    let after_save = runner
+    let after_save = runner2
         .save_workspace_connector(SaveWorkspaceConnectorRequest {
             workspace: ws_str.clone(),
             id: "alpha".to_string(),
@@ -198,16 +195,13 @@ async fn per_connector_trust_isolation_on_save_and_delete() {
         state_of(&after_save, "beta"),
         meerai_hub::TrustState::NeedsTrust
     );
-
-    let env_requests = store.hub().list_env_requests(Some(&ws_str), None).unwrap();
+    let env_requests = store2.hub().list_env_requests(Some(&ws_str), None).unwrap();
     assert!(
         !env_requests
             .iter()
-            .any(|r| r.key == "BETA_TOK" || r.key == "GAMMA_TOK"),
-        "untrusted connectors must not create env requests: {env_requests:?}"
+            .any(|r| r.key == "BETA_TOK" || r.key == "GAMMA_TOK")
     );
-
-    let after_del = runner
+    let after_del = runner2
         .delete_workspace_connector(DeleteWorkspaceConnectorRequest {
             workspace: ws_str.clone(),
             id: "alpha".to_string(),
@@ -222,5 +216,5 @@ async fn per_connector_trust_isolation_on_save_and_delete() {
         state_of(&after_del, "gamma"),
         meerai_hub::TrustState::NeedsTrust
     );
-    engine.shutdown();
+    engine2.shutdown();
 }

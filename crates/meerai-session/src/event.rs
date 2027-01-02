@@ -235,6 +235,8 @@ pub enum BreakerKind {
     RepeatedRead,
     ReadOnlyDrift,
     StreamRepetition,
+    RepeatedToolCall,
+    OscillatingToolCall,
 }
 
 impl BreakerKind {
@@ -248,6 +250,8 @@ impl BreakerKind {
             Self::RepeatedRead => "repeated read",
             Self::ReadOnlyDrift => "read-only drift",
             Self::StreamRepetition => "stream repetition",
+            Self::RepeatedToolCall => "repeated tool call",
+            Self::OscillatingToolCall => "oscillating tool call",
         }
     }
 }

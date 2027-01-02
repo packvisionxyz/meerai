@@ -276,6 +276,126 @@ fn apply_easing(easing: TimelineEasing, u: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimelineStructureAudit {
+    pub timeline_id: String,
+    pub pass: bool,
+    pub fps: f64,
+    pub duration_ms: u64,
+    pub referenced_assets: Vec<String>,
+    pub uncovered_video_gaps_ms: Vec<[u64; 2]>,
+    pub av_duration_delta_ms: u64,
+    pub max_event_cut_offset_frames: f64,
+    pub warnings: Vec<String>,
+}
+
+pub fn audit_timeline_structure(doc: &TimelineDocument) -> TimelineStructureAudit {
+    let any_solo = doc.tracks.iter().any(|t| t.solo);
+    let mut referenced_assets = Vec::new();
+    let mut video_intervals: Vec<(u64, u64)> = Vec::new();
+    let mut cut_points: Vec<u64> = Vec::new();
+    let mut event_points: Vec<u64> = Vec::new();
+    let mut max_video_end = 0u64;
+    let mut max_audio_end = 0u64;
+
+    for track in &doc.tracks {
+        let active = if any_solo { track.solo } else { !track.muted };
+        for clip in &track.clips {
+            let trimmed = clip.asset_rel_path.trim();
+            if !trimmed.is_empty() && !referenced_assets.iter().any(|p| p == trimmed) {
+                referenced_assets.push(trimmed.to_string());
+            }
+            if !active {
+                continue;
+            }
+            let end_ms = clip.start_ms.saturating_add(clip.duration_ms);
+            match track.kind {
+                TimelineTrackKind::Video | TimelineTrackKind::Motion => {
+                    video_intervals.push((clip.start_ms, end_ms));
+                    cut_points.push(clip.start_ms);
+                    max_video_end = max_video_end.max(end_ms);
+                }
+                TimelineTrackKind::Audio => {
+                    max_audio_end = max_audio_end.max(end_ms);
+                }
+                TimelineTrackKind::Event => {
+                    event_points.push(clip.start_ms);
+                }
+                TimelineTrackKind::Caption => {}
+            }
+        }
+    }
+    referenced_assets.sort();
+
+    let mut uncovered_video_gaps_ms = Vec::new();
+    if !video_intervals.is_empty() {
+        video_intervals.sort_by_key(|&(s, e)| (s, e));
+        let mut cursor = 0u64;
+        for (s, e) in video_intervals {
+            if s > cursor + 16 {
+                uncovered_video_gaps_ms.push([cursor, s]);
+            }
+            cursor = cursor.max(e);
+        }
+        if doc.duration_ms > cursor + 16 {
+            uncovered_video_gaps_ms.push([cursor, doc.duration_ms]);
+        }
+    } else if doc.duration_ms > 0 {
+        uncovered_video_gaps_ms.push([0, doc.duration_ms]);
+    }
+
+    let av_duration_delta_ms = if max_video_end > 0 && max_audio_end > 0 {
+        max_video_end.abs_diff(max_audio_end)
+    } else {
+        0
+    };
+
+    let mut max_event_cut_offset_frames = 0.0f64;
+    if !event_points.is_empty() && !cut_points.is_empty() {
+        for ev_t in event_points {
+            let nearest_ms = cut_points
+                .iter()
+                .map(|&ct| ev_t.abs_diff(ct))
+                .min()
+                .unwrap_or(0);
+            let frames = (nearest_ms as f64 / 1000.0) * doc.fps;
+            if frames > max_event_cut_offset_frames {
+                max_event_cut_offset_frames = frames;
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if !uncovered_video_gaps_ms.is_empty() {
+        warnings.push(format!(
+            "{} uncovered visual gap(s) detected on video/motion tracks",
+            uncovered_video_gaps_ms.len()
+        ));
+    }
+    if av_duration_delta_ms > 100 {
+        warnings.push(format!(
+            "audio/video duration delta is {av_duration_delta_ms} ms (> 100 ms)"
+        ));
+    }
+    if max_event_cut_offset_frames > 2.0 {
+        warnings.push(format!(
+            "max event/beat marker offset from nearest cut is {max_event_cut_offset_frames:.2} frames"
+        ));
+    }
+
+    TimelineStructureAudit {
+        timeline_id: doc.id.clone(),
+        pass: uncovered_video_gaps_ms.is_empty(),
+        fps: doc.fps,
+        duration_ms: doc.duration_ms,
+        referenced_assets,
+        uncovered_video_gaps_ms,
+        av_duration_delta_ms,
+        max_event_cut_offset_frames: (max_event_cut_offset_frames * 100.0).round() / 100.0,
+        warnings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

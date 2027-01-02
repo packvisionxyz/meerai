@@ -1170,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn diff_texts_pairs_modified_and_added_lines() {
+    fn diff_texts_and_untracked_file_diff_pair_lines_accurately() {
         let old = "let a = 1;\nlet b = 2;\nreturn a + b;\n";
         let new = "let a = 1;\nlet b = 20;\nlet c = 30;\nreturn a + b;\n";
         let (rows, additions, deletions) = diff_texts(old, new);
@@ -1181,26 +1181,19 @@ mod tests {
         assert_eq!(rows[1].kind, DiffRowKind::Context);
         assert_eq!(rows[1].left.as_ref().unwrap().line_no, Some(1));
         assert_eq!(rows[1].right.as_ref().unwrap().line_no, Some(1));
-
         assert_eq!(rows[2].kind, DiffRowKind::Modified);
         assert_eq!(rows[2].left.as_ref().unwrap().text, "let b = 2;");
         assert_eq!(rows[2].right.as_ref().unwrap().text, "let b = 20;");
-
         assert_eq!(rows[3].kind, DiffRowKind::Added);
         assert!(rows[3].left.is_none());
         assert_eq!(rows[3].right.as_ref().unwrap().line_no, Some(3));
         assert_eq!(rows[3].right.as_ref().unwrap().text, "let c = 30;");
-
         assert_eq!(rows[4].kind, DiffRowKind::Context);
         assert_eq!(rows[4].left.as_ref().unwrap().line_no, Some(3));
         assert_eq!(rows[4].right.as_ref().unwrap().line_no, Some(4));
-    }
 
-    #[test]
-    fn build_file_diff_reads_untracked_file() {
         let root = temp_dir("untracked");
         fs::write(root.join("notes.txt"), "line one\nline two\n").unwrap();
-
         let diff = build_file_diff(&root, "notes.txt", "??");
         assert_eq!(diff.additions, 2);
         assert_eq!(diff.deletions, 0);
@@ -1208,7 +1201,6 @@ mod tests {
         assert_eq!(diff.rows[0].kind, DiffRowKind::Added);
         assert_eq!(diff.rows[0].right.as_ref().unwrap().text, "line one");
         assert_eq!(diff.rows[1].right.as_ref().unwrap().line_no, Some(2));
-
         let _ = fs::remove_dir_all(&root);
     }
 }

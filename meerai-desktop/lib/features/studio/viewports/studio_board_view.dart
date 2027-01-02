@@ -10,6 +10,7 @@ import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/app_toast.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
+import '../../../ui/widgets/drag_auto_scroller.dart';
 import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/search_field.dart';
 import '../../../ui/widgets/select.dart';
@@ -409,6 +410,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _boardHorizontalCtrl = ScrollController();
   final ScrollController _boardVerticalCtrl = ScrollController();
+  final DragAutoScrollController _dragAutoScroll = DragAutoScrollController();
+  String? _draggingCrId;
   String? _draggingSubtaskId;
   String? _error;
   final ValueNotifier<int> _detailRefreshNotifier = ValueNotifier<int>(0);
@@ -457,6 +460,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (!mounted) return false;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.space) {
+      if (_draggingCrId != null || _draggingSubtaskId != null) return false;
       if (event is KeyDownEvent) {
         if (_isTextInputFocused() || !_isBoardRouteCurrent()) return false;
         if (!_spacePressed) {
@@ -874,9 +878,30 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     return latest;
   }
 
+  int _completedAtMs(StudioChangeRequestInfo cr) {
+    if (cr.completedAtMs != null && cr.completedAtMs! > 0) {
+      return cr.completedAtMs!;
+    }
+    return _lastChangeMs(cr);
+  }
+
   List<StudioChangeRequestInfo> _sortColumnItems(
-    List<StudioChangeRequestInfo> items,
-  ) {
+    List<StudioChangeRequestInfo> items, {
+    required String colId,
+  }) {
+    if (colId == 'done') {
+      final sorted = List<StudioChangeRequestInfo>.of(items);
+      sorted.sort((a, b) {
+        final cmp = _completedAtMs(b).compareTo(_completedAtMs(a));
+        if (cmp != 0) return cmp;
+        final updated = b.updatedAtMs.compareTo(a.updatedAtMs);
+        if (updated != 0) return updated;
+        final created = b.createdAtMs.compareTo(a.createdAtMs);
+        if (created != 0) return created;
+        return a.id.compareTo(b.id);
+      });
+      return sorted;
+    }
     if (_sortMode == StudioBoardSortMode.manual) return items;
     final sorted = List<StudioChangeRequestInfo>.of(items);
     sorted.sort((a, b) {
@@ -1816,21 +1841,60 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   Future<void> _reorderIntoColumn(
     StudioChangeRequestInfo dragged,
     StudioBoardColumnInfo targetCol,
+    List<StudioChangeRequestInfo> visibleItems,
     int insertIndex,
   ) async {
     final client = widget.client;
     if (client == null) return;
     final sourceColId = _columnIdForCr(dragged);
-    final colItems = _changeRequests
-        .where((c) => _columnIdForCr(c) == targetCol.id && c.id != dragged.id)
+    if (sourceColId != targetCol.id &&
+        targetCol.isBuiltIn &&
+        dragged.isRequirementBlocked &&
+        (targetCol.id == 'todo' || targetCol.id == 'in_progress')) {
+      await _onDropToColumn(dragged, targetCol);
+      return;
+    }
+    if (sourceColId == targetCol.id) {
+      final isNoOp =
+          (insertIndex < visibleItems.length &&
+              visibleItems[insertIndex].id == dragged.id) ||
+          (insertIndex > 0 && visibleItems[insertIndex - 1].id == dragged.id);
+      if (isNoOp) return;
+    }
+
+    final fullColItems = _changeRequests
+        .where((c) => _columnIdForCr(c) == targetCol.id)
         .toList();
-    final clampedIndex = insertIndex.clamp(0, colItems.length);
-    colItems.insert(clampedIndex, dragged);
+    final oldIdx = fullColItems.indexWhere((c) => c.id == dragged.id);
+    final remaining = fullColItems.where((c) => c.id != dragged.id).toList();
+
+    int insertAt;
+    if (insertIndex < visibleItems.length) {
+      final anchorId = visibleItems[insertIndex].id;
+      final anchorIdx = remaining.indexWhere((c) => c.id == anchorId);
+      insertAt = anchorIdx >= 0 ? anchorIdx : remaining.length;
+    } else {
+      final lastOtherVisible = visibleItems.reversed
+          .where((c) => c.id != dragged.id)
+          .firstOrNull;
+      if (lastOtherVisible != null) {
+        final lastIdx = remaining.indexWhere(
+          (c) => c.id == lastOtherVisible.id,
+        );
+        insertAt = lastIdx >= 0 ? lastIdx + 1 : remaining.length;
+      } else {
+        insertAt = remaining.length;
+      }
+    }
+    insertAt = insertAt.clamp(0, remaining.length);
+    if (sourceColId == targetCol.id && oldIdx == insertAt) return;
+
+    remaining.insert(insertAt, dragged);
 
     final rebuilt = <StudioChangeRequestInfo>[];
     for (final col in _columns) {
       if (col.id == targetCol.id) {
-        rebuilt.addAll(colItems);
+        rebuilt.addAll(remaining);
       } else {
         rebuilt.addAll(
           _changeRequests.where(
@@ -1844,7 +1908,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     try {
       await client.reorderChangeRequests(widget.projectId, orderedIds);
     } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
+      if (mounted) {
+        setState(() => _error = err.toString());
+        unawaited(_load(silent: true));
+      }
+      return;
     }
     if (sourceColId != targetCol.id) {
       await _onDropToColumn(dragged, targetCol);
@@ -1923,32 +1991,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  Widget _buildSubtaskDropSlot(AppColors colors, String crId, int insertIndex) {
-    return DragTarget<_DraggedSubtask>(
-      onWillAcceptWithDetails: (_) => widget.client != null,
-      onAcceptWithDetails: (details) =>
-          unawaited(_moveSubtask(details.data, crId, insertIndex)),
-      builder: (context, candidateData, _) {
-        final active = candidateData.isNotEmpty;
-        return AnimatedContainer(
-          key: Key('studio-subtask-slot-$crId-$insertIndex'),
-          duration: const Duration(milliseconds: 120),
-          height: active ? 16 : 6,
-          alignment: Alignment.center,
-          child: active
-              ? Container(
-                  height: 3,
-                  decoration: BoxDecoration(
-                    color: colors.info,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                )
-              : null,
-        );
-      },
-    );
-  }
-
   Widget _buildInlineSubtaskRow(
     BuildContext context,
     StudioChangeRequestInfo cr,
@@ -1973,13 +2015,15 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       builder: (context, hovered) => Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          if (interactive && hovered)
+          if (interactive)
             Padding(
               padding: const EdgeInsets.only(right: 2),
               child: Icon(
                 Icons.drag_indicator,
                 size: 12,
-                color: colors.mutedForeground.withValues(alpha: 0.7),
+                color: colors.mutedForeground.withValues(
+                  alpha: hovered ? 0.85 : 0.3,
+                ),
               ),
             ),
           TapSurface(
@@ -2222,44 +2266,57 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (!interactive || widget.client == null || isEditing) {
       return rowContent;
     }
+    void endSubtaskDrag() {
+      _dragAutoScroll.stopDrag();
+      if (mounted && _draggingSubtaskId != null) {
+        setState(() => _draggingSubtaskId = null);
+      } else {
+        _draggingSubtaskId = null;
+      }
+    }
+
     return Draggable<_DraggedSubtask>(
       data: _DraggedSubtask(sourceCrId: cr.id, subtask: st),
-      onDragStarted: () => setState(() => _draggingSubtaskId = st.id),
-      onDragEnd: (_) {
-        if (mounted) setState(() => _draggingSubtaskId = null);
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      onDragStarted: () {
+        setState(() => _draggingSubtaskId = st.id);
+        _dragAutoScroll.startDrag();
       },
-      onDraggableCanceled: (_, _) {
-        if (mounted) setState(() => _draggingSubtaskId = null);
-      },
-      feedback: Material(
-        elevation: 6,
-        color: Colors.transparent,
-        child: Container(
-          width: 240,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: colors.card,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: colors.info, width: 1.5),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              subtaskStatusIcon(colors, st.status, size: 13),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  st.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.foregroundStrong,
+      onDragCompleted: endSubtaskDrag,
+      onDragEnd: (_) => endSubtaskDrag(),
+      onDraggableCanceled: (_, _) => endSubtaskDrag(),
+      feedback: Transform.translate(
+        offset: const Offset(-16, -16),
+        child: Material(
+          elevation: 6,
+          color: Colors.transparent,
+          child: Container(
+            width: 240,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: colors.info, width: 1.5),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                subtaskStatusIcon(colors, st.status, size: 13),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    st.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: colors.foregroundStrong,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -2286,6 +2343,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final hasRunningReview =
         isInReview &&
         cr.subtasks.any((s) => s.kind == 'review' && s.status == 'running');
+    final hasPausedReview =
+        isInReview &&
+        cr.subtasks.any((s) => s.kind == 'review' && s.status == 'paused');
+    final isReviewInterrupted =
+        isInReview &&
+        !hasRunningReview &&
+        cr.lastReviewVerdict == null &&
+        (cr.attentionReason == 'interrupted' || hasPausedReview);
     final hasDiffSource =
         isRunning ||
         isInReview ||
@@ -2453,6 +2518,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           );
         }
+        if (isReviewInterrupted) {
+          menuItems.add(
+            MenuItem(
+              value: 'continue',
+              label: 'Continue',
+              icon: Icons.play_arrow,
+              itemKey: Key('studio-cr-continue-${cr.id}'),
+            ),
+          );
+        }
         if (needsFixes) {
           menuItems.add(
             MenuItem(
@@ -2586,6 +2661,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         label: 'Escalated${cr.reviewRound > 0 ? ' R${cr.reviewRound}' : ''}',
         tone: AppTone.destructive,
       ),
+      (_, _, _, _, 'in_review') when isReviewInterrupted => (
+        label: cr.attentionReason == 'interrupted' ? 'Interrupted' : 'Paused',
+        tone: AppTone.warning,
+      ),
       (_, _, _, _, 'in_review') when cr.reviewQueuePosition != null => (
         label: 'Review #${cr.reviewQueuePosition}',
         tone: AppTone.info,
@@ -2597,7 +2676,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         tone: AppTone.destructive,
       ),
       (_, _, _, _, 'queued') => (label: 'Queued', tone: AppTone.warning),
-      (_, _, _, _, 'paused') => (label: 'Paused', tone: AppTone.warning),
+      (_, _, _, _, 'paused') => (
+        label: cr.attentionReason == 'interrupted' ? 'Interrupted' : 'Paused',
+        tone: AppTone.warning,
+      ),
       (_, _, _, _, 'changes_requested') => (
         label: 'Changes Req',
         tone: AppTone.warning,
@@ -2846,7 +2928,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               ],
             ),
           ],
-          if (highlightSubtaskTarget)
+          if (highlightSubtaskTarget && !isExpanded)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
@@ -3033,23 +3115,84 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          for (var i = 0; i < subtasks.length; i++) ...[
-                            if (interactive)
-                              _buildSubtaskDropSlot(colors, cr.id, i)
-                            else if (i > 0)
-                              const SizedBox(height: 2),
-                            _buildInlineSubtaskRow(
-                              context,
-                              cr,
-                              subtasks[i],
-                              interactive: interactive,
-                            ),
-                          ],
-                          if (interactive && subtasks.isNotEmpty)
-                            _buildSubtaskDropSlot(
-                              colors,
-                              cr.id,
-                              subtasks.length,
+                          for (var i = 0; i < subtasks.length; i++)
+                            if (interactive && widget.client != null)
+                              ReorderDropTarget<_DraggedSubtask>(
+                                key: Key('studio-subtask-target-${cr.id}-$i'),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 1.5,
+                                ),
+                                canAccept: (dragged, placement) {
+                                  if (dragged.sourceCrId != cr.id) return true;
+                                  final oldIdx = subtasks.indexWhere(
+                                    (s) => s.id == dragged.subtask.id,
+                                  );
+                                  if (oldIdx < 0 ||
+                                      dragged.subtask.id == subtasks[i].id) {
+                                    return false;
+                                  }
+                                  final targetIdx =
+                                      placement == ReorderDropPlacement.before
+                                      ? i
+                                      : i + 1;
+                                  return targetIdx != oldIdx &&
+                                      targetIdx != oldIdx + 1;
+                                },
+                                onAccept: (dragged, placement) {
+                                  final targetIdx =
+                                      placement == ReorderDropPlacement.before
+                                      ? i
+                                      : i + 1;
+                                  unawaited(
+                                    _moveSubtask(dragged, cr.id, targetIdx),
+                                  );
+                                },
+                                child: _buildInlineSubtaskRow(
+                                  context,
+                                  cr,
+                                  subtasks[i],
+                                  interactive: interactive,
+                                ),
+                              )
+                            else
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 1.5,
+                                ),
+                                child: _buildInlineSubtaskRow(
+                                  context,
+                                  cr,
+                                  subtasks[i],
+                                  interactive: interactive,
+                                ),
+                              ),
+                          if (interactive &&
+                              widget.client != null &&
+                              subtasks.isNotEmpty)
+                            DragTarget<_DraggedSubtask>(
+                              onWillAcceptWithDetails: (details) =>
+                                  details.data.sourceCrId != cr.id ||
+                                  details.data.subtask.id != subtasks.last.id,
+                              onAcceptWithDetails: (details) => unawaited(
+                                _moveSubtask(
+                                  details.data,
+                                  cr.id,
+                                  subtasks.length,
+                                ),
+                              ),
+                              builder: (context, candidateData, _) {
+                                final active = candidateData.isNotEmpty;
+                                return SizedBox(
+                                  key: Key('studio-subtask-tail-${cr.id}'),
+                                  height: 18,
+                                  child: active
+                                      ? const Align(
+                                          alignment: Alignment.topCenter,
+                                          child: ReorderInsertionIndicator(),
+                                        )
+                                      : null,
+                                );
+                              },
                             ),
                           if (interactive && _addingSubtaskCrId == cr.id)
                             Padding(
@@ -3171,6 +3314,103 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     );
   }
 
+  Widget _buildCrDragFeedback(
+    BuildContext context,
+    StudioChangeRequestInfo cr,
+    String issueKey,
+  ) {
+    final colors = AppColors.of(context);
+    final subtasks = cr.subtasks;
+    final doneCount = subtasks.where((s) => s.status == 'completed').length;
+    return Transform.translate(
+      offset: const Offset(-20, -18),
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 268,
+          padding: const EdgeInsets.fromLTRB(12, 10, 11, 10),
+          decoration: BoxDecoration(
+            color: colors.card,
+            borderRadius: AppRadii.radiusMd,
+            border: Border.all(color: colors.info, width: 1.5),
+            boxShadow: [
+              BoxShadow(
+                color: colors.ambientShadow,
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    issueKey,
+                    style: AppTypography.monoStyle(
+                      12.0,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  PriorityBadge(priority: cr.priority, compact: true),
+                  if (subtasks.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '$doneCount/${subtasks.length}',
+                      style: AppTypography.monoStyle(
+                        11.5,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ],
+                  const Spacer(),
+                  AssigneeAvatar(assignee: cr.assignee, size: 18),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                cr.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  height: 1.32,
+                  color: colors.foregroundStrong,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _canAcceptTicketDrop(
+    StudioChangeRequestInfo dragged,
+    StudioBoardColumnInfo col,
+    List<StudioChangeRequestInfo> visibleItems,
+    int cardIndex,
+    ReorderDropPlacement placement,
+  ) {
+    if (widget.client == null) return false;
+    if (dragged.id == visibleItems[cardIndex].id) return false;
+    final sameColumn = _columnIdForCr(dragged) == col.id;
+    if (!sameColumn) return true;
+    if (col.id == 'done' || _sortMode != StudioBoardSortMode.manual) {
+      return false;
+    }
+    final oldIdx = visibleItems.indexWhere((c) => c.id == dragged.id);
+    if (oldIdx < 0) return false;
+    final targetIndex = placement == ReorderDropPlacement.before
+        ? cardIndex
+        : cardIndex + 1;
+    return targetIndex != oldIdx && targetIndex != oldIdx + 1;
+  }
+
   Widget _buildBoardCard(
     BuildContext context,
     StudioChangeRequestInfo cr,
@@ -3196,51 +3436,30 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       },
     );
     if (widget.client == null) return targetCard;
+
+    void endCrDrag() {
+      _dragAutoScroll.stopDrag();
+      if (mounted && _draggingCrId != null) {
+        setState(() => _draggingCrId = null);
+      } else {
+        _draggingCrId = null;
+      }
+    }
+
     return Draggable<StudioChangeRequestInfo>(
       data: cr,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
       maxSimultaneousDrags: _draggingSubtaskId == null ? 1 : 0,
-      feedback: Material(
-        color: Colors.transparent,
-        elevation: 6,
-        borderRadius: BorderRadius.circular(8),
-        child: SizedBox(
-          width: 260,
-          child: _buildCrCardBody(context, cr, issueKey, interactive: false),
-        ),
-      ),
+      onDragStarted: () {
+        setState(() => _draggingCrId = cr.id);
+        _dragAutoScroll.startDrag();
+      },
+      onDragCompleted: endCrDrag,
+      onDragEnd: (_) => endCrDrag(),
+      onDraggableCanceled: (_, _) => endCrDrag(),
+      feedback: _buildCrDragFeedback(context, cr, issueKey),
       childWhenDragging: Opacity(opacity: 0.35, child: targetCard),
       child: targetCard,
-    );
-  }
-
-  Widget _buildDropSlot(
-    BuildContext context,
-    StudioBoardColumnInfo col,
-    int insertIndex,
-  ) {
-    final colors = AppColors.of(context);
-    return DragTarget<StudioChangeRequestInfo>(
-      onWillAcceptWithDetails: (_) => widget.client != null,
-      onAcceptWithDetails: (details) =>
-          unawaited(_reorderIntoColumn(details.data, col, insertIndex)),
-      builder: (context, candidateData, _) {
-        final active = candidateData.isNotEmpty;
-        return AnimatedContainer(
-          key: Key('studio-board-slot-${col.id}-$insertIndex'),
-          duration: const Duration(milliseconds: 120),
-          height: active ? 14 : 7,
-          alignment: Alignment.center,
-          child: active
-              ? Container(
-                  height: 3,
-                  decoration: BoxDecoration(
-                    color: colors.info,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                )
-              : null,
-        );
-      },
     );
   }
 
@@ -3255,11 +3474,20 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final colors = AppColors.of(context);
     final dotColor = _dotColorForColumn(colors, col.id);
     final isQuickAdding = _quickAddColumnId == col.id;
+    final allowManualReorder =
+        col.id != 'done' && _sortMode == StudioBoardSortMode.manual;
     return DragTarget<StudioChangeRequestInfo>(
       onWillAcceptWithDetails: (details) =>
           widget.client != null && _columnIdForCr(details.data) != col.id,
-      onAcceptWithDetails: (details) =>
-          unawaited(_onDropToColumn(details.data, col)),
+      onAcceptWithDetails: (details) {
+        if (allowManualReorder) {
+          unawaited(
+            _reorderIntoColumn(details.data, col, items, items.length),
+          );
+        } else {
+          unawaited(_onDropToColumn(details.data, col));
+        }
+      },
       builder: (context, candidateData, _) {
         final isHovered = candidateData.isNotEmpty;
         return AnimatedContainer(
@@ -3322,19 +3550,86 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
                 )
               else ...[
-                for (var idx = 0; idx < items.length; idx++) ...[
-                  if (_sortMode == StudioBoardSortMode.manual)
-                    _buildDropSlot(context, col, idx)
-                  else if (idx > 0)
-                    const SizedBox(height: 8),
-                  _buildBoardCard(
-                    context,
-                    items[idx],
-                    keyMap[items[idx].id] ?? 'KAN-${1 + idx}',
+                for (var idx = 0; idx < items.length; idx++)
+                  if (col.id == 'done')
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: _buildBoardCard(
+                        context,
+                        items[idx],
+                        keyMap[items[idx].id] ?? 'KAN-${1 + idx}',
+                      ),
+                    )
+                  else
+                    ReorderDropTarget<StudioChangeRequestInfo>(
+                      key: Key('studio-board-card-target-${col.id}-$idx'),
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      canAccept: (dragged, placement) => _canAcceptTicketDrop(
+                        dragged,
+                        col,
+                        items,
+                        idx,
+                        placement,
+                      ),
+                      onAccept: (dragged, placement) {
+                        if (allowManualReorder) {
+                          final targetIndex =
+                              placement == ReorderDropPlacement.before
+                              ? idx
+                              : idx + 1;
+                          unawaited(
+                            _reorderIntoColumn(
+                              dragged,
+                              col,
+                              items,
+                              targetIndex,
+                            ),
+                          );
+                        } else if (_columnIdForCr(dragged) != col.id) {
+                          unawaited(_onDropToColumn(dragged, col));
+                        }
+                      },
+                      child: _buildBoardCard(
+                        context,
+                        items[idx],
+                        keyMap[items[idx].id] ?? 'KAN-${1 + idx}',
+                      ),
+                    ),
+                if (widget.client != null && col.id != 'done')
+                  DragTarget<StudioChangeRequestInfo>(
+                    onWillAcceptWithDetails: (details) {
+                      final dragged = details.data;
+                      if (_columnIdForCr(dragged) != col.id) return true;
+                      return allowManualReorder && dragged.id != items.last.id;
+                    },
+                    onAcceptWithDetails: (details) {
+                      if (allowManualReorder) {
+                        unawaited(
+                          _reorderIntoColumn(
+                            details.data,
+                            col,
+                            items,
+                            items.length,
+                          ),
+                        );
+                      } else if (_columnIdForCr(details.data) != col.id) {
+                        unawaited(_onDropToColumn(details.data, col));
+                      }
+                    },
+                    builder: (context, tailCandidates, _) {
+                      final active = tailCandidates.isNotEmpty;
+                      return SizedBox(
+                        key: Key('studio-board-col-tail-${col.id}'),
+                        height: 28,
+                        child: active
+                            ? const Align(
+                                alignment: Alignment.topCenter,
+                                child: ReorderInsertionIndicator(),
+                              )
+                            : null,
+                      );
+                    },
                   ),
-                ],
-                if (_sortMode == StudioBoardSortMode.manual)
-                  _buildDropSlot(context, col, items.length),
               ],
               if (widget.client != null) ...[
                 const SizedBox(height: 6),
@@ -4143,6 +4438,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                           _columnIdForCr(cr) == _columns[i].id,
                                     )
                                     .toList(growable: false),
+                                colId: _columns[i].id,
                               ),
                               keyMap,
                               colWidth,
@@ -4172,35 +4468,40 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       onPointerCancel: _onPanPointerEnd,
                       child: Stack(
                         children: [
-                          Scrollbar(
-                            key: const Key('studio-board-v-scrollbar'),
-                            controller: _boardVerticalCtrl,
-                            thumbVisibility: true,
-                            interactive: true,
-                            notificationPredicate: (n) =>
-                                n.metrics.axis == Axis.vertical,
+                          DragAutoScrollArea(
+                            controller: _dragAutoScroll,
+                            verticalController: _boardVerticalCtrl,
+                            horizontalController: _boardHorizontalCtrl,
                             child: Scrollbar(
-                              key: const Key('studio-board-h-scrollbar'),
-                              controller: _boardHorizontalCtrl,
+                              key: const Key('studio-board-v-scrollbar'),
+                              controller: _boardVerticalCtrl,
                               thumbVisibility: true,
                               interactive: true,
                               notificationPredicate: (n) =>
-                                  n.metrics.axis == Axis.horizontal,
-                              child: SingleChildScrollView(
-                                key: const Key('studio-board-v-scroll'),
-                                controller: _boardVerticalCtrl,
-                                scrollDirection: Axis.vertical,
-                                primary: false,
+                                  n.metrics.axis == Axis.vertical,
+                              child: Scrollbar(
+                                key: const Key('studio-board-h-scrollbar'),
+                                controller: _boardHorizontalCtrl,
+                                thumbVisibility: true,
+                                interactive: true,
+                                notificationPredicate: (n) =>
+                                    n.metrics.axis == Axis.horizontal,
                                 child: SingleChildScrollView(
-                                  key: const Key('studio-board-h-scroll'),
-                                  controller: _boardHorizontalCtrl,
-                                  scrollDirection: Axis.horizontal,
+                                  key: const Key('studio-board-v-scroll'),
+                                  controller: _boardVerticalCtrl,
+                                  scrollDirection: Axis.vertical,
                                   primary: false,
-                                  padding: const EdgeInsets.only(
-                                    right: scrollbarGutter,
-                                    bottom: scrollbarGutter,
+                                  child: SingleChildScrollView(
+                                    key: const Key('studio-board-h-scroll'),
+                                    controller: _boardHorizontalCtrl,
+                                    scrollDirection: Axis.horizontal,
+                                    primary: false,
+                                    padding: const EdgeInsets.only(
+                                      right: scrollbarGutter,
+                                      bottom: scrollbarGutter,
+                                    ),
+                                    child: scaledContent,
                                   ),
-                                  child: scaledContent,
                                 ),
                               ),
                             ),

@@ -939,7 +939,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn simulates_120_ticks_deterministically_and_raycasts() {
+    fn deterministic_simulation_collisions_joints_and_capsule_raycasts() {
         let spec = parse_physics_world(
             r#"{
                 "id": "arena",
@@ -963,19 +963,16 @@ mod tests {
         );
         assert!(a.bodies[0].resting);
         assert!((a.bodies[0].position[1] - 0.5).abs() < 1e-4);
-
         let hit = raycast_physics_world(&spec, [0.0, 5.0, 5.0], [0.0, 0.0, -1.0]).unwrap();
         assert_eq!(hit.body_id, "crate");
         assert!((hit.distance - 4.5).abs() < 1e-3);
         assert_eq!(hit.normal, [0.0, 0.0, 1.0]);
+        assert!(matches!(
+            auto_fit_collider([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0], "capsule"),
+            ColliderShape::Capsule { .. }
+        ));
 
-        let fit = auto_fit_collider([-1.0, 0.0, -1.0], [1.0, 2.0, 1.0], "capsule");
-        assert!(matches!(fit, ColliderShape::Capsule { .. }));
-    }
-
-    #[test]
-    fn resolves_body_collisions_joints_and_layer_masks() {
-        let spec = parse_physics_world(
+        let clash = parse_physics_world(
             r#"{
                 "id": "clash",
                 "gravity": [0.0, 0.0, 0.0],
@@ -999,7 +996,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let res = simulate_physics_ticks(&spec, 30, 1.0 / 60.0);
+        let res = simulate_physics_ticks(&clash, 30, 1.0 / 60.0);
         assert!(res.contacts_resolved > 0);
         assert!(res.bodies[0].velocity[0] < 0.0);
         assert!(res.bodies[1].velocity[0] > 0.0);
@@ -1035,10 +1032,7 @@ mod tests {
         .unwrap();
         let j_res = simulate_physics_ticks(&jointed, 60, 1.0 / 60.0);
         let dist = len3(sub3(j_res.bodies[1].position, j_res.bodies[0].position));
-        assert!(
-            (dist - 2.0).abs() < 0.1,
-            "expected distance ~2.0, got {dist}"
-        );
+        assert!((dist - 2.0).abs() < 0.1, "got {dist}");
 
         let masked = parse_physics_world(
             r#"{
@@ -1053,13 +1047,12 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let m_res = simulate_physics_ticks(&masked, 10, 1.0 / 60.0);
-        assert_eq!(m_res.contacts_resolved, 0);
-    }
+        assert_eq!(
+            simulate_physics_ticks(&masked, 10, 1.0 / 60.0).contacts_resolved,
+            0
+        );
 
-    #[test]
-    fn raycasts_capsule_accurately() {
-        let spec = parse_physics_world(
+        let cap = parse_physics_world(
             r#"{
                 "id": "cap",
                 "bodies": [
@@ -1072,8 +1065,8 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let hit = raycast_physics_world(&spec, [0.0, 1.2, 4.0], [0.0, 0.0, -1.0]).unwrap();
-        assert_eq!(hit.body_id, "hero");
-        assert!((hit.distance - 3.7).abs() < 1e-3);
+        let cap_hit = raycast_physics_world(&cap, [0.0, 1.2, 4.0], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!(cap_hit.body_id, "hero");
+        assert!((cap_hit.distance - 3.7).abs() < 1e-3);
     }
 }

@@ -7,11 +7,29 @@ pub struct Map3dPlacement {
     pub id: String,
     pub asset_rel_path: String,
     pub position: [f64; 3],
+    #[serde(default)]
+    pub rotation_deg: [f64; 3],
+    #[serde(default = "default_unit_scale")]
+    pub scale: [f64; 3],
+    #[serde(default = "default_true")]
+    pub grounded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_clip: Option<String>,
+}
+
+fn default_unit_scale() -> [f64; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Map3dDocument {
     pub id: String,
+    #[serde(default)]
+    pub ground_y: f64,
     #[serde(default)]
     pub placements: Vec<Map3dPlacement>,
     #[serde(default)]

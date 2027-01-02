@@ -1873,30 +1873,7 @@ mod tests {
     use meerai_session::{RequestId, SessionId};
 
     #[test]
-    fn every_host_error_maps_to_a_non_success_status() {
-        let errors = vec![
-            HostError::EmptyPrompt,
-            HostError::InvalidInput("bad".to_string()),
-            HostError::NotRunning,
-            HostError::SessionNotFound(SessionId::new()),
-            HostError::Busy,
-            HostError::StaleRequest(RequestId::new()),
-            HostError::WorkerClosed,
-            HostError::UnsupportedBackend("x".to_string()),
-            HostError::Poisoned,
-        ];
-        for err in errors {
-            let (status, api) = map_host_error(err);
-            assert!(
-                status.is_client_error() || status.is_server_error(),
-                "{status} must not be a success"
-            );
-            assert!(!api.message.is_empty(), "the message must survive");
-        }
-    }
-
-    #[test]
-    fn host_error_statuses_match_their_cause() {
+    fn host_errors_map_to_expected_non_success_http_statuses() {
         let cases = vec![
             (HostError::EmptyPrompt, StatusCode::BAD_REQUEST),
             (
@@ -1918,10 +1895,13 @@ mod tests {
                 StatusCode::CONFLICT,
             ),
             (HostError::WorkerClosed, StatusCode::CONFLICT),
+            (HostError::Poisoned, StatusCode::INTERNAL_SERVER_ERROR),
         ];
         for (err, expected) in cases {
-            let (status, _) = map_host_error(err);
+            let (status, api) = map_host_error(err);
+            assert!(status.is_client_error() || status.is_server_error());
             assert_eq!(status, expected);
+            assert!(!api.message.is_empty());
         }
     }
 }

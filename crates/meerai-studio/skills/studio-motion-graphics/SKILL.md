@@ -18,9 +18,10 @@ Author crisp, choreographed, code-driven motion graphics using `.motion.json`, M
 
 ## Verification
 
-1. Inspect start (`0%`), mid-transition (`35%`), settle (`80%`), and final hold frames for overlap or clipping.
-2. Confirm zero clipped IDs in `/motion/reframe` across `16:9`, `9:16`, and `1:1`, WCAG AA contrast (`>= 4.5:1`), and beat sync (`+/- 1 frame`).
-3. Report exported paths, easing/spring presets used, aspect checks, and any open polish defects.
+1. Run `studio-inspect_motion` to inspect the filmstrip, onion-skin composite, easing ratio, simultaneous entrance groups, unreachable `dotLottie` states, and `16:9` / `9:16` / `1:1` clipping.
+2. Inspect start (`0%`), mid-transition (`35%`), settle (`80%`), and final hold frames for overlap or clipping.
+3. Confirm zero clipped IDs in `/motion/reframe` across `16:9`, `9:16`, and `1:1`, WCAG AA contrast (`>= 4.5:1`), and beat sync (`+/- 1 frame`).
+4. Report exported paths, easing/spring presets used, aspect checks, and any open polish defects.
 
 ## References
 

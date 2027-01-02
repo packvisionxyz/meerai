@@ -1024,29 +1024,30 @@ mod tests {
     use crate::gltf_mesh::{inspect_gaussian_splat, inspect_glb, inspect_obj};
 
     #[test]
-    fn inspects_glb_obj_splat_picks_node_and_renders_6_turntable_pngs() {
+    fn inspects_extracts_and_rasterizes_meshes_splats_and_turntables() {
         let json = br#"{"asset":{"version":"2.0"},"nodes":[{}],"meshes":[{}],"extensionsUsed":["KHR_gaussian_splatting"]}"#;
-        let mut glb = Vec::new();
-        glb.extend_from_slice(b"glTF");
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&(20u32 + json.len() as u32).to_le_bytes());
-        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
-        glb.extend_from_slice(b"JSON");
-        glb.extend_from_slice(json);
-        let summary = inspect_glb(&glb).unwrap();
+        let mut glb_meta = Vec::new();
+        glb_meta.extend_from_slice(b"glTF");
+        glb_meta.extend_from_slice(&2u32.to_le_bytes());
+        glb_meta.extend_from_slice(&(20u32 + json.len() as u32).to_le_bytes());
+        glb_meta.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb_meta.extend_from_slice(b"JSON");
+        glb_meta.extend_from_slice(json);
+        let summary = inspect_glb(&glb_meta).unwrap();
         assert_eq!(summary.node_count, 1);
         assert!(summary.has_gaussian_splatting);
-
-        let obj = inspect_obj("o Hero\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
-        assert_eq!(obj.node_count, 1);
-
+        assert_eq!(
+            inspect_obj("o Hero\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+                .unwrap()
+                .node_count,
+            1
+        );
         let mut spz = vec![0u8; 16];
         spz[8..12].copy_from_slice(&500u32.to_le_bytes());
         assert_eq!(
             inspect_gaussian_splat("spz", &spz).unwrap().splat_count,
             500
         );
-
         let spec = Scene3dSpec {
             id: "hero".to_string(),
             background: [12, 16, 24],
@@ -1058,18 +1059,18 @@ mod tests {
                 color: [64, 128, 255],
             }],
         };
-        let pick = pick_scene3d_node(&spec, CameraOrbit::default(), 64, 64, 32, 32);
-        assert_eq!(pick.node_id.as_deref(), Some("body"));
-
+        assert_eq!(
+            pick_scene3d_node(&spec, CameraOrbit::default(), 64, 64, 32, 32)
+                .node_id
+                .as_deref(),
+            Some("body")
+        );
         let turntable = render_6_angle_turntable_pngs(&spec, 32, 32).unwrap();
         assert_eq!(turntable.len(), 6);
         for (_, png) in turntable {
             assert_eq!(&png[..8], &PNG_SIGNATURE);
         }
-    }
 
-    #[test]
-    fn extracts_obj_and_glb_geometry_and_rasterizes_mesh_turntable() {
         let obj_src = "\
 v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n\
 v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n\
@@ -1091,15 +1092,10 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
             .iter()
             .filter(|p| p[0] != 12 || p[1] != 16 || p[2] != 24)
             .count();
-        assert!(
-            shaded_pixels > 50,
-            "expected visible mesh pixels, got {shaded_pixels}"
-        );
-
-        let turntable =
-            render_mesh_6_angle_turntable_pngs(&geom, [12, 16, 24], "amber", 48, 48).unwrap();
-        assert_eq!(turntable.len(), 6);
-        for (_, png) in turntable {
+        assert!(shaded_pixels > 50, "got {shaded_pixels}");
+        for (_, png) in
+            render_mesh_6_angle_turntable_pngs(&geom, [12, 16, 24], "amber", 48, 48).unwrap()
+        {
             assert_eq!(&png[..8], &PNG_SIGNATURE);
         }
 
@@ -1107,14 +1103,14 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
         for f in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
             bin.extend_from_slice(&f.to_le_bytes());
         }
-        let json = serde_json::json!({
+        let mut json_bytes = serde_json::json!({
             "asset": { "version": "2.0" },
             "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
             "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
             "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
         })
-        .to_string();
-        let mut json_bytes = json.into_bytes();
+        .to_string()
+        .into_bytes();
         while !json_bytes.len().is_multiple_of(4) {
             json_bytes.push(b' ');
         }
@@ -1129,8 +1125,13 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
         glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
         glb.extend_from_slice(b"BIN\0");
         glb.extend_from_slice(&bin);
-        let glb_geom = crate::gltf_mesh::extract_glb_geometry(&glb).unwrap();
-        assert_eq!(glb_geom.triangles.len(), 1);
+        assert_eq!(
+            crate::gltf_mesh::extract_glb_geometry(&glb)
+                .unwrap()
+                .triangles
+                .len(),
+            1
+        );
 
         let health = crate::gltf_mesh::analyze_obj_geometry_health(obj_src).unwrap();
         assert!(health.pass);
@@ -1178,21 +1179,24 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
             64,
             64,
         );
-        let red_px = beauty
-            .rgba8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[0] > p[1].saturating_add(60))
-            .count();
-        let clay_red_px = clay
-            .rgba8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[0] > p[1].saturating_add(60))
-            .count();
-        assert!(red_px > 100, "expected red PBR pixels, got {red_px}");
-        assert_eq!(clay_red_px, 0);
+        assert!(
+            beauty
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > p[1].saturating_add(60))
+                .count()
+                > 100
+        );
+        assert_eq!(
+            clay.rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > p[1].saturating_add(60))
+                .count(),
+            0
+        );
     }
 }

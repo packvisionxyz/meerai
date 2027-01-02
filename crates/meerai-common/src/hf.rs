@@ -1676,7 +1676,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_hf_progress_handles_file_count_and_spaced_byte_units() {
+    fn hf_progress_companions_mlx_cache_and_tree_classification() {
         let fetching = vec!["Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]".to_string()];
         let parsed = parse_hf_progress_from_logs(&fetching).expect("fetching progress");
         assert_eq!(parsed.percent, None);
@@ -1696,27 +1696,23 @@ mod tests {
         assert_eq!(byte_progress.speed.as_deref(), Some("120.5MB/s"));
         assert_eq!(byte_progress.eta.as_deref(), Some("00:48"));
         assert_eq!(byte_progress.current_file.as_deref(), Some("model.gguf"));
-    }
 
-    #[test]
-    fn dflash_companion_attaches_as_draft_instead_of_second_model() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "meerai_common_hf_draft_{}_{}",
+        let tmp_root = std::env::temp_dir().join(format!(
+            "meerai_hf_test_{}_{}",
             std::process::id(),
-            nanos
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
-        std::fs::create_dir_all(&dir).expect("create tempdir");
-        let model_file = dir.join("Muse-Glimmer-1.5-30B-Ora-3.1bpw.gguf");
-        let draft_file = dir.join("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf");
-        std::fs::write(&model_file, vec![1u8; 1024]).expect("write model");
-        std::fs::write(&draft_file, vec![2u8; 512]).expect("write draft");
-
+        let draft_dir = tmp_root.join("draft");
+        std::fs::create_dir_all(&draft_dir).unwrap();
+        let model_file = draft_dir.join("Muse-Glimmer-1.5-30B-Ora-3.1bpw.gguf");
+        let draft_file = draft_dir.join("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf");
+        std::fs::write(&model_file, vec![1u8; 1024]).unwrap();
+        std::fs::write(&draft_file, vec![2u8; 512]).unwrap();
         let repo_id = "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF";
-        let models = discover_models_in_dir(&dir, repo_id, HfModelSource::LocalDir);
+        let models = discover_models_in_dir(&draft_dir, repo_id, HfModelSource::LocalDir);
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, repo_id);
         assert_eq!(models[0].model_path, model_file.display().to_string());
@@ -1725,8 +1721,7 @@ mod tests {
             Some(draft_file.display().to_string()).as_deref()
         );
         assert_eq!(models[0].size_bytes, 1536);
-
-        let detected = detect_downloaded_gguf_files(&dir, repo_id, &[]);
+        let detected = detect_downloaded_gguf_files(&draft_dir, repo_id, &[]);
         assert_eq!(
             detected.model.as_deref(),
             Some(model_file.display().to_string()).as_deref()
@@ -1735,32 +1730,16 @@ mod tests {
             detected.draft.as_deref(),
             Some(draft_file.display().to_string()).as_deref()
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
-    fn mlx_safetensors_discovery_handles_local_and_hub_cache() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "meerai_common_hf_mlx_{}_{}",
-            std::process::id(),
-            nanos
-        ));
-        let local_dir = root.join("local");
-        let hub_non_mlx = root.join("hub_non_mlx");
-        std::fs::create_dir_all(&local_dir).expect("create local dir");
-        std::fs::create_dir_all(&hub_non_mlx).expect("create hub dir");
-
-        std::fs::write(local_dir.join("config.json"), b"{}").expect("write cfg");
-        std::fs::write(local_dir.join("model.safetensors"), vec![0u8; 256]).expect("write st");
-        std::fs::write(local_dir.join(HF_METADATA_FILE_NAME), b"{}").expect("write meta");
-
-        std::fs::write(hub_non_mlx.join("config.json"), b"{}").expect("write hub cfg");
-        std::fs::write(hub_non_mlx.join("model.safetensors"), vec![0u8; 256]).expect("write st");
-
+        let local_dir = tmp_root.join("local");
+        let hub_non_mlx = tmp_root.join("hub_non_mlx");
+        std::fs::create_dir_all(&local_dir).unwrap();
+        std::fs::create_dir_all(&hub_non_mlx).unwrap();
+        std::fs::write(local_dir.join("config.json"), b"{}").unwrap();
+        std::fs::write(local_dir.join("model.safetensors"), vec![0u8; 256]).unwrap();
+        std::fs::write(local_dir.join(HF_METADATA_FILE_NAME), b"{}").unwrap();
+        std::fs::write(hub_non_mlx.join("config.json"), b"{}").unwrap();
+        std::fs::write(hub_non_mlx.join("model.safetensors"), vec![0u8; 256]).unwrap();
         let local_models = discover_models_in_dir(
             &local_dir,
             "mlx-community/Qwen3-8B-4bit",
@@ -1772,22 +1751,18 @@ mod tests {
         assert_eq!(local_models[0].model_path, local_dir.display().to_string());
         assert!(local_models[0].ollama_ref.is_empty());
         assert_eq!(local_models[0].size_bytes, 258);
-
-        let hub_ignored = discover_models_in_dir(
-            &hub_non_mlx,
-            "org/standard-transformers",
-            HfModelSource::HubCache,
+        assert!(
+            discover_models_in_dir(
+                &hub_non_mlx,
+                "org/standard-transformers",
+                HfModelSource::HubCache,
+            )
+            .is_empty()
         );
-        assert!(hub_ignored.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
-    }
 
-    #[test]
-    fn classify_hf_repo_tree_groups_splits_mmproj_mlx_and_fit() {
         use crate::system_probe::{
             FitAssessment, LocalModelBackend, LocalRuntimeAvailability, SystemHardwareProfile,
         };
-
         let hw = SystemHardwareProfile {
             os: "macos".to_string(),
             arch: "aarch64".to_string(),
@@ -1807,20 +1782,18 @@ mod tests {
             preferred_backend: LocalModelBackend::Mlx,
             notes: Vec::new(),
         };
-
         let gb = 1024u64 * 1024 * 1024;
-        let gguf_entries = vec![
-            ("Model-Q4_K_M-00001-of-00002.gguf".to_string(), 6 * gb),
-            ("Model-Q4_K_M-00002-of-00002.gguf".to_string(), 5 * gb),
-            ("Model-Q8_0.gguf".to_string(), 24 * gb),
-            ("mmproj-Model-F16.gguf".to_string(), gb),
-            ("draft/eagle3-draft.gguf".to_string(), gb / 2),
-        ];
         let gguf = classify_hf_repo_tree(
             "org/Model-GGUF",
             "main",
             false,
-            &gguf_entries,
+            &[
+                ("Model-Q4_K_M-00001-of-00002.gguf".to_string(), 6 * gb),
+                ("Model-Q4_K_M-00002-of-00002.gguf".to_string(), 5 * gb),
+                ("Model-Q8_0.gguf".to_string(), 24 * gb),
+                ("mmproj-Model-F16.gguf".to_string(), gb),
+                ("draft/eagle3-draft.gguf".to_string(), gb / 2),
+            ],
             Some(32768),
             false,
             Some(&hw),
@@ -1832,7 +1805,7 @@ mod tests {
             .gguf_variants
             .iter()
             .find(|v| v.quant.as_deref() == Some("Q4_K_M"))
-            .expect("Q4_K_M variant");
+            .unwrap();
         assert_eq!(q4.split_count, 2);
         assert_eq!(q4.total_bytes, 11 * gb);
         assert_eq!(q4.fit, FitAssessment::Comfortable);
@@ -1841,7 +1814,7 @@ mod tests {
             .gguf_variants
             .iter()
             .find(|v| v.quant.as_deref() == Some("Q8_0"))
-            .expect("Q8_0 variant");
+            .unwrap();
         assert_eq!(q8.fit, FitAssessment::TooLarge);
         assert_eq!(gguf.mmproj_files.len(), 1);
         assert_eq!(gguf.mmproj_files[0].precision.as_deref(), Some("F16"));
@@ -1849,15 +1822,14 @@ mod tests {
         assert_eq!(gguf.recommended_ctx_sizes, vec![8192, 16384, 32768]);
         assert_eq!(gguf.recommended_backend, Some(LocalModelBackend::LlamaCpp));
 
-        let mlx_entries = vec![
-            ("config.json".to_string(), 2048),
-            ("model.safetensors".to_string(), 4 * gb),
-        ];
         let mlx = classify_hf_repo_tree(
             "mlx-community/Qwen3-8B-4bit",
             "main",
             true,
-            &mlx_entries,
+            &[
+                ("config.json".to_string(), 2048),
+                ("model.safetensors".to_string(), 4 * gb),
+            ],
             Some(40960),
             true,
             Some(&hw),
@@ -1868,5 +1840,6 @@ mod tests {
         assert_eq!(mlx.recommended_backend, Some(LocalModelBackend::Mlx));
         assert!(mlx.gated);
         assert_eq!(mlx.recommended_ctx_sizes, vec![8192, 16384, 32768, 40960]);
+        let _ = std::fs::remove_dir_all(&tmp_root);
     }
 }

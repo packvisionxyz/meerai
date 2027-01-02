@@ -576,7 +576,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_tui_command_is_listed_once_and_dispatched() {
+    fn command_table_is_listed_once_dispatched_and_consistent() {
         let listed: Vec<&str> = slash_commands_for_tui()
             .into_iter()
             .map(|spec| spec.name)
@@ -598,10 +598,7 @@ mod tests {
             !listed.contains(&"/settings"),
             "/settings is a web-only command"
         );
-    }
 
-    #[test]
-    fn command_table_flags_are_consistent() {
         for spec in meerai_commands::COMMANDS {
             assert!(
                 spec.name.starts_with('/'),

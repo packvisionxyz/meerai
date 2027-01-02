@@ -1246,8 +1246,8 @@ mod tests {
         });
         TestWorker { session_id, cmd_rx }
     }
-    #[test]
-    fn cumulative_metrics_carry_cache_read_and_write_tokens() {
+    #[tokio::test]
+    async fn cumulative_metrics_and_submit_prompt_preserve_display_text() {
         let usage = Usage {
             prompt_tokens: Some(200),
             completion_tokens: Some(20),
@@ -1259,9 +1259,7 @@ mod tests {
         assert_eq!(metrics.session_prompt_tokens, 200);
         assert_eq!(metrics.session_cached_tokens, 150);
         assert_eq!(metrics.session_cache_creation_tokens, 40);
-    }
-    #[tokio::test]
-    async fn submit_prompt_keeps_display_text_and_sends_the_clean_prompt() {
+
         let registry = SessionRegistry::new();
         let mut worker = open_test_session(&registry, "ses-display", None, Vec::new());
         registry

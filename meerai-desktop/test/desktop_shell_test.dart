@@ -474,7 +474,7 @@ void main() {
   );
 
   testWidgets(
-    'renders workspace immediately while backend is offline and enables send once running',
+    'offline boot renders immediately, Open IDE respects detection, and shell preserves drafts',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1200, 780));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -508,6 +508,7 @@ void main() {
 
       final requestedTab = ValueNotifier<int>(0);
       final activeMode = ValueNotifier<DesktopAppMode>(DesktopAppMode.agent);
+      final draftStore = ComposerDraftStore();
 
       addTearDown(() async {
         requestedTab.dispose();
@@ -592,65 +593,17 @@ void main() {
         'Draft while connecting',
       ]);
       expect(find.textContaining('failed (400)'), findsNothing);
-    },
-  );
-
-  testWidgets(
-    'Open IDE button in top bar disables when none detected and opens when installed',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1200, 780));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-
-      late Directory tempDir;
-      late DaemonController controller;
-      await tester.runAsync(() async {
-        tempDir = await Directory.systemTemp.createTemp('meerai_shell_ide_');
-        final paths = MeeraiPaths(
-          configDir: '${tempDir.path}/config/meerai',
-          dataDir: '${tempDir.path}/data/meerai',
-        );
-        final api = FakeDaemonApiClient()
-          ..health = const HealthInfo(
-            status: 'ok',
-            port: 29911,
-            exposure: 'local_only',
-            hubEnabled: true,
-          )
-          ..pendingCount = 0;
-        controller = DaemonController(
-          paths: paths,
-          apiClient: api,
-          secretStore: FakeSecretStore(),
-          lockReader: FakeDaemonLockReader()
-            ..nextLock = const DaemonLockInfo(
-              pid: 99,
-              port: 29911,
-              startedAtMs: 1,
-            ),
-          processStarter: FakeProcessStarter(),
-          binaryResolver: () async => '/usr/local/bin/meerai',
-          healthPollInterval: const Duration(milliseconds: 5),
-        );
-        await controller.initialize();
-      });
-      final requestedTab = ValueNotifier<int>(0);
-      addTearDown(() async {
-        requestedTab.dispose();
-        await tester.runAsync(() async {
-          controller.dispose();
-          if (await tempDir.exists()) {
-            await tempDir.delete(recursive: true);
-          }
-        });
-      });
 
       final emptyLauncher = IdeLauncher(
         initialInstalled: const <InstalledIde>[],
       );
       addTearDown(emptyLauncher.dispose);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.pumpWidget(
         MaterialApp(
+          key: const ValueKey('ide-empty-app'),
           theme: buildAppTheme(Brightness.dark),
           home: MeeraiShell(
             controller: controller,
@@ -692,88 +645,18 @@ void main() {
       );
       addTearDown(singleLauncher.dispose);
 
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildAppTheme(Brightness.dark),
-          home: MeeraiShell(
-            controller: controller,
-            requestedTabIndex: requestedTab,
-            ideLauncher: singleLauncher,
-            agentClientFactory: (t) => FakeAgentApiClient(target: t),
-            hubClientFactory: (t) => FakeHubApiClient(target: t),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      await tester.tap(find.byKey(const Key('shell-open-ide-button')));
-      await tester.pump();
-      expect(launched, hasLength(1));
-      expect(launched.first.$1, '/usr/bin/code');
-    },
-  );
-
-  testWidgets(
-    'MeeraiShell preserves independent drafts across Agent, Hub, and Studio modes',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(1200, 780));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-
-      final draftStore = ComposerDraftStore();
-      late Directory tempDir;
-      late DaemonController controller;
-      await tester.runAsync(() async {
-        tempDir = await Directory.systemTemp.createTemp('meerai_shell_draft_');
-        final paths = MeeraiPaths(
-          configDir: '${tempDir.path}/config/meerai',
-          dataDir: '${tempDir.path}/data/meerai',
-        );
-        final api = FakeDaemonApiClient()
-          ..health = const HealthInfo(
-            status: 'ok',
-            port: 29912,
-            exposure: 'local_only',
-            hubEnabled: true,
-          )
-          ..pendingCount = 0;
-        controller = DaemonController(
-          paths: paths,
-          apiClient: api,
-          secretStore: FakeSecretStore(),
-          lockReader: FakeDaemonLockReader()
-            ..nextLock = const DaemonLockInfo(
-              pid: 100,
-              port: 29912,
-              startedAtMs: 1,
-            ),
-          processStarter: FakeProcessStarter(),
-          binaryResolver: () async => '/usr/local/bin/meerai',
-          healthPollInterval: const Duration(milliseconds: 5),
-        );
-        await controller.initialize();
-      });
-      final requestedTab = ValueNotifier<int>(0);
-      final activeMode = ValueNotifier<DesktopAppMode>(DesktopAppMode.agent);
-      addTearDown(() async {
-        requestedTab.dispose();
-        activeMode.dispose();
-        await tester.runAsync(() async {
-          controller.dispose();
-          if (await tempDir.exists()) {
-            await tempDir.delete(recursive: true);
-          }
-        });
-      });
-
-      await tester.pumpWidget(
-        MaterialApp(
+          key: const ValueKey('ide-single-app'),
           theme: buildAppTheme(Brightness.dark),
           home: MeeraiShell(
             controller: controller,
             requestedTabIndex: requestedTab,
             activeMode: activeMode,
             draftStore: draftStore,
+            ideLauncher: singleLauncher,
             agentClientFactory: (t) => FakeAgentApiClient(target: t),
             hubClientFactory: (t) => FakeHubApiClient(target: t)
               ..workspaces.add(
@@ -806,6 +689,11 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.tap(find.byKey(const Key('shell-open-ide-button')));
+      await tester.pump();
+      expect(launched, hasLength(1));
+      expect(launched.first.$1, '/usr/bin/code');
 
       await tester.enterText(
         find.byKey(const Key('agent-composer-input')),
@@ -851,8 +739,48 @@ void main() {
   );
 
   testWidgets(
-    'notifications dialog updates live and shows concrete review item summaries',
+    'notifications dialog updates live and AttentionNotifier notifies modes independently',
     (tester) async {
+      final service = _FakeNotificationService();
+      final opened = <DesktopAppMode>[];
+      final notifier = AttentionNotifier(
+        service: service,
+        onOpenMode: opened.add,
+        initiallyFocused: false,
+      );
+
+      notifier.updateModePending(
+        DesktopAppMode.agent,
+        1,
+        detail: 'Approve: shell-run',
+      );
+      notifier.updateModePending(
+        DesktopAppMode.studio,
+        1,
+        detail: 'PRJ-7 · Fix lighting pass',
+      );
+      notifier.updatePendingCount(2);
+      notifier.updateModePending(DesktopAppMode.studio, 1);
+
+      expect(service.shown, [
+        ('Meerai Agent', 'Approve: shell-run'),
+        ('Meerai Studio', 'PRJ-7 · Fix lighting pass'),
+        ('Meerai Hub', '2 Hub items need your attention.'),
+      ]);
+
+      for (final tap in service.taps) {
+        tap?.call();
+      }
+      expect(opened, [
+        DesktopAppMode.agent,
+        DesktopAppMode.studio,
+        DesktopAppMode.hub,
+      ]);
+
+      notifier.setWindowFocused(true);
+      notifier.updateModePending(DesktopAppMode.studio, 2);
+      expect(service.shown, hasLength(3));
+
       late Directory tempDir;
       late DaemonController controller;
       late FakeDaemonApiClient api;
@@ -966,51 +894,6 @@ void main() {
       expect(find.text('All caught up'), findsOneWidget);
       expect(find.text('PRJ-7 · Fix lighting pass'), findsNothing);
       expect(find.text('Helper · Run tests'), findsNothing);
-    },
-  );
-
-  test(
-    'AttentionNotifier notifies Agent, Hub, and Studio independently when unfocused',
-    () {
-      final service = _FakeNotificationService();
-      final opened = <DesktopAppMode>[];
-      final notifier = AttentionNotifier(
-        service: service,
-        onOpenMode: opened.add,
-        initiallyFocused: false,
-      );
-
-      notifier.updateModePending(
-        DesktopAppMode.agent,
-        1,
-        detail: 'Approve: shell-run',
-      );
-      notifier.updateModePending(
-        DesktopAppMode.studio,
-        1,
-        detail: 'PRJ-7 · Fix lighting pass',
-      );
-      notifier.updatePendingCount(2);
-      notifier.updateModePending(DesktopAppMode.studio, 1);
-
-      expect(service.shown, [
-        ('Meerai Agent', 'Approve: shell-run'),
-        ('Meerai Studio', 'PRJ-7 · Fix lighting pass'),
-        ('Meerai Hub', '2 Hub items need your attention.'),
-      ]);
-
-      for (final tap in service.taps) {
-        tap?.call();
-      }
-      expect(opened, [
-        DesktopAppMode.agent,
-        DesktopAppMode.studio,
-        DesktopAppMode.hub,
-      ]);
-
-      notifier.setWindowFocused(true);
-      notifier.updateModePending(DesktopAppMode.studio, 2);
-      expect(service.shown, hasLength(3));
     },
   );
 }

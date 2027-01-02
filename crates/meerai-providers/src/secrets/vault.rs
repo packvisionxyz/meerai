@@ -770,11 +770,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn wireguard_rejects_a_wrong_passphrase_tampering_and_missing_key_metadata() {
+    fn vault_passphrase_mode_wireguard_tamper_and_mcp_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("vault.db")).unwrap();
         let vault =
             VaultSecretStore::with_passphrase(store.clone(), Zeroizing::new("passphrase".into()));
+        vault.set_key("openai", "sk-test").unwrap();
+        assert_eq!(
+            VaultSecretStore::stored_mode(&store).unwrap(),
+            VaultMode::Passphrase
+        );
+        assert_eq!(
+            VaultSecretStore::stored_mode(&Store::open(dir.path().join("empty.db")).unwrap())
+                .unwrap(),
+            VaultMode::Uninitialized
+        );
+
         vault
             .save_wireguard_config(b"private-fixture", false)
             .unwrap();
@@ -805,36 +816,11 @@ pub(crate) mod tests {
             .unwrap();
         assert!(vault.save_wireguard_config(b"new", true).is_err());
         assert!(vault.set_key("openai", "new-key").is_err());
-    }
 
-    #[test]
-    fn passphrase_vault_reports_its_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("vault.db")).unwrap();
-        let vault = VaultSecretStore::with_passphrase(
-            store.clone(),
-            Zeroizing::new("test passphrase".to_string()),
-        );
-        vault.set_key("openai", "sk-test").unwrap();
-        assert_eq!(
-            VaultSecretStore::stored_mode(&store).unwrap(),
-            VaultMode::Passphrase
-        );
-        assert_eq!(
-            VaultSecretStore::stored_mode(&Store::open(dir.path().join("empty.db")).unwrap())
-                .unwrap(),
-            VaultMode::Uninitialized
-        );
-    }
-
-    #[test]
-    fn mcp_credentials_round_trip_encrypted_and_hide_from_providers() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path().join("vault.db")).unwrap();
-        let vault =
-            VaultSecretStore::with_keychain(store.clone(), Box::new(MemoryKeychain::default()));
-        vault.set_key("openai", "sk-test").unwrap();
-
+        let kc_store = Store::open(dir.path().join("mcp_vault.db")).unwrap();
+        let kc_vault =
+            VaultSecretStore::with_keychain(kc_store.clone(), Box::new(MemoryKeychain::default()));
+        kc_vault.set_key("openai", "sk-test").unwrap();
         let bearer = McpCredential::Bearer {
             token: "bearer-123".to_string(),
         };
@@ -849,18 +835,16 @@ pub(crate) mod tests {
             token_endpoint: Some("https://auth.example.com/token".to_string()),
             scopes: vec!["read".to_string()],
         };
-
-        vault
+        kc_vault
             .write_credential("hub:mcp:ws1:linear", &Credential::Mcp(bearer.clone()))
             .unwrap();
-        vault
+        kc_vault
             .write_credential("hub:mcp:ws1:github", &Credential::Mcp(env_cred.clone()))
             .unwrap();
-        vault
+        kc_vault
             .write_credential("hub:mcp:ws1:notion", &Credential::Mcp(oauth_cred.clone()))
             .unwrap();
-
-        let kind: String = store
+        let kind: String = kc_store
             .read(|conn| {
                 conn.query_row(
                     "SELECT kind FROM vault_secrets WHERE provider_id = 'hub:mcp:ws1:linear'",
@@ -871,23 +855,26 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(kind, "mcp");
-        assert_eq!(vault.list_providers().unwrap(), vec!["openai".to_string()]);
         assert_eq!(
-            vault
+            kc_vault.list_providers().unwrap(),
+            vec!["openai".to_string()]
+        );
+        assert_eq!(
+            kc_vault
                 .read_credential("hub:mcp:ws1:linear")
                 .unwrap()
                 .and_then(|c| c.mcp().cloned()),
             Some(bearer)
         );
         assert_eq!(
-            vault
+            kc_vault
                 .read_credential("hub:mcp:ws1:github")
                 .unwrap()
                 .and_then(|c| c.mcp().cloned()),
             Some(env_cred)
         );
         assert_eq!(
-            vault
+            kc_vault
                 .read_credential("hub:mcp:ws1:notion")
                 .unwrap()
                 .and_then(|c| c.mcp().cloned()),

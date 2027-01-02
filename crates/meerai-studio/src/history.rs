@@ -1061,11 +1061,12 @@ mod tests {
             total_cost_usd: 1.25,
             created_at_ms: 1_700_000_000_000,
             updated_at_ms: 1_700_000_060_000,
+            completed_at_ms: Some(1_700_000_000_000),
         }
     }
 
-    #[test]
-    fn render_summary_redacts_caps_and_is_deterministic() {
+    #[tokio::test]
+    async fn history_redacts_summaries_prunes_routine_logs_and_searches() {
         let fake_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890";
         let cr = sample_cr("PRO-12", fake_secret);
         let long_note = "A".repeat(4000);
@@ -1109,8 +1110,7 @@ mod tests {
             decisions_and_errors: &decisions,
         };
         let first = render_ticket_history_summary(&input);
-        let second = render_ticket_history_summary(&input);
-        assert_eq!(first, second);
+        assert_eq!(first, render_ticket_history_summary(&input));
         assert!(first.len() <= MAX_HISTORY_SUMMARY_BYTES);
         assert!(!first.contains(fake_secret));
         let dec_section = first
@@ -1120,8 +1120,10 @@ mod tests {
             .split("## Ticket history")
             .next()
             .unwrap();
-        let bullet_count = dec_section.lines().filter(|l| l.starts_with("- `")).count();
-        assert_eq!(bullet_count, MAX_DECISIONS_AND_ERRORS);
+        assert_eq!(
+            dec_section.lines().filter(|l| l.starts_with("- `")).count(),
+            MAX_DECISIONS_AND_ERRORS
+        );
         assert!(dec_section.contains("entry-64"));
         assert!(!dec_section.contains("entry-00"));
         assert!(
@@ -1130,10 +1132,7 @@ mod tests {
                 .filter(|l| l.starts_with("- `"))
                 .all(|l| l.chars().count() < 600)
         );
-    }
 
-    #[test]
-    fn retention_prunes_only_old_routine_logs_with_summary() {
         let (dir, engine) = test_engine();
         let proj = engine
             .create_project(CreateStudioProjectInput {
@@ -1149,7 +1148,6 @@ mod tests {
         engine
             .update_project_log_retention(&proj.id, Some(7))
             .unwrap();
-
         let make_cr = |title: &str, status: StudioChangeRequestStatus| {
             let cr = engine
                 .create_change_request(
@@ -1172,7 +1170,6 @@ mod tests {
                 )
                 .unwrap()
         };
-
         let cr_with_sum = make_cr("Applied With Summary", StudioChangeRequestStatus::Applied);
         engine
             .write_ticket_history_summary(&proj.id, &cr_with_sum.id)
@@ -1182,7 +1179,6 @@ mod tests {
             StudioChangeRequestStatus::Applied,
         );
         let cr_active = make_cr("In Progress Ticket", StudioChangeRequestStatus::InProgress);
-
         let old_ts = (now_millis() as i64) - 10 * MS_PER_DAY;
         let store = engine.store().studio();
         for (cr_id, level, msg) in [
@@ -1207,10 +1203,7 @@ mod tests {
                 })
                 .unwrap();
         }
-
-        let deleted = engine.prune_project_logs(&proj.id).unwrap();
-        assert_eq!(deleted, 2);
-
+        assert_eq!(engine.prune_project_logs(&proj.id).unwrap(), 2);
         let remaining_with_sum: Vec<String> = engine
             .list_cr_logs(&proj.id, &cr_with_sum.id, None, None)
             .unwrap()
@@ -1227,38 +1220,23 @@ mod tests {
                 "Status changed: planned -> applied"
             ]
         );
-        let remaining_no_sum: Vec<String> = engine
-            .list_cr_logs(&proj.id, &cr_no_sum.id, None, None)
-            .unwrap()
-            .entries
-            .into_iter()
-            .map(|e| e.message)
-            .collect();
-        assert!(remaining_no_sum.iter().any(|m| m == "keep-no-summary"));
-        let remaining_active: Vec<String> = engine
-            .list_cr_logs(&proj.id, &cr_active.id, None, None)
-            .unwrap()
-            .entries
-            .into_iter()
-            .map(|e| e.message)
-            .collect();
-        assert!(remaining_active.iter().any(|m| m == "keep-in-progress"));
-    }
+        assert!(
+            engine
+                .list_cr_logs(&proj.id, &cr_no_sum.id, None, None)
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| e.message == "keep-no-summary")
+        );
+        assert!(
+            engine
+                .list_cr_logs(&proj.id, &cr_active.id, None, None)
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| e.message == "keep-in-progress")
+        );
 
-    #[tokio::test]
-    async fn history_search_and_readonly_worker_tools() {
-        let (dir, engine) = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "SearchProj".to_string(),
-                root_path: dir.path().join("proj"),
-                template_id: "dev".to_string(),
-                studio_kind: Some(StudioKind::Dev),
-                modules: Some(vec![StudioModule::Dev]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
         let cr_a = engine
             .create_change_request(
                 &proj.id,
@@ -1283,7 +1261,6 @@ mod tests {
         engine
             .write_ticket_history_summary(&proj.id, &cr_a.id)
             .unwrap();
-
         let cr_b = engine
             .create_change_request(
                 &proj.id,
@@ -1308,7 +1285,6 @@ mod tests {
             "dev",
             "Noisy zenithblue info message",
         );
-
         let operator_hits = engine
             .search_history(&proj.id, "zenithblue", None, None, 20, false)
             .unwrap();
@@ -1323,35 +1299,32 @@ mod tests {
                 .any(|h| h.source == StudioHistoryHitSource::Log
                     && h.level.as_deref() == Some("info"))
         );
-
         let ro_ts = crate::toolset::StudioToolset::new(engine.clone(), &proj.id)
             .with_role_id("critic-qa")
             .with_read_only(true);
         let defs = ro_ts.definition();
         assert!(defs.iter().any(|d| d.name == "studio-search_history"));
         assert!(defs.iter().any(|d| d.name == "studio-get_history"));
-
-        let out = ro_ts
+        let ToolOutput::Text(text) = ro_ts
             .invoke("studio-search_history", r#"{"query":"zenithblue"}"#)
             .await
-            .unwrap();
-        let ToolOutput::Text(text) = out else {
-            panic!("expected tool text, got {out:?}");
+            .unwrap()
+        else {
+            panic!("expected tool text");
         };
         assert!(text.contains("<dataSource:ticket-history>"));
         assert!(text.contains("Kept zenithblue decision note"));
         assert!(text.contains(&cr_a.issue_key));
         assert!(!text.contains("Noisy zenithblue info message"));
-
-        let doc_out = ro_ts
+        let ToolOutput::Text(doc_text) = ro_ts
             .invoke(
                 "studio-get_history",
                 &serde_json::json!({ "issue_key": cr_a.issue_key }).to_string(),
             )
             .await
-            .unwrap();
-        let ToolOutput::Text(doc_text) = doc_out else {
-            panic!("expected doc text, got {doc_out:?}");
+            .unwrap()
+        else {
+            panic!("expected doc text");
         };
         assert!(doc_text.contains("<dataSource:ticket-history>"));
         assert!(doc_text.contains("Approved zenithblue ramp"));

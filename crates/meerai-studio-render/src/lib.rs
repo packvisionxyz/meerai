@@ -3,12 +3,16 @@ pub mod gltf_mesh;
 pub mod raster;
 pub mod shader;
 
-pub use glb_writer::{PbrMaterialSpec, ProceduralMesh};
+pub use glb_writer::{
+    PbrMaterialSpec, ProceduralMesh, ProceduralMotionPreset, RigAnimationClipSpec, RigBoneKeyframe,
+    RigBoneSpec, RigMotionCurve, RigPartSpec, RigPrimitiveShape, RiggedGlbSpec,
+    build_rigged_glb_bytes,
+};
 pub use gltf_mesh::{
-    GaussianSplatFormat, GaussianSplatSummary, GltfComponentType, Mesh3dSummary, MeshFormat,
-    MeshGeometry, MeshGeometryHealth, MeshTriangle, RenderError, analyze_glb_geometry_health,
-    analyze_obj_geometry_health, extract_glb_geometry, extract_obj_geometry,
-    inspect_gaussian_splat, inspect_glb, inspect_obj,
+    GaussianSplatFormat, GaussianSplatSummary, GlbClipDiagnostic, GltfComponentType, Mesh3dSummary,
+    MeshFormat, MeshGeometry, MeshGeometryHealth, MeshRigHealth, MeshTriangle, RenderError,
+    analyze_glb_geometry_health, analyze_glb_rig_health, analyze_obj_geometry_health,
+    extract_glb_geometry, extract_obj_geometry, inspect_gaussian_splat, inspect_glb, inspect_obj,
 };
 pub use raster::{
     CameraOrbit, RaycastPickResult, RenderColorway, RenderPassMode, Scene3dFrame, Scene3dNode,

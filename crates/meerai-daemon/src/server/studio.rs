@@ -5896,6 +5896,7 @@ fn map_change_request_with_subtasks(
         total_cost_usd: cr.total_cost_usd,
         created_at_ms: cr.created_at_ms,
         updated_at_ms: cr.updated_at_ms,
+        completed_at_ms: cr.completed_at_ms,
     }
 }
 
@@ -6845,7 +6846,11 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(catalog.presets.len(), 41);
+        assert_eq!(
+            catalog.presets.len(),
+            meerai_studio::built_in_mcp_presets().len()
+        );
+        assert!(catalog.presets.len() >= 43);
         assert!(catalog.presets.iter().all(|p| !p.enabled));
 
         let workers: StudioWorkersResponse = client

@@ -246,6 +246,7 @@ pub(crate) async fn run_daemon_start(
             agent_registry.shutdown_all().await;
             hub.registry.shutdown_all().await;
             hub.engine.shutdown_wait().await;
+            studio.engine.begin_shutdown();
             studio.registry.shutdown_all().await;
             studio.engine.shutdown_wait().await;
             return Err(err);
@@ -291,6 +292,7 @@ pub(crate) async fn run_daemon_start(
     agent_registry.shutdown_all().await;
     hub.registry.shutdown_all().await;
     hub.engine.shutdown_wait().await;
+    studio.engine.begin_shutdown();
     studio.registry.shutdown_all().await;
     studio.engine.shutdown_wait().await;
     drop(hub);

@@ -241,7 +241,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redirect_uri_uses_the_bound_port() {
+    fn redirect_uri_and_callback_input_parse_correctly() {
         assert_eq!(
             callback_redirect_uri(1455),
             "http://127.0.0.1:1455/auth/callback"
@@ -250,10 +250,6 @@ mod tests {
             callback_redirect_uri(51234),
             "http://127.0.0.1:51234/auth/callback"
         );
-    }
-
-    #[test]
-    fn parses_a_full_redirect_url() {
         let parsed = parse_callback_input(
             "http://127.0.0.1:1455/auth/callback?code=abc123&state=xyz&client_id=oaiapp_9",
         )

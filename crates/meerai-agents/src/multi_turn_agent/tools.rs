@@ -10,14 +10,19 @@ use std::sync::atomic::AtomicU64;
 const FAILURE_WINDOW_LEN: usize = 16;
 pub(super) const LOOP_RESUME_BUSY: &str =
     "Wait for the current turn to end before resuming the loop.";
-pub(super) const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
+pub(super) const DYNAMIC_POLLING_TOOLS: [&str; 7] = [
     "loop-status",
     "hub-observe",
     "hub-follow",
     "lsp-get_diagnostics",
+    "studio-check_worker",
+    "studio-list_board",
+    "studio-list_services",
 ];
-const BATCH_CYCLE_WINDOW: usize = 12;
-const PAGINATED_READ_NOVEL_CHUNKS: usize = 4;
+const BATCH_CYCLE_WINDOW: usize = 16;
+const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x100000001b3;
+const PAGINATED_READ_NOVEL_CHUNKS: usize = 16;
 const MAX_TOOL_IMAGES_PER_STEP: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -235,7 +240,7 @@ pub(super) enum ReadDriftDiagnosticKind {
 
 #[derive(Default)]
 pub(super) struct ReadTracker {
-    seen_exact: HashMap<String, usize>,
+    seen_exact: HashMap<String, (u64, usize)>,
     seen_targets: HashMap<String, usize>,
     target_labels: HashMap<String, String>,
     drift_steps: usize,
@@ -254,11 +259,23 @@ impl ReadTracker {
         self.step_redundant_reads = 0;
     }
 
-    pub(super) fn record_read(&mut self, name: &str, args: &str) -> usize {
+    pub(super) fn record_read(&mut self, name: &str, args: &str, outcome_hash: u64) -> usize {
         let exact_key = format!("{name}:{}", crate::tool_args::canonical_json_args(args));
-        let exact_count = self.seen_exact.entry(exact_key).or_insert(0);
-        *exact_count += 1;
-        let exact_count = *exact_count;
+        let (exact_count, outcome_changed) = match self.seen_exact.get_mut(&exact_key) {
+            Some((last_hash, count)) if *last_hash == outcome_hash => {
+                *count += 1;
+                (*count, false)
+            }
+            Some((last_hash, count)) => {
+                *last_hash = outcome_hash;
+                *count = 1;
+                (1, true)
+            }
+            None => {
+                self.seen_exact.insert(exact_key, (outcome_hash, 1));
+                (1, false)
+            }
+        };
 
         let (target_key, label, is_paginated) = crate::tool_args::read_target_key(name, args);
         let target_count = self.seen_targets.entry(target_key.clone()).or_insert(0);
@@ -268,8 +285,10 @@ impl ReadTracker {
             .entry(target_key.clone())
             .or_insert(label);
 
-        let novel = exact_count == 1
-            && (target_count == 1 || (is_paginated && target_count <= PAGINATED_READ_NOVEL_CHUNKS));
+        let novel = outcome_changed
+            || (exact_count == 1
+                && (target_count == 1
+                    || (is_paginated && target_count <= PAGINATED_READ_NOVEL_CHUNKS)));
         if novel {
             self.step_novel_reads += 1;
         } else {
@@ -363,70 +382,288 @@ impl ReadTracker {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BatchStepKind {
+    ReadOnly,
+    Polling,
+    Mutating,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RepeatMode {
+    SameOutcome,
+    VaryingOutcome,
+    WindowRepeat,
+}
+
+impl RepeatMode {
+    pub(super) const fn detail_label(self) -> &'static str {
+        match self {
+            Self::SameOutcome => "unchanged result",
+            Self::VaryingOutcome => "varying results",
+            Self::WindowRepeat => "repeated in recent window",
+        }
+    }
+}
+
+pub(super) struct BatchStepInput {
+    pub(super) signature: String,
+    pub(super) tool_names: Vec<String>,
+    pub(super) outcome_hash: u64,
+    pub(super) kind: BatchStepKind,
+    pub(super) repeat_weight: usize,
+    pub(super) all_failed: bool,
+    pub(super) failure_diagnostic_injected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BatchCycleSignal {
     None,
-    DiagnoseIdentical,
-    FailIdentical,
-    DiagnoseOscillation { period: usize, repetitions: usize },
-    FailOscillation { period: usize, repetitions: usize },
+    DiagnoseIdentical {
+        offender: String,
+        count: usize,
+        mode: RepeatMode,
+    },
+    FailIdentical {
+        offender: String,
+        count: usize,
+        mode: RepeatMode,
+    },
+    DiagnoseOscillation {
+        offender: String,
+        period: usize,
+        repetitions: usize,
+    },
+    FailOscillation {
+        offender: String,
+        period: usize,
+        repetitions: usize,
+    },
+}
+
+struct BatchStepRecord {
+    signature: String,
+    tool_names: Vec<String>,
+    outcome_hash: u64,
+    epoch: u64,
+    kind: BatchStepKind,
+    weight: usize,
 }
 
 #[derive(Default)]
 pub(super) struct BatchCycleTracker {
-    recent: VecDeque<String>,
-    consecutive_repeats: usize,
+    recent: VecDeque<BatchStepRecord>,
+    workspace_epoch: u64,
+    consecutive_same_sig: usize,
+    consecutive_same_outcome: usize,
+    diagnosed_identical: HashSet<(String, u64)>,
+    diagnosed_varying: HashSet<(String, u64)>,
     oscillation_diagnosed: Option<Vec<String>>,
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &byte in bytes {
+        *hash ^= u64::from(byte);
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+}
+
+fn is_volatile_json_key(key: &str) -> bool {
+    matches!(
+        key,
+        "timestamp"
+            | "timestamp_ms"
+            | "ts"
+            | "ts_ms"
+            | "now_ms"
+            | "elapsed_ms"
+            | "duration_ms"
+            | "latency_ms"
+            | "request_id"
+            | "trace_id"
+    ) || key.ends_with("_at")
+        || key.ends_with("_at_ms")
+        || key.ends_with("_timestamp")
+        || key.ends_with("_timestamp_ms")
+}
+
+fn strip_volatile_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut sorted = std::collections::BTreeMap::new();
+            for (k, v) in map {
+                if !is_volatile_json_key(k) {
+                    sorted.insert(k.clone(), strip_volatile_json(v));
+                }
+            }
+            serde_json::Value::Object(sorted.into_iter().collect())
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(strip_volatile_json).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn hash_observation_text(hash: &mut u64, text: &str) {
+    let trimmed = text.trim();
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        let normalized = serde_json::to_string(&strip_volatile_json(&val))
+            .unwrap_or_else(|_| trimmed.to_string());
+        fnv1a_update(hash, normalized.as_bytes());
+        return;
+    }
+    let mut first = true;
+    for token in trimmed.split_whitespace() {
+        if !first {
+            fnv1a_update(hash, b" ");
+        }
+        first = false;
+        fnv1a_update(hash, token.as_bytes());
+    }
+}
+
+fn hash_tool_observation(fn_name: &str, observation: &ToolObservation) -> u64 {
+    let mut hash = FNV_OFFSET_BASIS;
+    fnv1a_update(&mut hash, fn_name.as_bytes());
+    fnv1a_update(&mut hash, b"\0");
+    let status_byte = match observation.status {
+        ObservationStatus::Success => 0u8,
+        ObservationStatus::Error => 1u8,
+        ObservationStatus::Refused => 2u8,
+        ObservationStatus::Stopped => 3u8,
+    };
+    fnv1a_update(&mut hash, &[status_byte]);
+    if let Some(code) = observation.exit_code {
+        fnv1a_update(&mut hash, &code.to_le_bytes());
+    }
+    fnv1a_update(&mut hash, b"\0");
+    hash_observation_text(&mut hash, &observation.stdout);
+    fnv1a_update(&mut hash, b"\0");
+    hash_observation_text(&mut hash, &observation.stderr);
+    hash
+}
+
+fn is_rotation(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len()
+        && !a.is_empty()
+        && (0..a.len()).any(|shift| {
+            a.iter()
+                .enumerate()
+                .all(|(i, s)| s == &b[(i + shift) % b.len()])
+        })
+}
+
+fn summarize_tool_names(names: &[String]) -> String {
+    let mut unique: Vec<&str> = names.iter().map(String::as_str).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    match unique.len() {
+        0 => String::new(),
+        1 => unique[0].to_string(),
+        2..=3 => unique.join(", "),
+        count => format!("{} (+{} more)", unique[0], count - 1),
+    }
 }
 
 impl BatchCycleTracker {
     pub(super) fn reset(&mut self) {
         self.recent.clear();
-        self.consecutive_repeats = 0;
+        self.consecutive_same_sig = 0;
+        self.consecutive_same_outcome = 0;
+        self.diagnosed_identical.clear();
+        self.diagnosed_varying.clear();
         self.oscillation_diagnosed = None;
     }
 
-    pub(super) fn record(
-        &mut self,
-        signature: String,
-        check_oscillation: bool,
-        multi_call_batch: bool,
-    ) -> BatchCycleSignal {
-        if self.recent.back().map(String::as_str) == Some(signature.as_str()) {
-            self.consecutive_repeats += 1;
+    pub(super) fn record_workspace_change(&mut self) {
+        self.workspace_epoch = self.workspace_epoch.saturating_add(1);
+        self.consecutive_same_sig = 0;
+        self.consecutive_same_outcome = 0;
+        self.diagnosed_identical.clear();
+        self.diagnosed_varying.clear();
+        self.oscillation_diagnosed = None;
+    }
+
+    pub(super) fn record(&mut self, input: BatchStepInput) -> BatchCycleSignal {
+        let weight = input.repeat_weight.max(1);
+        let (prev_same_sig, prev_same_outcome) = match self.recent.back() {
+            Some(prev) => {
+                let same_sig =
+                    prev.signature == input.signature && prev.epoch == self.workspace_epoch;
+                let same_outcome = same_sig && prev.outcome_hash == input.outcome_hash;
+                (same_sig, same_outcome)
+            }
+            None => (false, false),
+        };
+        if prev_same_sig {
+            self.consecutive_same_sig = self.consecutive_same_sig.saturating_add(weight);
         } else {
-            self.consecutive_repeats = 0;
+            self.consecutive_same_sig = weight;
         }
+        if prev_same_outcome {
+            self.consecutive_same_outcome = self.consecutive_same_outcome.saturating_add(weight);
+        } else {
+            self.consecutive_same_outcome = weight;
+        }
+
         if self.recent.len() == BATCH_CYCLE_WINDOW {
             self.recent.pop_front();
         }
-        self.recent.push_back(signature);
+        let offender = summarize_tool_names(&input.tool_names);
+        let diag_key = (input.signature.clone(), self.workspace_epoch);
+        let outcome_hash = input.outcome_hash;
+        let kind = input.kind;
+        let all_failed = input.all_failed;
+        let failure_diagnostic_injected = input.failure_diagnostic_injected;
+        self.recent.push_back(BatchStepRecord {
+            signature: input.signature,
+            tool_names: input.tool_names,
+            outcome_hash,
+            epoch: self.workspace_epoch,
+            kind,
+            weight,
+        });
 
-        let fail_threshold = if multi_call_batch { 3 } else { 4 };
-        if self.consecutive_repeats >= fail_threshold {
-            return BatchCycleSignal::FailIdentical;
-        }
-        if self.consecutive_repeats == 2 {
-            return BatchCycleSignal::DiagnoseIdentical;
-        }
-
-        if check_oscillation && self.consecutive_repeats == 0 {
+        let mut oscillation_active = false;
+        if !prev_same_sig {
             let len = self.recent.len();
-            for period in 2..=3 {
+            for period in 2..=4 {
                 if len < period * 3 {
                     continue;
                 }
                 let start = len - period;
-                let pattern: Vec<String> = self.recent.range(start..len).cloned().collect();
-                if pattern.iter().all(|entry| entry == &pattern[0]) {
+                let pattern_vec: Vec<&BatchStepRecord> = self.recent.range(start..len).collect();
+                if pattern_vec
+                    .iter()
+                    .all(|entry| entry.signature == pattern_vec[0].signature)
+                {
+                    continue;
+                }
+                if !pattern_vec
+                    .iter()
+                    .any(|entry| entry.kind == BatchStepKind::Mutating)
+                {
+                    continue;
+                }
+                if pattern_vec
+                    .iter()
+                    .any(|entry| entry.epoch != self.workspace_epoch)
+                {
                     continue;
                 }
                 let mut repetitions = 1usize;
                 while len >= (repetitions + 1) * period {
                     let block_start = len - (repetitions + 1) * period;
                     let matches = (0..period).all(|offset| {
-                        self.recent
-                            .get(block_start + offset)
-                            .is_some_and(|entry| entry == &pattern[offset])
+                        self.recent.get(block_start + offset).is_some_and(|entry| {
+                            let expected = pattern_vec[offset];
+                            entry.signature == expected.signature
+                                && entry.epoch == expected.epoch
+                                && (expected.kind != BatchStepKind::Polling
+                                    || entry.outcome_hash == expected.outcome_hash)
+                        })
                     });
                     if matches {
                         repetitions += 1;
@@ -434,19 +671,101 @@ impl BatchCycleTracker {
                         break;
                     }
                 }
-                if repetitions >= 4 {
-                    return BatchCycleSignal::FailOscillation {
-                        period,
-                        repetitions,
+                if repetitions >= 3 {
+                    oscillation_active = true;
+                    let pattern_sigs: Vec<String> = pattern_vec
+                        .iter()
+                        .map(|entry| entry.signature.clone())
+                        .collect();
+                    let all_names: Vec<String> = pattern_vec
+                        .iter()
+                        .flat_map(|entry| entry.tool_names.iter().cloned())
+                        .collect();
+                    let osc_offender = summarize_tool_names(&all_names);
+                    let already_diagnosed = self
+                        .oscillation_diagnosed
+                        .as_deref()
+                        .is_some_and(|diag| is_rotation(diag, &pattern_sigs));
+                    if repetitions >= 4 && already_diagnosed {
+                        return BatchCycleSignal::FailOscillation {
+                            offender: osc_offender,
+                            period,
+                            repetitions,
+                        };
+                    }
+                    if !already_diagnosed && !failure_diagnostic_injected {
+                        self.oscillation_diagnosed = Some(pattern_sigs);
+                        return BatchCycleSignal::DiagnoseOscillation {
+                            offender: osc_offender,
+                            period,
+                            repetitions,
+                        };
+                    }
+                }
+            }
+        }
+
+        if kind == BatchStepKind::Mutating && !all_failed && !oscillation_active {
+            let window_same_outcome: usize = self
+                .recent
+                .iter()
+                .filter(|record| {
+                    record.signature == diag_key.0
+                        && record.outcome_hash == outcome_hash
+                        && record.epoch == self.workspace_epoch
+                })
+                .map(|record| record.weight)
+                .sum();
+            let identical_diagnosed = self.diagnosed_identical.contains(&diag_key);
+            if identical_diagnosed
+                && (self.consecutive_same_outcome >= 4 || window_same_outcome >= 5)
+            {
+                let (count, mode) = if self.consecutive_same_outcome >= 4 {
+                    (self.consecutive_same_outcome, RepeatMode::SameOutcome)
+                } else {
+                    (window_same_outcome, RepeatMode::WindowRepeat)
+                };
+                return BatchCycleSignal::FailIdentical {
+                    offender,
+                    count,
+                    mode,
+                };
+            }
+            if !identical_diagnosed && !failure_diagnostic_injected {
+                if self.consecutive_same_outcome >= 3 {
+                    self.diagnosed_identical.insert(diag_key);
+                    return BatchCycleSignal::DiagnoseIdentical {
+                        offender,
+                        count: self.consecutive_same_outcome,
+                        mode: RepeatMode::SameOutcome,
                     };
                 }
-                if repetitions == 3 && self.oscillation_diagnosed.as_ref() != Some(&pattern) {
-                    self.oscillation_diagnosed = Some(pattern);
-                    return BatchCycleSignal::DiagnoseOscillation {
-                        period,
-                        repetitions,
+                if window_same_outcome >= 4 {
+                    self.diagnosed_identical.insert(diag_key);
+                    return BatchCycleSignal::DiagnoseIdentical {
+                        offender,
+                        count: window_same_outcome,
+                        mode: RepeatMode::WindowRepeat,
                     };
                 }
+            }
+
+            let varying_diagnosed = self.diagnosed_varying.contains(&diag_key);
+            if varying_diagnosed && self.consecutive_same_sig >= 7 {
+                return BatchCycleSignal::FailIdentical {
+                    offender,
+                    count: self.consecutive_same_sig,
+                    mode: RepeatMode::VaryingOutcome,
+                };
+            }
+            if !varying_diagnosed && !failure_diagnostic_injected && self.consecutive_same_sig >= 5
+            {
+                self.diagnosed_varying.insert(diag_key);
+                return BatchCycleSignal::DiagnoseIdentical {
+                    offender,
+                    count: self.consecutive_same_sig,
+                    mode: RepeatMode::VaryingOutcome,
+                };
             }
         }
 
@@ -459,12 +778,13 @@ impl MultiTurnAgent {
         &mut self,
         name: &str,
         args: &str,
+        outcome_hash: u64,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> ReadSignal {
         if DYNAMIC_POLLING_TOOLS.contains(&name) {
             return ReadSignal::None;
         }
-        let count = self.read_tracker.record_read(name, args);
+        let count = self.read_tracker.record_read(name, args, outcome_hash);
         if count >= REPEATED_READ_FAIL_COUNT {
             return ReadSignal::Fail;
         }
@@ -955,7 +1275,20 @@ impl CallPlan {
     }
 }
 
+pub(super) struct StepBatchSummary {
+    pub(super) signature: String,
+    pub(super) tool_names: Vec<String>,
+    pub(super) outcome_hash: u64,
+    pub(super) kind: BatchStepKind,
+    pub(super) repeat_weight: usize,
+    pub(super) edit_batch: bool,
+    pub(super) workspace_changed: bool,
+    pub(super) all_failed: bool,
+    pub(super) failure_diagnostic_injected: bool,
+}
+
 pub(super) struct StepExecutionSummary {
+    pub(super) batch: Option<StepBatchSummary>,
     pub(super) stop_reason: Option<String>,
     pub(super) had_mutating_call: bool,
     pub(super) succeeded_mutating_delegation: bool,
@@ -986,6 +1319,7 @@ impl MultiTurnAgent {
         for tc in tool_calls {
             if cancel.is_cancelled() {
                 return Ok(StepExecutionSummary {
+                    batch: None,
                     stop_reason: None,
                     had_mutating_call: false,
                     succeeded_mutating_delegation: false,
@@ -1372,6 +1706,14 @@ impl MultiTurnAgent {
         let mut step_any_failure = false;
         let mut step_any_success = false;
         let mut step_last_failure: Option<(String, String)> = None;
+        let mut step_call_records: Vec<(String, u64)> = Vec::with_capacity(plans.len());
+        let mut call_counts: HashMap<String, usize> = HashMap::new();
+        let mut step_tool_names: Vec<String> = Vec::with_capacity(plans.len());
+        let mut step_all_read = true;
+        let mut step_has_polling = false;
+        let mut step_edit_batch = !plans.is_empty();
+        let mut workspace_cd_succeeded = false;
+        let mut failure_diagnostic_injected = false;
         self.failure_tracker.begin_step();
 
         for plan in plans.iter_mut() {
@@ -1542,6 +1884,7 @@ impl MultiTurnAgent {
                 &observation,
                 workspace_root,
             );
+            let obs_hash = hash_tool_observation(&tool_call.fn_name, &observation);
             self.log_event(
                 event_tx,
                 SessionEvent::ToolResult {
@@ -1554,10 +1897,30 @@ impl MultiTurnAgent {
             if let Some(hint) = repair_hint {
                 batch_notes.push(hint);
             }
+            let sig_part = format!(
+                "{}:{}",
+                tool_call.fn_name,
+                crate::tool_args::canonical_json_args(&args_str)
+            );
+            *call_counts.entry(sig_part.clone()).or_insert(0) += 1;
+            step_call_records.push((sig_part, obs_hash));
+            step_tool_names.push(tool_call.fn_name.clone());
+            if effect != EffectClass::Read {
+                step_all_read = false;
+            }
+            if DYNAMIC_POLLING_TOOLS.contains(&tool_call.fn_name.as_str()) {
+                step_has_polling = true;
+            }
+            if !matches!(
+                tool_call.fn_name.as_str(),
+                "code-edit_file" | "code-write_file"
+            ) {
+                step_edit_batch = false;
+            }
 
             if effect == EffectClass::Read && matches!(status, ItemStatus::Succeeded) {
                 match self
-                    .note_repeated_read(&tool_call.fn_name, &args_str, event_tx)
+                    .note_repeated_read(&tool_call.fn_name, &args_str, obs_hash, event_tx)
                     .await
                 {
                     ReadSignal::None => {}
@@ -1702,6 +2065,7 @@ impl MultiTurnAgent {
                         ) {
                             BreakerSignal::None => {}
                             BreakerSignal::InjectDiagnostic(reason) => {
+                                failure_diagnostic_injected = true;
                                 self.emit_circuit_breaker(
                                     event_tx,
                                     reason.kind(),
@@ -1763,6 +2127,7 @@ impl MultiTurnAgent {
                             if tool_call.fn_name == WORKSPACE_CD_TOOL
                                 && matches!(status, ItemStatus::Succeeded)
                             {
+                                workspace_cd_succeeded = true;
                                 self.failure_tracker.record_workspace_change();
                             }
                         }
@@ -1780,6 +2145,7 @@ impl MultiTurnAgent {
                 BreakerSignal::InjectDiagnostic(DiagnosticReason::ConsecutiveFailingSteps(
                     count,
                 )) => {
+                    failure_diagnostic_injected = true;
                     let detail_name = step_last_failure
                         .as_ref()
                         .map(|(name, _)| format!("{count} steps (latest: {name})"))
@@ -1911,7 +2277,50 @@ impl MultiTurnAgent {
             stop_reason
         };
 
+        let batch = if step_call_records.is_empty() {
+            None
+        } else {
+            let mut sig_parts: Vec<String> = step_call_records
+                .iter()
+                .map(|(sig, _)| sig.clone())
+                .collect();
+            sig_parts.sort();
+            sig_parts.dedup();
+            let signature = sig_parts.join("|");
+            step_call_records.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            step_call_records.dedup();
+            let mut outcome_hash = FNV_OFFSET_BASIS;
+            for (sig, obs_hash) in &step_call_records {
+                fnv1a_update(&mut outcome_hash, sig.as_bytes());
+                fnv1a_update(&mut outcome_hash, b"\0");
+                fnv1a_update(&mut outcome_hash, &obs_hash.to_le_bytes());
+                fnv1a_update(&mut outcome_hash, b"\0");
+            }
+            let kind = if step_all_read {
+                if step_has_polling {
+                    BatchStepKind::Polling
+                } else {
+                    BatchStepKind::ReadOnly
+                }
+            } else {
+                BatchStepKind::Mutating
+            };
+            let repeat_weight = call_counts.values().copied().max().unwrap_or(1);
+            Some(StepBatchSummary {
+                signature,
+                tool_names: step_tool_names,
+                outcome_hash,
+                kind,
+                repeat_weight,
+                edit_batch: step_edit_batch,
+                workspace_changed: self.file_changes_this_step > 0 || workspace_cd_succeeded,
+                all_failed: step_any_failure && !step_any_success,
+                failure_diagnostic_injected,
+            })
+        };
+
         Ok(StepExecutionSummary {
+            batch,
             stop_reason,
             had_mutating_call,
             succeeded_mutating_delegation,
@@ -3693,6 +4102,15 @@ async fn run_tool_from(
     unreachable!("loop always returns on final attempt")
 }
 
+fn is_non_file_url(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    [
+        "http://", "https://", "ws://", "wss://", "about:", "data:", "blob:",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 fn outside_workspace(
     workspaces: &[&std::path::Path],
     resource: &str,
@@ -3701,7 +4119,7 @@ fn outside_workspace(
 
     let workspace = *workspaces.first()?;
     let raw = resource.trim();
-    if raw.is_empty() {
+    if raw.is_empty() || is_non_file_url(raw) {
         return None;
     }
     let path = Path::new(raw);
@@ -4221,7 +4639,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_module_hint_suggests_relative_path_or_reports_absent() {
+    fn workspace_path_hints_and_outside_workspace_detection() {
         let dir = tempfile::tempdir().unwrap();
         let probe_dir = dir.path().join(".meerai/tmp");
         let rules_dir = dir.path().join("src/rules");
@@ -4237,14 +4655,12 @@ mod tests {
         );
         let found = missing_module_hint("code-shell", &err, Some(dir.path())).unwrap();
         assert!(found.contains("../../src/rules/m13-defense.ts (src/rules/m13-defense.ts)"));
-
         let missing_err = format!(
             "Cannot find module '../../src/rules/does-not-exist' from '{}'",
             probe.display()
         );
         let absent = missing_module_hint("code-shell", &missing_err, Some(dir.path())).unwrap();
         assert!(absent.contains("No matching file exists in the workspace"));
-
         let missing_path_hint = common_tool_repair_hint(
             "code-read_file",
             "path does not exist: src/rules/m13.ts (workspace root: /repo)",
@@ -4252,24 +4668,19 @@ mod tests {
         )
         .unwrap();
         assert!(missing_path_hint.contains("src/rules/m13-defense.ts"));
-
         let is_dir =
             common_tool_repair_hint("code-read_file", "path is a directory: src", None).unwrap();
         assert!(is_dir.contains("code-list_dir(path: \"src\")"));
-
         let not_dir =
             common_tool_repair_hint("code-list_dir", "path is not a directory: src/a.ts", None)
                 .unwrap();
         assert!(not_dir.contains("code-read_file(path: \"src/a.ts\")"));
-
         let cmd_nf =
             common_tool_repair_hint("code-shell", "bash: foo: command not found", None).unwrap();
         assert!(cmd_nf.contains("command -v"));
-
         let bad_re =
             common_tool_repair_hint("code-grep", "invalid pattern: unclosed group", None).unwrap();
         assert!(bad_re.contains("Escape regex metacharacters"));
-
         let sac_py = common_tool_repair_hint(
             "sac-run_script",
             "script failed with exit code 1\nModuleNotFoundError: No module named 'yaml'",
@@ -4277,7 +4688,6 @@ mod tests {
         )
         .unwrap();
         assert!(sac_py.contains("python3 -I -B"));
-
         let sac_missing = common_tool_repair_hint(
             "sac-run_script",
             "script file not found: src/rules/m13.ts",
@@ -4285,37 +4695,402 @@ mod tests {
         )
         .unwrap();
         assert!(sac_missing.contains("src/rules/m13-defense.ts"));
+
+        let workspace = Path::new("/repo");
+        let roots = [workspace];
+        for allowed in [
+            "dist",
+            "http://127.0.0.1:5173/",
+            "http://127.0.0.1:5173/a/../b",
+            "https://example.com/x/../y",
+        ] {
+            assert_eq!(outside_workspace(&roots, allowed), None, "for {allowed}");
+        }
+        assert!(outside_workspace(&roots, "/").is_some());
+        assert!(outside_workspace(&roots, "../outside").is_some());
     }
 
     #[test]
-    fn workspace_change_resets_identical_failure_streak() {
-        let mut tracker = FailureTracker::default();
-        let args = r#"{"language":"python","path":"probe.py"}"#;
-        let err = "script failed with exit code 1\nAssertionError: line 12";
-
+    fn failure_streak_batch_cycle_and_read_trackers() {
+        let mut fail_tracker = FailureTracker::default();
+        let fail_args = r#"{"language":"python","path":"probe.py"}"#;
+        let fail_err = "script failed with exit code 1\nAssertionError: line 12";
         assert_eq!(
-            tracker.record_failure("sac-run_script", args, err),
+            fail_tracker.record_failure("sac-run_script", fail_args, fail_err),
             BreakerSignal::None
         );
         assert_eq!(
-            tracker.record_failure("sac-run_script", args, err),
+            fail_tracker.record_failure("sac-run_script", fail_args, fail_err),
             BreakerSignal::None
         );
         assert_eq!(
-            tracker.record_failure("sac-run_script", args, err),
+            fail_tracker.record_failure("sac-run_script", fail_args, fail_err),
             BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical)
         );
-
-        tracker.record_workspace_change();
-        tracker.begin_step();
+        fail_tracker.record_workspace_change();
+        fail_tracker.begin_step();
         assert_eq!(
-            tracker.record_failure("sac-run_script", args, err),
+            fail_tracker.record_failure("sac-run_script", fail_args, fail_err),
             BreakerSignal::InjectDiagnostic(DiagnosticReason::SameToolError(4))
         );
-        tracker.begin_step();
+        fail_tracker.begin_step();
         assert_eq!(
-            tracker.record_failure("sac-run_script", args, err),
+            fail_tracker.record_failure("sac-run_script", fail_args, fail_err),
             BreakerSignal::FailTurn(BreakerKind::RepeatedSameToolError)
+        );
+
+        let obs1 = ToolObservation::success(
+            r#"{"subtask":{"id":"st1","status":"completed","updated_at_ms":1000,"completed_at_ms":1000}}"#,
+        );
+        let obs2 = ToolObservation::success(
+            r#"{"subtask":{"id":"st1","status":"completed","updated_at_ms":2000,"completed_at_ms":2000}}"#,
+        );
+        let obs_changed = ToolObservation::success(
+            r#"{"subtask":{"id":"st1","status":"pending","updated_at_ms":3000,"completed_at_ms":null}}"#,
+        );
+        let h1 = hash_tool_observation("studio-update_subtask", &obs1);
+        let h2 = hash_tool_observation("studio-update_subtask", &obs2);
+        let h_changed = hash_tool_observation("studio-update_subtask", &obs_changed);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h_changed);
+
+        let input =
+            |sig: &str, tool: &str, outcome_hash: u64, kind: BatchStepKind| BatchStepInput {
+                signature: sig.to_string(),
+                tool_names: vec![tool.to_string()],
+                outcome_hash,
+                kind,
+                repeat_weight: 1,
+                all_failed: false,
+                failure_diagnostic_injected: false,
+            };
+        let mut cycle_tracker = BatchCycleTracker::default();
+        for expected in [
+            BatchCycleSignal::None,
+            BatchCycleSignal::None,
+            BatchCycleSignal::DiagnoseIdentical {
+                offender: "studio-update_subtask".to_string(),
+                count: 3,
+                mode: RepeatMode::SameOutcome,
+            },
+            BatchCycleSignal::FailIdentical {
+                offender: "studio-update_subtask".to_string(),
+                count: 4,
+                mode: RepeatMode::SameOutcome,
+            },
+        ] {
+            assert_eq!(
+                cycle_tracker.record(input(
+                    "u:a",
+                    "studio-update_subtask",
+                    h1,
+                    BatchStepKind::Mutating
+                )),
+                expected
+            );
+        }
+
+        let mut interleaved = BatchCycleTracker::default();
+        let mut signals = Vec::new();
+        for step in 0..5 {
+            signals.push(interleaved.record(input(
+                "u:a",
+                "studio-update_subtask",
+                h1,
+                BatchStepKind::Mutating,
+            )));
+            if step < 4 {
+                interleaved.record(input(
+                    &format!("r:{step}"),
+                    "code-read_file",
+                    step as u64,
+                    BatchStepKind::ReadOnly,
+                ));
+            }
+        }
+        assert_eq!(signals[0], BatchCycleSignal::None);
+        assert_eq!(signals[1], BatchCycleSignal::None);
+        assert_eq!(signals[2], BatchCycleSignal::None);
+        assert_eq!(
+            signals[3],
+            BatchCycleSignal::DiagnoseIdentical {
+                offender: "studio-update_subtask".to_string(),
+                count: 4,
+                mode: RepeatMode::WindowRepeat,
+            }
+        );
+        assert_eq!(
+            signals[4],
+            BatchCycleSignal::FailIdentical {
+                offender: "studio-update_subtask".to_string(),
+                count: 5,
+                mode: RepeatMode::WindowRepeat,
+            }
+        );
+
+        let mut varying = BatchCycleTracker::default();
+        for i in 1u64..=7 {
+            let sig = varying.record(input(
+                "u:a",
+                "studio-update_subtask",
+                i,
+                BatchStepKind::Mutating,
+            ));
+            match i {
+                5 => assert_eq!(
+                    sig,
+                    BatchCycleSignal::DiagnoseIdentical {
+                        offender: "studio-update_subtask".to_string(),
+                        count: 5,
+                        mode: RepeatMode::VaryingOutcome,
+                    }
+                ),
+                7 => assert_eq!(
+                    sig,
+                    BatchCycleSignal::FailIdentical {
+                        offender: "studio-update_subtask".to_string(),
+                        count: 7,
+                        mode: RepeatMode::VaryingOutcome,
+                    }
+                ),
+                _ => assert_eq!(sig, BatchCycleSignal::None),
+            }
+        }
+
+        let mut epoched = BatchCycleTracker::default();
+        for _ in 0..5 {
+            assert_eq!(
+                epoched.record(input("run:test", "code-shell", 42, BatchStepKind::Mutating)),
+                BatchCycleSignal::None
+            );
+            epoched.record_workspace_change();
+        }
+
+        let mut osc2 = BatchCycleTracker::default();
+        for cycle in 0..4 {
+            osc2.record(input("m:a", "tool-a", 1, BatchStepKind::Mutating));
+            let s = osc2.record(input("m:b", "tool-b", 2, BatchStepKind::Mutating));
+            match cycle {
+                2 => assert_eq!(
+                    s,
+                    BatchCycleSignal::DiagnoseOscillation {
+                        offender: "tool-a, tool-b".to_string(),
+                        period: 2,
+                        repetitions: 3,
+                    }
+                ),
+                3 => assert_eq!(
+                    s,
+                    BatchCycleSignal::FailOscillation {
+                        offender: "tool-a, tool-b".to_string(),
+                        period: 2,
+                        repetitions: 4,
+                    }
+                ),
+                _ => assert_eq!(s, BatchCycleSignal::None),
+            }
+        }
+
+        let mut osc4 = BatchCycleTracker::default();
+        let mut osc4_signals = Vec::new();
+        for cycle in 0..4 {
+            for (sig, tool) in [("m:1", "t1"), ("m:2", "t2"), ("m:3", "t3"), ("m:4", "t4")] {
+                let s = osc4.record(input(sig, tool, 1, BatchStepKind::Mutating));
+                if s != BatchCycleSignal::None {
+                    osc4_signals.push((cycle, s));
+                }
+            }
+        }
+        assert_eq!(
+            osc4_signals,
+            vec![
+                (
+                    2,
+                    BatchCycleSignal::DiagnoseOscillation {
+                        offender: "t1 (+3 more)".to_string(),
+                        period: 4,
+                        repetitions: 3,
+                    }
+                ),
+                (
+                    3,
+                    BatchCycleSignal::FailOscillation {
+                        offender: "t1 (+3 more)".to_string(),
+                        period: 4,
+                        repetitions: 4,
+                    }
+                ),
+            ]
+        );
+
+        let mut polling_osc = BatchCycleTracker::default();
+        for cycle in 0u64..5 {
+            assert_eq!(
+                polling_osc.record(input("m:a", "tool-a", 100 + cycle, BatchStepKind::Mutating)),
+                BatchCycleSignal::None
+            );
+            assert_eq!(
+                polling_osc.record(input(
+                    "p:status",
+                    "studio-check_worker",
+                    cycle,
+                    BatchStepKind::Polling
+                )),
+                BatchCycleSignal::None
+            );
+        }
+
+        let mut stuck_polling_osc = BatchCycleTracker::default();
+        for cycle in 0u64..4 {
+            assert_eq!(
+                stuck_polling_osc.record(input(
+                    "m:a",
+                    "tool-a",
+                    100 + cycle,
+                    BatchStepKind::Mutating
+                )),
+                BatchCycleSignal::None
+            );
+            let s = stuck_polling_osc.record(input(
+                "p:status",
+                "studio-check_worker",
+                0,
+                BatchStepKind::Polling,
+            ));
+            match cycle {
+                2 => assert_eq!(
+                    s,
+                    BatchCycleSignal::DiagnoseOscillation {
+                        offender: "studio-check_worker, tool-a".to_string(),
+                        period: 2,
+                        repetitions: 3,
+                    }
+                ),
+                3 => assert_eq!(
+                    s,
+                    BatchCycleSignal::FailOscillation {
+                        offender: "studio-check_worker, tool-a".to_string(),
+                        period: 2,
+                        repetitions: 4,
+                    }
+                ),
+                _ => assert_eq!(s, BatchCycleSignal::None),
+            }
+        }
+
+        for kind in [BatchStepKind::ReadOnly, BatchStepKind::Polling] {
+            let mut skipped = BatchCycleTracker::default();
+            for _ in 0..5 {
+                assert_eq!(
+                    skipped.record(input("k:1", "tool", 1, kind)),
+                    BatchCycleSignal::None
+                );
+            }
+        }
+        let mut skipped_failed = BatchCycleTracker::default();
+        for _ in 0..5 {
+            assert_eq!(
+                skipped_failed.record(BatchStepInput {
+                    signature: "m:fail".to_string(),
+                    tool_names: vec!["code-shell".to_string()],
+                    outcome_hash: 9,
+                    kind: BatchStepKind::Mutating,
+                    repeat_weight: 1,
+                    all_failed: true,
+                    failure_diagnostic_injected: false,
+                }),
+                BatchCycleSignal::None
+            );
+        }
+
+        let mut read_tracker = ReadTracker::default();
+        for (idx, args) in [
+            r#"{"pattern":"foo","path":"src","output_mode":"files_only"}"#,
+            r#"{"pattern":"foo","path":"src","output_mode":"content"}"#,
+            r#"{"pattern":"foo","path":"src","include":"*.rs"}"#,
+            r#"{"pattern":"foo","path":"src","exclude":"*_test.rs"}"#,
+            r#"{"pattern":"foo","path":"src","context_lines":3}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            read_tracker.begin_step();
+            assert_eq!(read_tracker.record_read("code-grep", args, idx as u64), 1);
+            assert_eq!(read_tracker.record_step(true).redundant_steps, 0);
+        }
+        read_tracker.begin_step();
+        assert_eq!(
+            read_tracker.record_read(
+                "code-grep",
+                r#"{"pattern":"foo","path":"./src/","glob":"*.rs"}"#,
+                10,
+            ),
+            1
+        );
+        assert_eq!(read_tracker.record_step(true).redundant_steps, 1);
+
+        let mut filter_tracker = ReadTracker::default();
+        for (name, args) in [
+            ("code-glob", r#"{"pattern":"**/*.rs","exclude":"target"}"#),
+            ("code-glob", r#"{"pattern":"**/*.rs","exclude":"dist"}"#),
+            ("code-list_dir", r#"{"path":"crates","depth":1}"#),
+            ("code-list_dir", r#"{"path":"crates","depth":2}"#),
+        ] {
+            filter_tracker.begin_step();
+            assert_eq!(filter_tracker.record_read(name, args, 1), 1);
+            assert_eq!(filter_tracker.record_step(true).redundant_steps, 0);
+        }
+        filter_tracker.begin_step();
+        assert_eq!(
+            filter_tracker
+                .record_read("code-list_dir", r#"{"path":"./crates/","max_depth":2}"#, 1,),
+            1
+        );
+        assert_eq!(filter_tracker.record_step(true).redundant_steps, 1);
+
+        let mut page_tracker = ReadTracker::default();
+        for chunk in 0..8 {
+            page_tracker.begin_step();
+            let offset = chunk * 100 + 1;
+            let args = format!(r#"{{"path":"src/lib.rs","offset":{offset},"limit":100}}"#);
+            assert_eq!(
+                page_tracker.record_read("code-read_file", &args, chunk as u64),
+                1
+            );
+            assert_eq!(page_tracker.record_step(true).redundant_steps, 0);
+        }
+        page_tracker.begin_step();
+        assert_eq!(
+            page_tracker.record_read(
+                "code-read_file",
+                r#"{"path":"src/lib.rs","offset":1,"limit":100}"#,
+                0,
+            ),
+            2
+        );
+        assert_eq!(page_tracker.record_step(true).redundant_steps, 1);
+
+        let mut outcome_tracker = ReadTracker::default();
+        let same_args = r#"{"path":"status.json"}"#;
+        for hash in 1u64..=5 {
+            outcome_tracker.begin_step();
+            assert_eq!(
+                outcome_tracker.record_read("code-read_file", same_args, hash),
+                1
+            );
+            assert_eq!(outcome_tracker.record_step(true).redundant_steps, 0);
+        }
+        for expected in 2..=REPEATED_READ_FAIL_COUNT {
+            outcome_tracker.begin_step();
+            assert_eq!(
+                outcome_tracker.record_read("code-read_file", same_args, 5),
+                expected
+            );
+            assert!(outcome_tracker.record_step(true).redundant_steps >= 1);
+        }
+        assert_eq!(
+            outcome_tracker.record_read("code-read_file", same_args, 5),
+            REPEATED_READ_FAIL_COUNT + 1
         );
     }
 }

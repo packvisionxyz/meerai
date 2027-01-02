@@ -318,6 +318,9 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     if (cr.reviewerRunning) {
       return ('AI Reviewing', AppTone.info);
     }
+    if (cr.attentionReason == 'interrupted') {
+      return ('Interrupted', AppTone.warning);
+    }
     if (cr.attentionReason == 'apply_failed') {
       return ('Apply Conflict', AppTone.destructive);
     }
@@ -423,8 +426,16 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     final doneNoCommitLabel = isWorktree
         ? 'Apply (No Commit)'
         : 'Mark Done (No Commit)';
+    final isInterrupted =
+        !cr.reviewerRunning && cr.attentionReason == 'interrupted';
+    final effectiveSummary = summary.isNotEmpty
+        ? summary
+        : (isInterrupted
+              ? 'Stopped while AI review was running. Click Continue to resume from the preserved session.'
+              : '');
     final isApplyFailed = cr.attentionReason == 'apply_failed';
     final needsFixes =
+        !isInterrupted &&
         !isApplyFailed &&
         (cr.lastReviewVerdict == 'escalated' ||
             cr.lastReviewVerdict == 'changes_requested');
@@ -433,7 +444,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         _needsReview.permissionRequests.any((p) => p.kind == 'network') ||
         extractSuggestedNetworkPatternsFromText(summary).isNotEmpty ||
         _looksLikeNetworkBlock(summary);
-    final hasBody = summary.isNotEmpty || expanded;
+    final hasBody = effectiveSummary.isNotEmpty || expanded;
 
     final actions = <ReviewCardAction>[];
     final moreItems = <MenuItem<String>>[];
@@ -446,7 +457,42 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
       onPressed: () => unawaited(_toggleDiff(cr.id)),
     );
 
-    if (isApplyFailed) {
+    if (isInterrupted) {
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-continue-${cr.id}'),
+          label: 'Continue',
+          style: ReviewCardActionStyle.primary,
+          onPressed: () => unawaited(
+            _runCrAction(
+              cr.id,
+              (c) => c.continueChangeRequest(widget.projectId, cr.id),
+            ),
+          ),
+        ),
+      );
+      actions.add(diffAction);
+      moreItems.addAll([
+        MenuItem(
+          value: 'commit',
+          label: commitLabel,
+          icon: Icons.commit,
+          itemKey: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'apply_only',
+          label: doneNoCommitLabel,
+          icon: Icons.check,
+          itemKey: Key('studio-needs-review-cr-apply-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'request_changes',
+          label: 'Request Changes',
+          icon: Icons.rate_review_outlined,
+          itemKey: Key('studio-needs-review-cr-changes-${cr.id}'),
+        ),
+      ]);
+    } else if (isApplyFailed) {
       actions.add(
         ReviewCardAction(
           key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
@@ -684,9 +730,11 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
       child: ReviewCard(
         cardKey: Key('studio-needs-review-cr-${cr.id}'),
         tone: tone,
-        icon: cr.lastReviewVerdict == 'approved'
-            ? Icons.verified_outlined
-            : Icons.difference_outlined,
+        icon: isInterrupted
+            ? Icons.pause_circle_outline
+            : (cr.lastReviewVerdict == 'approved'
+                  ? Icons.verified_outlined
+                  : Icons.difference_outlined),
         busy: busy,
         title: heading,
         subtitle:
@@ -702,13 +750,13 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (summary.isNotEmpty)
+                  if (effectiveSummary.isNotEmpty)
                     Text(
-                      summary,
+                      effectiveSummary,
                       style: AppTypography.bodySecondary(colors.foreground),
                     ),
                   if (expanded) ...[
-                    if (summary.isNotEmpty) const SizedBox(height: 8),
+                    if (effectiveSummary.isNotEmpty) const SizedBox(height: 8),
                     _buildCrDiffBody(colors, diff),
                   ],
                 ],

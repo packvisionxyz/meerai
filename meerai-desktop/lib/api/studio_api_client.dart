@@ -7194,6 +7194,7 @@ class StudioChangeRequestInfo {
     this.totalCostUsd = 0.0,
     this.createdAtMs = 0,
     this.updatedAtMs = 0,
+    this.completedAtMs,
   });
 
   final String id;
@@ -7260,6 +7261,7 @@ class StudioChangeRequestInfo {
   final double totalCostUsd;
   final int createdAtMs;
   final int updatedAtMs;
+  final int? completedAtMs;
 
   StudioChangeRequestInfo copyWith({
     String? id,
@@ -7301,6 +7303,8 @@ class StudioChangeRequestInfo {
     double? totalCostUsd,
     int? createdAtMs,
     int? updatedAtMs,
+    int? completedAtMs,
+    bool clearCompletedAtMs = false,
   }) {
     return StudioChangeRequestInfo(
       id: id ?? this.id,
@@ -7343,6 +7347,9 @@ class StudioChangeRequestInfo {
       totalCostUsd: totalCostUsd ?? this.totalCostUsd,
       createdAtMs: createdAtMs ?? this.createdAtMs,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      completedAtMs: clearCompletedAtMs
+          ? null
+          : (completedAtMs ?? this.completedAtMs),
     );
   }
 
@@ -7411,6 +7418,7 @@ class StudioChangeRequestInfo {
       totalCostUsd: (json['totalCostUsd'] as num?)?.toDouble() ?? 0.0,
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+      completedAtMs: (json['completedAtMs'] as num?)?.toInt(),
     );
   }
 }

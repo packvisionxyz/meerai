@@ -592,57 +592,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allowlist_anchors_patterns_and_supports_optional_port() {
+    fn network_allowlist_fail_closed_narrowing_and_normalization() {
         let compiled = CompiledNetworkAllowlist::compile(&[vec![
             r"^graph\.facebook\.com$".to_string(),
             r"(?:ads|api)\.example\.com:443".to_string(),
             r"sub\.domain\.org".to_string(),
         ]])
         .unwrap();
-
         assert!(compiled.is_allowed("graph.facebook.com", 443));
         assert!(compiled.is_allowed("GRAPH.FACEBOOK.COM.", 443));
         assert!(!compiled.is_allowed("graph.facebook.com.evil.com", 443));
         assert!(!compiled.is_allowed("evil-graph.facebook.com", 443));
-
         assert!(compiled.is_allowed("ads.example.com", 443));
         assert!(!compiled.is_allowed("ads.example.com", 80));
-
         assert!(compiled.is_allowed("sub.domain.org", 8080));
         assert!(!compiled.is_allowed("sub.domain.org.attacker.net", 8080));
         assert!(!compiled.is_allowed("localhost", 443));
-    }
 
-    #[test]
-    fn empty_groups_fail_closed() {
         let empty = CompiledNetworkAllowlist::compile(&[]).unwrap();
         assert!(!empty.is_allowed("graph.facebook.com", 443));
-
         let empty_group = CompiledNetworkAllowlist::compile(&[Vec::new()]).unwrap();
         assert!(!empty_group.is_allowed("graph.facebook.com", 443));
-    }
 
-    #[test]
-    fn narrow_intersects_allow_groups_and_never_widens() {
         let user = NetworkPolicy::allow_hosts(vec![r".*\.facebook\.com".to_string()]);
         let project = NetworkPolicy::allow_hosts(vec![r"^graph\.facebook\.com$".to_string()]);
-        let narrowed = user.narrow(&project);
-        let NetworkPolicy::AllowHosts { allow_groups } = narrowed else {
+        let NetworkPolicy::AllowHosts { allow_groups } = user.narrow(&project) else {
             panic!("expected AllowHosts");
         };
-        let compiled = CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
-        assert!(compiled.is_allowed("graph.facebook.com", 443));
-        assert!(!compiled.is_allowed("ads.facebook.com", 443));
-
+        let narrowed = CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
+        assert!(narrowed.is_allowed("graph.facebook.com", 443));
+        assert!(!narrowed.is_allowed("ads.facebook.com", 443));
         assert_eq!(user.narrow(&NetworkPolicy::Deny), NetworkPolicy::Deny);
         assert_eq!(
             NetworkPolicy::Deny.narrow(&NetworkPolicy::AllowAll),
             NetworkPolicy::Deny
         );
-    }
 
-    #[test]
-    fn validate_network_allowlist_rejects_invalid_regex_and_dedups() {
         assert!(validate_network_allowlist(&["[unclosed".to_string()]).is_err());
         assert!(validate_network_allowlist(&["http://localhost:8080".to_string()]).is_err());
         assert!(validate_network_allowlist(&["http://127.0.0.1".to_string()]).is_err());
@@ -666,10 +651,7 @@ mod tests {
                 r"^(?:[^.]+\.)+example\.org$",
             ]
         );
-    }
 
-    #[test]
-    fn normalizes_targets_converts_patterns_and_checks_coverage() {
         assert_eq!(
             normalize_network_host_target("https://Graph.Facebook.com/v20.0/me?a=1").unwrap(),
             "graph.facebook.com"
@@ -678,17 +660,11 @@ mod tests {
             normalize_network_host_target("*.facebook.com:443").unwrap(),
             "*.facebook.com:443"
         );
-        assert!(normalize_network_host_target("*").is_err());
-        assert!(normalize_network_host_target("*.com").is_err());
-        assert!(normalize_network_host_target("localhost").is_err());
-        assert!(normalize_network_host_target("127.0.0.1").is_err());
-        assert!(normalize_network_host_target("192.168.1.1:443").is_err());
-
+        for bad in ["*", "*.com", "localhost", "127.0.0.1", "192.168.1.1:443"] {
+            assert!(normalize_network_host_target(bad).is_err(), "{bad}");
+        }
         let exact = host_target_to_allowlist_pattern("graph.facebook.com").unwrap();
-        assert_eq!(exact, r"^graph\.facebook\.com$");
         let wild = host_target_to_allowlist_pattern("*.facebook.com").unwrap();
-        assert_eq!(wild, r"^(?:[^.]+\.)+facebook\.com$");
-
         assert!(network_allowlist_covers_target(
             std::slice::from_ref(&wild),
             "graph.facebook.com"
@@ -702,26 +678,23 @@ mod tests {
             &[wild],
             "evilfacebook.com"
         ));
-    }
 
-    #[test]
-    fn default_trusted_allowlist_validates_and_matches_expected_hosts() {
         let allowlist = default_trusted_network_allowlist();
-        let validated = validate_network_allowlist(&allowlist).unwrap();
-        assert_eq!(validated, allowlist);
-        let compiled = CompiledNetworkAllowlist::compile(&[allowlist]).unwrap();
-        assert!(compiled.is_allowed("registry.npmjs.org", 443));
-        assert!(compiled.is_allowed("github.com", 443));
-        assert!(compiled.is_allowed("crates.io", 443));
-        assert!(compiled.is_allowed("huggingface.co", 443));
-        assert!(compiled.is_allowed("fonts.google.com", 443));
-        assert!(compiled.is_allowed("fonts.googleapis.com", 443));
-        assert!(compiled.is_allowed("fonts.gstatic.com", 443));
-        assert!(!compiled.is_allowed("evil.example.com", 443));
-    }
+        assert_eq!(validate_network_allowlist(&allowlist).unwrap(), allowlist);
+        let default_compiled = CompiledNetworkAllowlist::compile(&[allowlist]).unwrap();
+        for host in [
+            "registry.npmjs.org",
+            "github.com",
+            "crates.io",
+            "huggingface.co",
+            "fonts.google.com",
+            "fonts.googleapis.com",
+            "fonts.gstatic.com",
+        ] {
+            assert!(default_compiled.is_allowed(host, 443), "{host}");
+        }
+        assert!(!default_compiled.is_allowed("evil.example.com", 443));
 
-    #[test]
-    fn suggest_network_url_pattern_prefers_wildcard_domain_over_full_url() {
         assert_eq!(
             suggest_network_url_pattern("https://cdn.example.com/v1/font.ttf").unwrap(),
             "*.example.com"

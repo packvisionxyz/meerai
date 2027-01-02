@@ -943,18 +943,16 @@ void main() {
     },
   );
 
-  test('formatHumanSchedule converts cron expressions into plain English', () {
-    expect(formatHumanSchedule('0 * * * *'), 'Every hour');
-    expect(formatHumanSchedule('*/15 * * * *'), 'Every 15 minutes');
-    expect(formatHumanSchedule('0 7 * * *'), 'Every day at 7:00');
-    expect(formatHumanSchedule('30 9 * * 1-5'), 'Weekdays at 9:30');
-    expect(formatHumanSchedule('0 8 * * 1'), 'Every Monday at 8:00');
-    expect(formatHumanSchedule('0 8 1 * *'), '0 8 1 * *');
-  });
-
   testWidgets(
-    'HubWorkspaceRail lists all workspaces and keeps order on selection',
+    'formatHumanSchedule and HubWorkspaceRail preserve order on selection',
     (tester) async {
+      expect(formatHumanSchedule('0 * * * *'), 'Every hour');
+      expect(formatHumanSchedule('*/15 * * * *'), 'Every 15 minutes');
+      expect(formatHumanSchedule('0 7 * * *'), 'Every day at 7:00');
+      expect(formatHumanSchedule('30 9 * * 1-5'), 'Weekdays at 9:30');
+      expect(formatHumanSchedule('0 8 * * 1'), 'Every Monday at 8:00');
+      expect(formatHumanSchedule('0 8 1 * *'), '0 8 1 * *');
+
       await tester.binding.setSurfaceSize(const Size(1280, 820));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 

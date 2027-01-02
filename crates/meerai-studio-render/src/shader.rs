@@ -188,53 +188,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_good_and_broken_wgsl() {
-        let good = r#"
+    fn validates_good_and_broken_wgsl_and_glsl() {
+        let good_wgsl = r#"
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
     return vec4<f32>(0.2, 0.5, 0.9, 1.0);
 }
 "#;
-        let report = validate_wgsl(good);
+        let report = validate_wgsl(good_wgsl);
         assert!(report.valid, "{:?}", report.diagnostics);
         assert_eq!(report.entry_points.len(), 1);
         assert_eq!(report.entry_points[0].name, "fs_main");
         assert_eq!(report.entry_points[0].stage, ShaderStageKind::Fragment);
-
-        let syntax_bad =
-            "@fragment\nfn fs_main() -> @location(0) vec4<f32> {\n    return vec4<f32>(1.0\n}\n";
-        let syntax_report = validate_wgsl(syntax_bad);
+        let syntax_report = validate_wgsl(
+            "@fragment\nfn fs_main() -> @location(0) vec4<f32> {\n    return vec4<f32>(1.0\n}\n",
+        );
         assert!(!syntax_report.valid);
         assert!(!syntax_report.diagnostics.is_empty());
         assert!(syntax_report.diagnostics[0].line.is_some());
-
-        let type_bad = r#"
-@fragment
-fn fs_main() -> @location(0) vec4<f32> {
-    return 1.0;
-}
-"#;
-        let type_report = validate_wgsl(type_bad);
+        let type_report = validate_wgsl(
+            "@fragment\nfn fs_main() -> @location(0) vec4<f32> {\n    return 1.0;\n}\n",
+        );
         assert!(!type_report.valid);
         assert!(!type_report.diagnostics.is_empty());
-    }
 
-    #[test]
-    fn validates_good_and_broken_glsl() {
-        let good = r#"#version 450
-layout(location = 0) out vec4 fragColor;
-void main() {
-    fragColor = vec4(0.1, 0.7, 0.4, 1.0);
-}
-"#;
-        let report = validate_glsl(good, ShaderStageKind::Fragment);
-        assert!(report.valid, "{:?}", report.diagnostics);
-        assert_eq!(report.entry_points.len(), 1);
-        assert_eq!(report.entry_points[0].stage, ShaderStageKind::Fragment);
-
-        let bad = "#version 450\nvoid main() {\n    missing_var = 1.0;\n}\n";
-        let bad_report = validate_glsl(bad, ShaderStageKind::Fragment);
-        assert!(!bad_report.valid);
-        assert!(!bad_report.diagnostics.is_empty());
+        let good_glsl = "#version 450\nlayout(location = 0) out vec4 fragColor;\nvoid main() {\n    fragColor = vec4(0.1, 0.7, 0.4, 1.0);\n}\n";
+        let glsl_report = validate_glsl(good_glsl, ShaderStageKind::Fragment);
+        assert!(glsl_report.valid, "{:?}", glsl_report.diagnostics);
+        assert_eq!(glsl_report.entry_points.len(), 1);
+        assert_eq!(glsl_report.entry_points[0].stage, ShaderStageKind::Fragment);
+        let bad_glsl = validate_glsl(
+            "#version 450\nvoid main() {\n    missing_var = 1.0;\n}\n",
+            ShaderStageKind::Fragment,
+        );
+        assert!(!bad_glsl.valid);
+        assert!(!bad_glsl.diagnostics.is_empty());
     }
 }

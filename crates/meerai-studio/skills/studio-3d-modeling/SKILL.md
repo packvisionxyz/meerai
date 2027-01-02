@@ -12,7 +12,7 @@ Build clean, game-ready and staging-ready 3D meshes across Three.js, Rust `wgpu`
 ## 2. Representation and Reference Lock
 
 - **Reference lock first:** Lock `1–3` concept images or blueprints in `assets/concepts/` (and a 5-color palette) before writing geometry.
-- **Prefer high-level tools over raw vertex arrays:** Default to parametric modeling—headless Blender `bpy` modifiers ([blender-bpy-bridge.md](blender-bpy-bridge.md)), `sculta` CAD CLI (`studio-request_permission(kind: "binary", target: "sculta")` or `bunx sculta-3d`), Three.js `LatheGeometry`/`ExtrudeGeometry`/`TubeGeometry`, or `studio-generate_media(modality: "3d")` remeshed to `.glb`. Avoid hand-typing raw `Vec<Vertex>` triangle buffers for hero or organic assets unless `CONSTITUTION.md` strictly forbids external asset files.
+- **Prefer high-level tools over raw vertex arrays:** Default to parametric modeling—`studio-build_rigged_glb` (for bound bones, blended weights, and procedural clips), headless Blender `bpy` modifiers ([blender-bpy-bridge.md](blender-bpy-bridge.md)), `sculta` CAD CLI (`studio-request_permission(kind: "binary", target: "sculta")` or `bunx sculta-3d`), Three.js `LatheGeometry`/`ExtrudeGeometry`/`TubeGeometry`, or `studio-generate_media(modality: "3d")` remeshed to `.glb`. Avoid hand-typing raw `Vec<Vertex>` triangle buffers for hero or organic assets unless `CONSTITUTION.md` strictly forbids external asset files.
 
 ## 3. 3-Scale Silhouette and Ground Continuity Grammar
 

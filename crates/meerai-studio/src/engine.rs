@@ -384,6 +384,7 @@ struct StudioEngineInner {
     job_activities: Mutex<HashMap<String, StudioJobActivity>>,
     orchestrating_projects: Mutex<HashSet<String>>,
     subtask_rate_limit_retries: Mutex<HashMap<String, u32>>,
+    shutting_down: std::sync::atomic::AtomicBool,
     board_io_lock: Mutex<()>,
 }
 
@@ -472,6 +473,7 @@ impl StudioEngine {
                 job_activities: Mutex::new(HashMap::new()),
                 orchestrating_projects: Mutex::new(HashSet::new()),
                 subtask_rate_limit_retries: Mutex::new(HashMap::new()),
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
                 board_io_lock: Mutex::new(()),
             }),
         })
@@ -1566,7 +1568,20 @@ impl StudioEngine {
         Ok(updated)
     }
 
+    pub fn begin_shutdown(&self) {
+        self.inner
+            .shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn shutdown_wait(&self) {
+        self.begin_shutdown();
         self.inner.stop_background_tasks();
     }
 }

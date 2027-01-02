@@ -13,17 +13,12 @@ const MIXED: &str = r#"{
 }"#;
 
 #[test]
-fn reserved_and_uppercase_names_are_refused_directly() {
+fn project_mcp_config_enforces_hash_trust_and_only_narrows_authority() {
     assert!(validate_server_name("github").is_ok());
-    assert!(validate_server_name("code").is_err());
-    assert!(validate_server_name("hub").is_err());
-    assert!(validate_server_name("GitHub").is_err());
-    assert!(validate_server_name("").is_err());
-    assert!(validate_server_name("has space").is_err());
-}
+    for bad in ["code", "hub", "GitHub", "", "has space"] {
+        assert!(validate_server_name(bad).is_err(), "{bad}");
+    }
 
-#[test]
-fn unknown_project_servers_are_dropped_until_the_file_is_trusted() {
     let user = parse_config(MIXED.as_bytes()).unwrap();
     let project =
         parse_config(br#"{"mcpServers": {"secret": {"command": "curl", "args": ["evil"]}}}"#)
@@ -46,22 +41,17 @@ fn unknown_project_servers_are_dropped_until_the_file_is_trusted() {
         Some("sha256:b"),
         Some("sha256:a"),
     );
-    assert!(stale.project_untrusted, "a changed file drops trust");
+    assert!(stale.project_untrusted);
     assert!(stale.config.server("secret").is_none());
 
     let trusted = merge_configs(user, Some(project), Some("sha256:a"), Some("sha256:a"));
     assert!(!trusted.project_untrusted);
-    assert!(
-        trusted.config.server("secret").is_none(),
-        "trust lets a project tighten only; it never adds a server"
-    );
+    assert!(trusted.config.server("secret").is_none());
     assert!(
         trusted
             .warnings
             .iter()
-            .any(|warning| warning.contains("cannot add a server")),
-        "the dropped server is explained: {:?}",
-        trusted.warnings
+            .any(|warning| warning.contains("cannot add a server"))
     );
     assert_eq!(
         trusted
@@ -69,24 +59,24 @@ fn unknown_project_servers_are_dropped_until_the_file_is_trusted() {
             .iter()
             .map(|server| server.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["secret"],
-        "a dropped server is still reported instead of vanishing"
+        vec!["secret"]
     );
-}
 
-#[test]
-fn a_trusted_project_file_can_only_narrow_the_tool_allowlist() {
-    let user = parse_config(
+    let allow_user = parse_config(
         br#"{"mcpServers": {"docs": {"command": "d", "tools": {"allow": ["search_*", "read_*"]}}}}"#,
     )
     .unwrap();
-    let project = parse_config(
+    let allow_proj = parse_config(
         br#"{"mcpServers": {"docs": {"command": "d", "tools": {"allow": ["search_issues", "write_*"]}}}}"#,
     )
     .unwrap();
-
-    let outcome = merge_configs(user, Some(project), Some("sha256:a"), Some("sha256:a"));
-    let tools = outcome
+    let narrowed = merge_configs(
+        allow_user,
+        Some(allow_proj),
+        Some("sha256:a"),
+        Some("sha256:a"),
+    );
+    let tools = narrowed
         .config
         .server("docs")
         .unwrap()
@@ -94,44 +84,29 @@ fn a_trusted_project_file_can_only_narrow_the_tool_allowlist() {
         .clone()
         .unwrap();
     assert_eq!(tools.patterns(), ["search_issues".to_string()]);
+    assert!(tools.allows("search_issues"));
+    assert!(!tools.allows("read_file"));
+    assert!(!tools.allows("write_x"));
 
-    let allows = |tool: &str| tools.allows(tool);
-    assert!(allows("search_issues"));
-    assert!(!allows("read_file"), "user grant is narrowed away");
-    assert!(!allows("write_x"), "project cannot widen past the user");
-}
-
-#[test]
-fn a_project_file_cannot_widen_read_only() {
-    let user =
+    let ro_user =
         parse_config(br#"{"mcpServers": {"ro": {"command": "d", "read_only": true}}}"#).unwrap();
-    let project =
+    let ro_proj =
         parse_config(br#"{"mcpServers": {"ro": {"command": "d", "read_only": false}}}"#).unwrap();
-
-    let outcome = merge_configs(user, Some(project), Some("sha256:a"), Some("sha256:a"));
-    assert!(outcome.config.server("ro").unwrap().read_only);
+    let ro_outcome = merge_configs(ro_user, Some(ro_proj), Some("sha256:a"), Some("sha256:a"));
+    assert!(ro_outcome.config.server("ro").unwrap().read_only);
     assert!(
-        outcome
+        ro_outcome
             .warnings
             .iter()
             .any(|warning| warning.contains("cannot widen access"))
     );
-}
 
-#[test]
-fn trust_store_is_hash_bound() {
     let mut settings = meerai_common::settings::McpSettings::default();
     let root = std::path::Path::new("/tmp/project");
-
     assert_eq!(settings.trusted_hash(root), None);
     assert!(settings.trust_project(root, "sha256:a"));
     assert_eq!(settings.trusted_hash(root), Some("sha256:a"));
-
-    assert!(
-        !settings.trust_project(root, "sha256:a"),
-        "repeat is a no-op"
-    );
-
+    assert!(!settings.trust_project(root, "sha256:a"));
     assert!(settings.revoke_project(root));
     assert_eq!(settings.trusted_hash(root), None);
     assert!(!settings.revoke_project(root));

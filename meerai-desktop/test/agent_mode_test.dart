@@ -593,138 +593,122 @@ void main() {
     },
   );
 
-  test('formatApiError converts SocketException into a clean message', () {
-    final msg = formatApiError(
-      const SocketException(
-        'Write failed',
-        osError: OSError('Broken pipe', 32),
-      ),
-    );
-    expect(msg, isNot(contains('Broken pipe')));
-    expect(msg, isNot(contains('errno')));
-    expect(msg, contains('Could not reach the local Meerai service'));
-  });
-
-  testWidgets('AgentSessionRail groups sessions by working directory', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1200, 780));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
-    late Directory tempDir;
-    late DaemonController daemonController;
-    late FakeAgentApiClient fakeAgent;
-
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('meerai_group_test_');
-      final paths = MeeraiPaths(
-        configDir: '${tempDir.path}/config/meerai',
-        dataDir: '${tempDir.path}/data/meerai',
+  testWidgets(
+    'formatApiError, AgentSessionRail grouping, and DrawerTabBar/DrawerLauncher hover actions',
+    (tester) async {
+      final msg = formatApiError(
+        const SocketException(
+          'Write failed',
+          osError: OSError('Broken pipe', 32),
+        ),
       );
-      final api = FakeDaemonApiClient()
-        ..health = const HealthInfo(
-          status: 'ok',
-          port: 28860,
-          exposure: 'local_only',
-          hubEnabled: true,
-        );
-      daemonController = DaemonController(
-        paths: paths,
-        apiClient: api,
-        secretStore: FakeSecretStore(),
-        lockReader: FakeDaemonLockReader()
-          ..nextLock = const DaemonLockInfo(
-            pid: 4321,
-            port: 28860,
-            startedAtMs: 1000,
-          ),
-        processStarter: FakeProcessStarter(),
-        binaryResolver: () async => '/usr/local/bin/meerai',
-        healthPollInterval: const Duration(milliseconds: 5),
-      );
-      await daemonController.initialize();
-    });
+      expect(msg, isNot(contains('Broken pipe')));
+      expect(msg, isNot(contains('errno')));
+      expect(msg, contains('Could not reach the local Meerai service'));
 
-    final bridge = MeeraiRustBridge.open();
-    final target = daemonController.serverTarget;
-    fakeAgent = _MultiCwdAgentApiClient(target: target);
-
-    addTearDown(() async {
+      await tester.binding.setSurfaceSize(const Size(1200, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      late Directory tempDir;
+      late DaemonController daemonController;
       await tester.runAsync(() async {
-        daemonController.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        tempDir = await Directory.systemTemp.createTemp('meerai_group_test_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28860,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 4321,
+              port: 28860,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
       });
-    });
+      final fakeAgent = _MultiCwdAgentApiClient(
+        target: daemonController.serverTarget,
+      );
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          daemonController.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: Scaffold(
-          body: AgentModeView(
-            daemonController: daemonController,
-            bridge: bridge,
-            clientFactory: (_) => fakeAgent,
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: AgentModeView(
+              daemonController: daemonController,
+              bridge: MeeraiRustBridge.open(),
+              clientFactory: (_) => fakeAgent,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
-
-    expect(
-      find.byKey(const Key('agent-project-group-agent-demo')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const Key('agent-project-group-packvision')),
-      findsOneWidget,
-    );
-    expect(find.text('Fix hub bridge'), findsOneWidget);
-    expect(find.text('New task'), findsAtLeastNWidgets(2));
-
-    final agentDemoGroupYBefore = tester
-        .getTopLeft(find.byKey(const Key('agent-project-group-agent-demo')))
-        .dy;
-    final packvisionGroupYBefore = tester
-        .getTopLeft(find.byKey(const Key('agent-project-group-packvision')))
-        .dy;
-    final olderRowYBefore = tester.getTopLeft(find.text('Older task')).dy;
-    final newerRowYBefore = tester.getTopLeft(find.text('Newer task')).dy;
-    expect(agentDemoGroupYBefore, lessThan(packvisionGroupYBefore));
-    expect(newerRowYBefore, lessThan(olderRowYBefore));
-
-    await tester.tap(find.text('Older task'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(tester.getTopLeft(find.text('Older task')).dy, olderRowYBefore);
-    expect(tester.getTopLeft(find.text('Newer task')).dy, newerRowYBefore);
-
-    await tester.tap(find.text('Fix hub bridge'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(
-      tester
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        find.byKey(const Key('agent-project-group-agent-demo')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('agent-project-group-packvision')),
+        findsOneWidget,
+      );
+      expect(find.text('Fix hub bridge'), findsOneWidget);
+      expect(find.text('New task'), findsAtLeastNWidgets(2));
+      final agentDemoY = tester
           .getTopLeft(find.byKey(const Key('agent-project-group-agent-demo')))
-          .dy,
-      agentDemoGroupYBefore,
-    );
-    expect(
-      tester
+          .dy;
+      final packvisionY = tester
           .getTopLeft(find.byKey(const Key('agent-project-group-packvision')))
-          .dy,
-      packvisionGroupYBefore,
-    );
-  });
+          .dy;
+      final olderY = tester.getTopLeft(find.text('Older task')).dy;
+      final newerY = tester.getTopLeft(find.text('Newer task')).dy;
+      expect(agentDemoY, lessThan(packvisionY));
+      expect(newerY, lessThan(olderY));
+      await tester.tap(find.text('Older task'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(tester.getTopLeft(find.text('Older task')).dy, olderY);
+      expect(tester.getTopLeft(find.text('Newer task')).dy, newerY);
+      await tester.tap(find.text('Fix hub bridge'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        tester
+            .getTopLeft(find.byKey(const Key('agent-project-group-agent-demo')))
+            .dy,
+        agentDemoY,
+      );
+      expect(
+        tester
+            .getTopLeft(find.byKey(const Key('agent-project-group-packvision')))
+            .dy,
+        packvisionY,
+      );
 
-  testWidgets(
-    'DrawerTabBar and DrawerLauncher omit quick actions and reveal hover add actions',
-    (tester) async {
       var tabAddCalls = 0;
       var tileTapCalls = 0;
       var tileAddCalls = 0;
-
       await tester.pumpWidget(
         MaterialApp(
           theme: buildAppTheme(Brightness.dark),
@@ -773,10 +757,8 @@ void main() {
         ),
       );
       await tester.pump();
-
       expect(find.byKey(const Key('drawer-quick-actions-row')), findsNothing);
       expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
-
       double opacityOf(Key key) => tester
           .widget<AnimatedOpacity>(
             find
@@ -787,32 +769,26 @@ void main() {
                 .first,
           )
           .opacity;
-
       expect(opacityOf(const Key('test-chat-chip-add')), 0.0);
       expect(opacityOf(const Key('test-chat-tile-add')), 0.0);
-
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
-
       await mouse.moveTo(
         tester.getCenter(find.byKey(const Key('test-chat-chip'))),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(opacityOf(const Key('test-chat-chip-add')), 1.0);
-
       await tester.tap(find.byKey(const Key('test-chat-chip-add')));
       await tester.pump();
       expect(tabAddCalls, 1);
-
       await mouse.moveTo(
         tester.getCenter(find.byKey(const Key('test-chat-tile'))),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(opacityOf(const Key('test-chat-tile-add')), 1.0);
-
       await tester.tap(find.byKey(const Key('test-chat-tile-add')));
       await tester.pump();
       expect(tileAddCalls, 1);

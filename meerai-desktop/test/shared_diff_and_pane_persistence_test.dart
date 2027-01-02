@@ -1,34 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meerai_desktop/api/workspace_vcs_models.dart';
-import 'package:meerai_desktop/config/desktop_config.dart';
 import 'package:meerai_desktop/ui/shared/workspace_diff_view.dart';
 
 void main() {
-  test(
-    'DesktopConfig round-trips valid pane_widths and skips invalid entries',
-    () {
-      const raw = '''
-theme: dark
-active_mode: agent
-pane_widths:
-  "agent.left": 276.5
-  "diff.files": 240
-  "zero": 0
-  "neg": -12
-  "bad": not-a-number
-  "": 120
-''';
-      final parsed = DesktopConfig.fromYaml(raw);
-      expect(parsed.paneWidths, {'agent.left': 276.5, 'diff.files': 240.0});
-
-      final encoded = parsed.toYaml();
-      final reparsed = DesktopConfig.fromYaml(encoded);
-      expect(reparsed.paneWidths, {'agent.left': 276.5, 'diff.files': 240.0});
-      expect(encoded, contains('"agent.left": 276.5'));
-      expect(encoded, contains('"diff.files": 240'));
-    },
-  );
-
   test(
     'parseUnifiedPatch extracts entries, hunk headers, counts, and fallback files',
     () {

@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn rust_classifies_keywords_strings_and_comments() {
+    fn rust_tree_sitter_classifies_tokens_functions_and_types() {
         let lines = sample(
             Grammar::Rust,
             Language::Rust,
@@ -381,10 +381,7 @@ mod tests {
         assert!(kinds.contains(&TokenKind::String));
         assert!(kinds.contains(&TokenKind::Comment));
         assert_eq!(texts(&lines)[1], "    let name = \"meerai\"; // note");
-    }
 
-    #[test]
-    fn functions_and_types_are_classified() {
         let python = sample(
             Grammar::Python,
             Language::Python,
@@ -395,7 +392,6 @@ mod tests {
                 .iter()
                 .any(|token| token.text == "run" && token.kind == TokenKind::Function)
         );
-
         let go = sample(
             Grammar::Go,
             Language::Go,
@@ -411,7 +407,6 @@ mod tests {
                 .iter()
                 .any(|token| token.text == "Widget" && token.kind == TokenKind::Type)
         );
-
         let ts = sample(
             Grammar::TypeScript,
             Language::TypeScript,

@@ -1555,7 +1555,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_openai_resp_provider_supports_probing() {
+    fn bundled_and_custom_providers_load_with_valid_default_models() {
         let validated = validate_custom_provider_spec(
             CustomProviderSpec {
                 id: Some("resp-proxy".to_string()),
@@ -1577,34 +1577,34 @@ mod tests {
         rt.apply_custom_provider(validated.info, validated.base_url);
         assert!(rt.can_probe_provider("resp-proxy"));
         assert!(!rt.can_probe_provider("openai"));
-    }
 
-    #[test]
-    fn bundled_providers_yml_loads_opencode_and_direct_providers() {
         let catalog = ProviderCatalog::new();
-
         let ids: Vec<&str> = catalog.providers().iter().map(|p| p.id.as_str()).collect();
-        assert!(ids.contains(&"opencode-go"));
-        assert!(ids.contains(&"opencode"));
-        assert!(ids.contains(&"openrouter"));
-        assert!(ids.contains(&"qwen-cloud"));
-        assert!(ids.contains(&"gemini"));
-        assert!(ids.contains(&"openai"));
-        assert!(ids.contains(&"anthropic"));
-        assert!(ids.contains(&"deepseek"));
-        assert!(ids.contains(&"xai"));
-        assert!(ids.contains(&"zai-coding"));
-        assert!(ids.contains(&"moonshot"));
-        assert!(ids.contains(&"mistral"));
-        assert!(ids.contains(&"fireworks"));
-        assert!(ids.contains(&"ollama"));
-        assert!(ids.contains(&"llama-cpp"));
+        for expected in [
+            "opencode-go",
+            "opencode",
+            "openrouter",
+            "qwen-cloud",
+            "gemini",
+            "openai",
+            "anthropic",
+            "deepseek",
+            "xai",
+            "zai-coding",
+            "moonshot",
+            "mistral",
+            "fireworks",
+            "ollama",
+            "llama-cpp",
+        ] {
+            assert!(ids.contains(&expected), "{expected}");
+        }
         assert!(!ids.contains(&"groq"));
         assert!(!ids.contains(&"alibaba-token-plan"));
-
-        let ollama = catalog.provider("ollama").unwrap();
-        assert_eq!(ollama.auth, ProviderAuthKind::None);
-
+        assert_eq!(
+            catalog.provider("ollama").unwrap().auth,
+            ProviderAuthKind::None
+        );
         let llama_cpp = catalog.provider("llama-cpp").unwrap();
         assert_eq!(llama_cpp.auth, ProviderAuthKind::None);
         assert_eq!(llama_cpp.adapter, "openai");
@@ -1616,24 +1616,20 @@ mod tests {
             catalog.format_genai_spec("llama-cpp", "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"),
             "openai::ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M"
         );
-
         let qwen = catalog.provider("qwen-cloud").unwrap();
         assert_eq!(qwen.adapter, "qwen_cloud");
         assert_eq!(
             qwen.default_base_url.as_deref(),
             Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/")
         );
-
         let zai = catalog.provider("zai-coding").unwrap();
         assert_eq!(zai.adapter, "zai");
         assert_eq!(
             zai.default_base_url.as_deref(),
             Some("https://api.z.ai/api/coding/paas/v4/")
         );
-
         assert_eq!(catalog.provider("moonshot").unwrap().adapter, "moonshot");
         assert_eq!(catalog.provider("mistral").unwrap().adapter, "mistral");
-
         let fireworks = catalog.provider("fireworks").unwrap();
         assert_eq!(fireworks.adapter, "fireworks");
         assert_eq!(
@@ -1649,7 +1645,6 @@ mod tests {
             catalog.format_genai_spec("fireworks", "llama-v3p1-8b-instruct"),
             "fireworks::llama-v3p1-8b-instruct"
         );
-
         let openai = catalog.provider("openai").unwrap();
         assert_eq!(openai.adapter, "openai_resp");
         assert_eq!(openai.auth, ProviderAuthKind::Either);
@@ -1657,7 +1652,6 @@ mod tests {
             catalog.format_genai_spec("openai", "gpt-5"),
             "openai_resp::gpt-5"
         );
-
         assert_eq!(
             catalog.format_genai_spec("opencode-go", "deepseek-v4.1-flash"),
             "opencode_go::deepseek-v4.1-flash"
@@ -1678,11 +1672,7 @@ mod tests {
             catalog.format_genai_spec("custom-proxy", "my-custom-model"),
             "openai::my-custom-model"
         );
-    }
 
-    #[test]
-    fn bundled_default_models_exist_in_the_model_table() {
-        let catalog = ProviderCatalog::new();
         for provider in catalog.providers() {
             let Some(default) = provider.default_model.as_deref() else {
                 continue;

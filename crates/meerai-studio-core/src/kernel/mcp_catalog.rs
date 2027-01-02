@@ -253,6 +253,16 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
             0.35,
         ),
         preset(
+            "unirig",
+            "UniRig Auto-Rigger",
+            Spatial3d,
+            Generator,
+            &[Http, Stdio],
+            &[None, Bearer, Env],
+            true,
+            0.0,
+        ),
+        preset(
             "blender",
             "Blender",
             Spatial3d,
@@ -321,6 +331,16 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
             &[Bearer, Env],
             false,
             0.40,
+        ),
+        preset(
+            "minimax-video",
+            "MiniMax Hailuo / H3",
+            VideoStt,
+            Generator,
+            &[Http, Stdio],
+            &[Bearer, Env],
+            false,
+            0.35,
         ),
         preset(
             "whisper",

@@ -1040,28 +1040,26 @@ mod tests {
                 .iter()
                 .any(|r| r.alias == "other")
         );
-    }
 
-    #[test]
-    fn multi_repo_tickets_cross_repo_deps_commits_and_graph() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data_dir = tmp.path().join("data");
-        let primary_dir = tmp.path().join("primary");
-        let api_dir = tmp.path().join("api-repo");
-        let web_dir = tmp.path().join("web-repo");
-        fs::create_dir_all(&primary_dir).unwrap();
-        fs::create_dir_all(&api_dir).unwrap();
-        fs::create_dir_all(&web_dir).unwrap();
-        fs::write(api_dir.join("AGENTS.md"), "API_ONLY_CONVENTION\n").unwrap();
-        fs::write(web_dir.join("AGENTS.md"), "WEB_ONLY_CONVENTION\n").unwrap();
-
+        let tmp2 = tempfile::tempdir().unwrap();
+        let data_dir2 = tmp2.path().join("data");
+        let primary_dir2 = tmp2.path().join("primary");
+        let api_dir2 = tmp2.path().join("api-repo");
+        let web_dir2 = tmp2.path().join("web-repo");
+        for d in [&data_dir2, &primary_dir2, &api_dir2, &web_dir2] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(api_dir2.join("AGENTS.md"), "API_ONLY_CONVENTION\n").unwrap();
+        fs::write(web_dir2.join("AGENTS.md"), "WEB_ONLY_CONVENTION\n").unwrap();
         let init_git = |dir: &Path| {
-            let status = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(dir)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q"])
+                    .current_dir(dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             for (k, v) in [
                 ("user.name", "Test User"),
                 ("user.email", "test@example.com"),
@@ -1093,26 +1091,24 @@ mod tests {
                     .success()
             );
         };
-        init_git(&primary_dir);
-        init_git(&api_dir);
-        init_git(&web_dir);
-
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
+        init_git(&primary_dir2);
+        init_git(&api_dir2);
+        init_git(&web_dir2);
+        let engine2 = StudioEngine::new(
             StudioEngineConfig {
                 config_dir: None,
-                data_dir: Some(data_dir),
+                data_dir: Some(data_dir2),
             },
-            store,
+            Store::open(":memory:").unwrap(),
             Arc::new(DummyOpener),
             SessionRegistry::new(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap();
-        let proj = engine
+        let proj2 = engine2
             .create_project(CreateStudioProjectInput {
                 name: "OrgApp".to_string(),
-                root_path: primary_dir.clone(),
+                root_path: primary_dir2,
                 template_id: "game".to_string(),
                 studio_kind: None,
                 modules: Some(vec![StudioModule::Dev]),
@@ -1120,13 +1116,12 @@ mod tests {
                 scaffold: true,
             })
             .unwrap();
-
-        engine
+        engine2
             .bind_project_repo(
-                &proj.id,
+                &proj2.id,
                 BindStudioRepoInput {
                     alias: "api".to_string(),
-                    root_path: api_dir.clone(),
+                    root_path: api_dir2.clone(),
                     access_mode: StudioRepoAccessMode::ReadWrite,
                     issue_key_prefix: Some("API".to_string()),
                     role: Some("backend".to_string()),
@@ -1136,12 +1131,12 @@ mod tests {
                 },
             )
             .unwrap();
-        engine
+        engine2
             .bind_project_repo(
-                &proj.id,
+                &proj2.id,
                 BindStudioRepoInput {
                     alias: "web".to_string(),
-                    root_path: web_dir.clone(),
+                    root_path: web_dir2,
                     access_mode: StudioRepoAccessMode::ReadWrite,
                     issue_key_prefix: Some("WEB".to_string()),
                     role: Some("frontend".to_string()),
@@ -1151,10 +1146,9 @@ mod tests {
                 },
             )
             .unwrap();
-
-        let primary_cr = engine
+        let primary_cr = engine2
             .create_change_request_in_repo(
-                &proj.id,
+                &proj2.id,
                 None,
                 None,
                 "Primary docs",
@@ -1168,9 +1162,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        let api_cr = engine
+        let api_cr = engine2
             .create_change_request_in_repo(
-                &proj.id,
+                &proj2.id,
                 None,
                 Some("api".to_string()),
                 "Add endpoint",
@@ -1184,9 +1178,9 @@ mod tests {
                 None,
             )
             .unwrap();
-        let web_cr = engine
+        let web_cr = engine2
             .create_change_request_in_repo(
-                &proj.id,
+                &proj2.id,
                 None,
                 Some("web".to_string()),
                 "Consume endpoint",
@@ -1200,14 +1194,12 @@ mod tests {
                 None,
             )
             .unwrap();
-
         assert!(primary_cr.issue_key.ends_with("-1"));
         assert_eq!(api_cr.issue_key, "API-1");
         assert_eq!(web_cr.issue_key, "WEB-1");
-
-        let web_cr = engine
+        let web_cr = engine2
             .update_change_request(
-                &proj.id,
+                &proj2.id,
                 &web_cr.id,
                 crate::board_store::StudioChangeRequestPatch {
                     depends_on: Some(vec![api_cr.issue_key.clone()]),
@@ -1215,20 +1207,19 @@ mod tests {
                 },
             )
             .unwrap();
-
-        let all_before = engine.list_change_requests(&proj.id, None, None).unwrap();
-        let unmet_before = crate::change_requests::unmet_cr_dependencies(&all_before, &web_cr);
-        assert_eq!(unmet_before, vec!["API-1".to_string()]);
-
-        let api_prompt = engine
-            .resolve_acp_role_prompt_for_repo(&proj.id, "director", Some("api"))
+        let all_before = engine2.list_change_requests(&proj2.id, None, None).unwrap();
+        assert_eq!(
+            crate::change_requests::unmet_cr_dependencies(&all_before, &web_cr),
+            vec!["API-1".to_string()]
+        );
+        let api_prompt = engine2
+            .resolve_acp_role_prompt_for_repo(&proj2.id, "director", Some("api"))
             .unwrap();
         assert!(api_prompt.contains("API_ONLY_CONVENTION"));
         assert!(!api_prompt.contains("WEB_ONLY_CONVENTION"));
-
-        engine
+        engine2
             .update_change_request(
-                &proj.id,
+                &proj2.id,
                 &api_cr.id,
                 crate::board_store::StudioChangeRequestPatch {
                     status: Some(crate::board_store::StudioChangeRequestStatus::InProgress),
@@ -1236,8 +1227,7 @@ mod tests {
                 },
             )
             .unwrap();
-
-        let graph_active = engine.get_project_repo_graph(&proj.id).unwrap();
+        let graph_active = engine2.get_project_repo_graph(&proj2.id).unwrap();
         assert!(
             graph_active
                 .repo_edges
@@ -1258,16 +1248,15 @@ mod tests {
                     && w.affected_repos.contains(&"web".to_string())
                     && w.affected_ticket_keys.contains(&"WEB-1".to_string()))
         );
-
-        fs::write(api_dir.join("endpoint.txt"), "ok\n").unwrap();
-        let api_changes = engine
-            .list_project_git_changes_in_repo(&proj.id, Some("api"))
+        fs::write(api_dir2.join("endpoint.txt"), "ok\n").unwrap();
+        let api_changes = engine2
+            .list_project_git_changes_in_repo(&proj2.id, Some("api"))
             .unwrap();
         assert!(api_changes.is_git_repo);
         assert!(api_changes.entries.iter().any(|e| e.path == "endpoint.txt"));
-        let commit_report = engine
+        let commit_report = engine2
             .commit_project_git_changes_in_repo(
-                &proj.id,
+                &proj2.id,
                 Some("api"),
                 "feat(api): add endpoint (API-1)",
                 Some(&["endpoint.txt".to_string()]),
@@ -1275,9 +1264,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(commit_report.files_committed, 1);
-
-        let api_loaded = engine
-            .list_change_requests(&proj.id, None, None)
+        let api_loaded = engine2
+            .list_change_requests(&proj2.id, None, None)
             .unwrap()
             .into_iter()
             .find(|c| c.id == api_cr.id)
@@ -1288,11 +1276,10 @@ mod tests {
                 .iter()
                 .any(|c| c.sha == commit_report.commit_oid)
         );
-        assert!(!api_dir.join("studio/plan.json").exists());
-
-        engine
+        assert!(!api_dir2.join("studio/plan.json").exists());
+        engine2
             .update_change_request(
-                &proj.id,
+                &proj2.id,
                 &api_cr.id,
                 crate::board_store::StudioChangeRequestPatch {
                     status: Some(crate::board_store::StudioChangeRequestStatus::Applied),
@@ -1300,11 +1287,9 @@ mod tests {
                 },
             )
             .unwrap();
-
-        let all_after = engine.list_change_requests(&proj.id, None, None).unwrap();
+        let all_after = engine2.list_change_requests(&proj2.id, None, None).unwrap();
         assert!(crate::change_requests::unmet_cr_dependencies(&all_after, &web_cr).is_empty());
-
-        let graph_done = engine.get_project_repo_graph(&proj.id).unwrap();
+        let graph_done = engine2.get_project_repo_graph(&proj2.id).unwrap();
         assert!(
             graph_done
                 .ticket_links

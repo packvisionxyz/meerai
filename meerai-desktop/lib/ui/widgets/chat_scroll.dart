@@ -49,7 +49,12 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   final Map<int, GlobalKey> _itemKeys = <int, GlobalKey>{};
   final GlobalKey _viewportKey = GlobalKey();
 
-  bool _nearBottom = true;
+  final ValueNotifier<bool> _nearBottomNotifier = ValueNotifier<bool>(true);
+  final ValueNotifier<int> _activeMapIndexNotifier = ValueNotifier<int>(-1);
+  bool get _nearBottom => _nearBottomNotifier.value;
+  set _nearBottom(bool value) => _nearBottomNotifier.value = value;
+  int get _activeMapIndex => _activeMapIndexNotifier.value;
+  set _activeMapIndex(int value) => _activeMapIndexNotifier.value = value;
   bool _restoring = false;
   bool _autoScrollQueued = false;
   bool _pendingInitialBottom = false;
@@ -58,7 +63,6 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   int _initialBottomStableFrames = 0;
   int _lastItemCount = 0;
   double _lastMaxScrollExtent = 0;
-  int _activeMapIndex = -1;
   int _jumpGeneration = 0;
 
   @override
@@ -121,6 +125,8 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   void dispose() {
     _saveOffset(widget.restoreKey);
     widget.scrollController.removeListener(_onScroll);
+    _nearBottomNotifier.dispose();
+    _activeMapIndexNotifier.dispose();
     super.dispose();
   }
 
@@ -285,7 +291,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     if (!mounted) return;
     final nextActive = _computeActiveMapIndex();
     if (nextActive != _activeMapIndex) {
-      setState(() => _activeMapIndex = nextActive);
+      _activeMapIndex = nextActive;
     }
   }
 
@@ -296,15 +302,14 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     final nearBottom = pos.maxScrollExtent - pos.pixels <= _nearBottomThreshold;
     final nextActive = _computeActiveMapIndex();
     final nearBottomChanged = nearBottom != _nearBottom;
-    final activeChanged = nextActive != _activeMapIndex;
-    if (nearBottomChanged || activeChanged) {
-      setState(() {
-        _nearBottom = nearBottom;
-        _activeMapIndex = nextActive;
-      });
-      if (nearBottomChanged) {
-        widget.onNearBottomChanged?.call(nearBottom);
-      }
+    if (nearBottomChanged) {
+      _nearBottom = nearBottom;
+    }
+    if (nextActive != _activeMapIndex) {
+      _activeMapIndex = nextActive;
+    }
+    if (nearBottomChanged) {
+      widget.onNearBottomChanged?.call(nearBottom);
     }
   }
 
@@ -534,45 +539,52 @@ class _ChatScrollViewState extends State<ChatScrollView> {
                 top: 16,
                 bottom: 16,
                 child: Center(
-                  child: _ChatMessageMap(
-                    entries: widget.mapEntries,
-                    activeIndex: _activeMapIndex,
-                    onSelect: _jumpToMapIndex,
-                  ),
-                ),
-              ),
-            if (!_nearBottom)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 12,
-                child: Center(
-                  child: Tooltip(
-                    message: 'Scroll to latest',
-                    child: Material(
-                      elevation: 6,
-                      shadowColor: colors.ambientShadow,
-                      color: Colors.transparent,
-                      shape: const CircleBorder(),
-                      child: TapSurface(
-                        key: const Key('chat-scroll-to-latest-button'),
-                        borderRadius: AppRadii.radiusFull,
-                        color: colors.popover,
-                        onTap: _scrollToBottom,
-                        child: SizedBox(
-                          width: 34,
-                          height: 34,
-                          child: Icon(
-                            Icons.arrow_downward,
-                            size: 16,
-                            color: colors.foreground,
-                          ),
-                        ),
-                      ),
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _activeMapIndexNotifier,
+                    builder: (context, activeIndex, _) => _ChatMessageMap(
+                      entries: widget.mapEntries,
+                      activeIndex: activeIndex,
+                      onSelect: _jumpToMapIndex,
                     ),
                   ),
                 ),
               ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 12,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _nearBottomNotifier,
+                builder: (context, nearBottom, _) => nearBottom
+                    ? const SizedBox.shrink()
+                    : Center(
+                        child: Tooltip(
+                          message: 'Scroll to latest',
+                          child: Material(
+                            elevation: 6,
+                            shadowColor: colors.ambientShadow,
+                            color: Colors.transparent,
+                            shape: const CircleBorder(),
+                            child: TapSurface(
+                              key: const Key('chat-scroll-to-latest-button'),
+                              borderRadius: AppRadii.radiusFull,
+                              color: colors.popover,
+                              onTap: _scrollToBottom,
+                              child: SizedBox(
+                                width: 34,
+                                height: 34,
+                                child: Icon(
+                                  Icons.arrow_downward,
+                                  size: 16,
+                                  color: colors.foreground,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
           ],
         );
       },

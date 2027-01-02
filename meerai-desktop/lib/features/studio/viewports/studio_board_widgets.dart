@@ -19,6 +19,7 @@ import '../../../ui/shared/workspace_diff_view.dart';
 import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/app_selection_area.dart';
 import '../../../ui/widgets/app_spinner.dart';
+import '../../../ui/widgets/drag_auto_scroller.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
@@ -1924,6 +1925,22 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
     });
   }
 
+  double _measureSingleLineWidth(
+    BuildContext context,
+    String text,
+    TextStyle style,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+
   bool _messageOverflowsOneLine(
     BuildContext context,
     String message,
@@ -2085,6 +2102,84 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
     final colors = AppColors.of(context);
     final visible = _visibleEntries;
     final groupedVisible = _collapseRepeatedLogs(visible);
+    const rowLineHeight = 20.0;
+    const chevronSlotWidth = 18.0;
+    final timeStyle = AppTypography.monoStyle(
+      12.0,
+      color: colors.mutedForeground,
+      height: 1.0,
+    );
+    final levelTextStyle = AppTypography.monoStyle(
+      12.0,
+      fontWeight: FontWeight.w500,
+      height: 1.0,
+    );
+    final tagTextStyle = AppTypography.monoStyle(
+      12.0,
+      color: colors.mutedForeground,
+      height: 1.0,
+    );
+    final sourceStyle = AppTypography.monoStyle(
+      12.0,
+      color: colors.foregroundStrong,
+      fontWeight: FontWeight.w600,
+      height: 1.0,
+    );
+    final messageStyle = AppTypography.monoStyle(12.5, height: 1.6);
+
+    var longestLevel = 'tool';
+    var longestTaskTag = '';
+    var longestSource = '';
+    for (final item in groupedVisible) {
+      final entry = item.entry;
+      if (entry.level.length > longestLevel.length) {
+        longestLevel = entry.level;
+      }
+      if (widget.showTaskTag) {
+        final tag = widget.tagByEntryIdentity[entry] ?? '';
+        if (tag.length > longestTaskTag.length) {
+          longestTaskTag = tag;
+        }
+      }
+      if (entry.source.length > longestSource.length) {
+        longestSource = entry.source;
+      }
+    }
+    for (final hit in _remoteHits) {
+      final lvl = hit.level ?? 'log';
+      if (lvl.length > longestLevel.length) {
+        longestLevel = lvl;
+      }
+    }
+    final timeColWidth =
+        _measureSingleLineWidth(context, '00:00:00', timeStyle).ceilToDouble() +
+        4.0;
+    final levelColWidth =
+        (_measureSingleLineWidth(
+                  context,
+                  longestLevel,
+                  levelTextStyle,
+                ).ceilToDouble() +
+                12.0)
+            .clamp(48.0, 88.0);
+    final taskTagColWidth = longestTaskTag.isNotEmpty
+        ? (_measureSingleLineWidth(
+                    context,
+                    longestTaskTag,
+                    tagTextStyle,
+                  ).ceilToDouble() +
+                  12.0)
+              .clamp(36.0, 108.0)
+        : 0.0;
+    final sourceColWidth = longestSource.isNotEmpty
+        ? (_measureSingleLineWidth(
+                    context,
+                    longestSource,
+                    sourceStyle,
+                  ).ceilToDouble() +
+                  4.0)
+              .clamp(48.0, 140.0)
+        : 0.0;
     int countFor(_CrLogLevelFilter f) =>
         widget.entries.where((e) => _matchesLogLevelFilter(e, f)).length;
     final importantCount = countFor(_CrLogLevelFilter.important);
@@ -2430,20 +2525,25 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            Text(
-                                              _formatBoardTime(e.timestampMs),
-                                              style: AppTypography.monoStyle(
-                                                12.5,
-                                                color: colors.mutedForeground,
+                                            SizedBox(
+                                              width: timeColWidth,
+                                              height: rowLineHeight,
+                                              child: Align(
+                                                alignment: Alignment.centerLeft,
+                                                child: Text(
+                                                  _formatBoardTime(
+                                                    e.timestampMs,
+                                                  ),
+                                                  maxLines: 1,
+                                                  style: timeStyle,
+                                                ),
                                               ),
                                             ),
-                                            const SizedBox(width: 6),
+                                            const SizedBox(width: 8),
                                             Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 5,
-                                                    vertical: 1,
-                                                  ),
+                                              width: levelColWidth,
+                                              height: rowLineHeight,
+                                              alignment: Alignment.center,
                                               decoration: BoxDecoration(
                                                 color: colors.tintFill(
                                                   colors
@@ -2459,57 +2559,76 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                               ),
                                               child: Text(
                                                 e.level,
-                                                style: AppTypography.monoStyle(
-                                                  12.0,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: levelTextStyle.copyWith(
                                                   color: colors.toneTextColor(
                                                     toneForLogLevel(e.level),
                                                   ),
                                                 ),
                                               ),
                                             ),
-                                            if (taskTag != null) ...[
-                                              const SizedBox(width: 5),
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 4.5,
-                                                      vertical: 1,
-                                                    ),
-                                                decoration: BoxDecoration(
-                                                  color: colors.secondary,
-                                                  borderRadius:
-                                                      BorderRadius.circular(4),
-                                                  border: Border.all(
-                                                    color: colors.hairline,
-                                                  ),
-                                                ),
-                                                child: Text(
-                                                  taskTag,
-                                                  style:
-                                                      AppTypography.monoStyle(
-                                                        12.0,
-                                                        color: colors
-                                                            .mutedForeground,
+                                            if (taskTagColWidth > 0) ...[
+                                              const SizedBox(width: 8),
+                                              SizedBox(
+                                                width: taskTagColWidth,
+                                                height: rowLineHeight,
+                                                child: taskTag == null
+                                                    ? null
+                                                    : Container(
+                                                        alignment:
+                                                            Alignment.center,
+                                                        padding:
+                                                            const EdgeInsets.symmetric(
+                                                              horizontal: 4,
+                                                            ),
+                                                        decoration: BoxDecoration(
+                                                          color:
+                                                              colors.secondary,
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                4,
+                                                              ),
+                                                          border: Border.all(
+                                                            color:
+                                                                colors.hairline,
+                                                          ),
+                                                        ),
+                                                        child: Text(
+                                                          taskTag,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: tagTextStyle,
+                                                        ),
                                                       ),
+                                              ),
+                                            ],
+                                            if (sourceColWidth > 0) ...[
+                                              const SizedBox(width: 8),
+                                              SizedBox(
+                                                width: sourceColWidth,
+                                                height: rowLineHeight,
+                                                child: Align(
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  child: Tooltip(
+                                                    message: e.source,
+                                                    child: Text(
+                                                      e.source,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: sourceStyle,
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
                                             ],
                                             const SizedBox(width: 6),
-                                            Text(
-                                              '${e.source}:',
-                                              style: AppTypography.monoStyle(
-                                                13.0,
-                                                color: colors.foregroundStrong,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 5),
                                             Expanded(
                                               child: LayoutBuilder(
                                                 builder: (context, constraints) {
-                                                  final messageStyle =
-                                                      AppTypography.monoStyle(
-                                                        13.0,
-                                                      );
                                                   final msg = e.message;
                                                   final newlineIdx = msg
                                                       .indexOf('\n');
@@ -2526,19 +2645,43 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                           newlineIdx,
                                                         )
                                                       : msg;
+                                                  final textMaxWidth =
+                                                      (constraints.maxWidth -
+                                                              chevronSlotWidth -
+                                                              4)
+                                                          .clamp(
+                                                            0.0,
+                                                            double.infinity,
+                                                          );
                                                   final isCollapsible =
                                                       hasNewlines ||
                                                       _messageOverflowsOneLine(
                                                         context,
                                                         msg,
                                                         messageStyle,
-                                                        constraints.maxWidth -
-                                                            18,
+                                                        textMaxWidth,
                                                       );
                                                   if (!isCollapsible) {
-                                                    return SelectableText(
-                                                      msg,
-                                                      style: messageStyle,
+                                                    return Row(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .start,
+                                                      children: [
+                                                        const SizedBox(
+                                                          width:
+                                                              chevronSlotWidth,
+                                                          height: rowLineHeight,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Expanded(
+                                                          child: SelectableText(
+                                                            msg,
+                                                            style: messageStyle,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     );
                                                   }
                                                   final key = _logEntryKey(e);
@@ -2551,25 +2694,24 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                         CrossAxisAlignment
                                                             .start,
                                                     children: [
-                                                      Tooltip(
-                                                        message: expanded
+                                                      TapSurface(
+                                                        tooltip: expanded
                                                             ? 'Collapse content'
                                                             : 'Show full content',
-                                                        child: InkWell(
-                                                          borderRadius:
-                                                              BorderRadius.circular(
-                                                                3,
-                                                              ),
-                                                          onTap: () =>
-                                                              _toggleLogExpanded(
-                                                                key,
-                                                              ),
-                                                          child: Padding(
-                                                            padding:
-                                                                const EdgeInsets.only(
-                                                                  top: 2,
-                                                                  right: 2,
-                                                                ),
+                                                        semanticLabel: expanded
+                                                            ? 'Collapse log row'
+                                                            : 'Expand log row',
+                                                        borderRadius:
+                                                            AppRadii.radiusXs,
+                                                        onTap: () =>
+                                                            _toggleLogExpanded(
+                                                              key,
+                                                            ),
+                                                        child: SizedBox(
+                                                          width:
+                                                              chevronSlotWidth,
+                                                          height: rowLineHeight,
+                                                          child: Center(
                                                             child: Icon(
                                                               expanded
                                                                   ? Icons
@@ -2583,6 +2725,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                           ),
                                                         ),
                                                       ),
+                                                      const SizedBox(width: 4),
                                                       Expanded(
                                                         child: expanded
                                                             ? SelectableText(
@@ -2625,10 +2768,13 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                                 key,
                                                               ),
                                                           child: Container(
+                                                            height:
+                                                                rowLineHeight,
+                                                            alignment: Alignment
+                                                                .center,
                                                             padding:
                                                                 const EdgeInsets.symmetric(
                                                                   horizontal: 5,
-                                                                  vertical: 1,
                                                                 ),
                                                             decoration: BoxDecoration(
                                                               color: colors
@@ -2644,9 +2790,10 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                             child: Text(
                                                               '+$extraLines ${extraLines == 1 ? 'line' : 'lines'}',
                                                               style: AppTypography.monoStyle(
-                                                                11.5,
+                                                                12.0,
                                                                 color: colors
                                                                     .mutedForeground,
+                                                                height: 1.0,
                                                               ),
                                                             ),
                                                           ),
@@ -2660,10 +2807,11 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                             if (item.repeatCount > 1) ...[
                                               const SizedBox(width: 6),
                                               Container(
+                                                height: rowLineHeight,
+                                                alignment: Alignment.center,
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                       horizontal: 5,
-                                                      vertical: 1,
                                                     ),
                                                 decoration: BoxDecoration(
                                                   color: colors.secondary,
@@ -2677,9 +2825,10 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                   '×${item.repeatCount}',
                                                   style:
                                                       AppTypography.monoStyle(
-                                                        11.5,
+                                                        12.0,
                                                         color: colors
                                                             .mutedForeground,
+                                                        height: 1.0,
                                                       ),
                                                 ),
                                               ),
@@ -2712,28 +2861,44 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
-                                          Text(
-                                            _formatBoardTime(hit.timestampMs),
-                                            style: AppTypography.monoStyle(
-                                              12.0,
-                                              color: colors.mutedForeground,
+                                          SizedBox(
+                                            width: timeColWidth,
+                                            height: rowLineHeight,
+                                            child: Align(
+                                              alignment: Alignment.centerLeft,
+                                              child: Text(
+                                                _formatBoardTime(
+                                                  hit.timestampMs,
+                                                ),
+                                                maxLines: 1,
+                                                style: timeStyle,
+                                              ),
                                             ),
                                           ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            '[${hit.level ?? 'log'}]',
-                                            style: AppTypography.monoStyle(
-                                              12.0,
-                                              color: colors.mutedForeground,
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            width: levelColWidth,
+                                            height: rowLineHeight,
+                                            alignment: Alignment.center,
+                                            decoration: BoxDecoration(
+                                              color: colors.secondary,
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              hit.level ?? 'log',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: levelTextStyle.copyWith(
+                                                color: colors.mutedForeground,
+                                              ),
                                             ),
                                           ),
-                                          const SizedBox(width: 6),
+                                          const SizedBox(width: 8),
                                           Expanded(
                                             child: SelectableText(
                                               hit.snippet,
-                                              style: AppTypography.monoStyle(
-                                                12.5,
-                                              ),
+                                              style: messageStyle,
                                             ),
                                           ),
                                         ],
@@ -6389,7 +6554,7 @@ class _SubtaskDetailPaneState extends State<_SubtaskDetailPane> {
           style: AppButtonStyles.compactFilled(context),
           onPressed: snap.busy ? null : () => unawaited(triggerResume()),
           icon: const Icon(Icons.play_arrow_rounded, size: 15),
-          label: const Text('Resume'),
+          label: const Text('Continue'),
         ),
         if (widget.onStopSubtask != null)
           OutlinedButton.icon(
@@ -6412,7 +6577,7 @@ class _SubtaskDetailPaneState extends State<_SubtaskDetailPane> {
               ? null
               : () => unawaited(triggerResume(freshSession: !hasSession)),
           icon: const Icon(Icons.play_arrow_rounded, size: 15),
-          label: Text(hasSession ? 'Resume' : 'Start'),
+          label: Text(hasSession ? 'Continue' : 'Start'),
         ),
       if (!isApplied && isFailed)
         FilledButton.icon(
@@ -6856,10 +7021,10 @@ class _SubtaskDetailPaneState extends State<_SubtaskDetailPane> {
                                                     : 'Subtask stopped'));
                                     final hint = isFailed
                                         ? 'Optional guidance before retrying…'
-                                        : 'Optional guidance before resuming…';
+                                        : 'Optional guidance before continuing…';
                                     final primaryLabel = isFailed
                                         ? 'Retry'
-                                        : (hasSession ? 'Resume' : 'Start');
+                                        : (hasSession ? 'Continue' : 'Start');
                                     final primaryIcon = isFailed
                                         ? Icons.refresh
                                         : Icons.play_arrow_rounded;
@@ -7794,6 +7959,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   final _addSubtaskCtrl = TextEditingController();
   final _editSubtaskCtrl = TextEditingController();
   final _mainScrollCtrl = ScrollController();
+  final _dragAutoScroll = DragAutoScrollController();
 
   late final ValueNotifier<_CrDetailSnapshot> _detailNotifier;
 
@@ -7946,6 +8112,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final pCr = prev.changeRequest;
     final nCr = next.changeRequest;
     if (pCr.status != nCr.status ||
+        pCr.attentionReason != nCr.attentionReason ||
         pCr.columnId != nCr.columnId ||
         pCr.reviewRound != nCr.reviewRound ||
         pCr.lastReviewVerdict != nCr.lastReviewVerdict ||
@@ -8215,6 +8382,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final moved = currentSubtasks.removeAt(oldIdx);
     final clamped = (targetIndex > oldIdx ? targetIndex - 1 : targetIndex)
         .clamp(0, currentSubtasks.length);
+    if (clamped == oldIdx) return;
     currentSubtasks.insert(clamped, moved);
     setState(() {
       final baseCr = prev?.changeRequest ?? widget.initialCr;
@@ -8235,7 +8403,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       widget.onChanged();
       await _loadDetail(silent: true);
     } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
+      if (mounted) {
+        setState(() => _error = err.toString());
+        unawaited(_loadDetail(silent: true));
+      }
     }
   }
 
@@ -9146,9 +9317,13 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           ? Icons.pause_circle_outline
           : Icons.rate_review_outlined;
       heading = cr.status == 'paused'
-          ? 'Paused · Session & partial work preserved'
+          ? (cr.attentionReason == 'interrupted'
+                ? 'Stopped while working · Session preserved'
+                : 'Paused · Session & partial work preserved')
           : 'Changes requested';
-      subtitle = 'Add optional guidance below, then resume the agents';
+      subtitle = cr.status == 'paused' && cr.attentionReason == 'interrupted'
+          ? 'App stopped while working — add optional guidance below, then click Continue.'
+          : 'Add optional guidance below, then click Continue.';
       controls.add(
         FilledButton.icon(
           key: Key('studio-cr-detail-continue-${cr.id}'),
@@ -9165,13 +9340,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   await _loadDetail(silent: true);
                 },
           icon: const Icon(Icons.play_arrow, size: 14),
-          label: Text(
-            cr.status == 'paused' ? 'Resume' : 'Continue',
-            style: const TextStyle(fontSize: 13.5),
-          ),
+          label: const Text('Continue', style: TextStyle(fontSize: 13.5)),
         ),
       );
       showGuidance = true;
+      guidanceHint = 'Optional guidance before continuing…';
     } else if (cr.status == 'in_review') {
       final isWorktree = cr.executionMode == 'git_worktree';
       final commitLabel = isWorktree ? 'Apply & Commit' : 'Commit';
@@ -9225,45 +9398,64 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         );
       } else {
         final verdict = cr.lastReviewVerdict;
+        final hasPausedReview = subtasks.any(
+          (s) => s.kind == 'review' && s.status == 'paused',
+        );
+        final isReviewInterrupted =
+            verdict == null &&
+            (cr.attentionReason == 'interrupted' || hasPausedReview);
         final needsFixes =
-            verdict == 'escalated' || verdict == 'changes_requested';
+            !isReviewInterrupted &&
+            (verdict == 'escalated' || verdict == 'changes_requested');
         final isApproved = verdict == 'approved';
         reviewSummaryPreview = cr.lastReviewSummary?.trim() ?? '';
-        tint = switch (verdict) {
-          'approved' => colors.success,
-          'changes_requested' => colors.warning,
-          'escalated' => colors.destructive,
-          _ => colors.primary,
-        };
-        icon = verdict == 'escalated'
-            ? Icons.report_gmailerrorred_outlined
-            : Icons.verified_outlined;
-        heading = switch (verdict) {
-          'approved' => 'AI review approved',
-          'changes_requested' => 'AI review requested changes',
-          'escalated' => 'Escalated for human review',
-          _ =>
-            cr.reviewQueuePosition != null
-                ? 'Review queue #${cr.reviewQueuePosition}'
-                : 'Ready for your review',
-        };
-        subtitle = switch (verdict) {
-          'escalated' =>
-            cr.reviewRound == 0
-                ? 'Worker escalated a blocker — inspect details, fix the missing tool or asset, or send back to In Progress.'
-                : 'Escalated for human review — inspect findings, resolve any blocker, or send back to In Progress.',
-          'changes_requested' => 'Review requested fixes — inspect findings or send back to In Progress.',
-          'approved' =>
-            isWorktree
-                ? 'Automated review passed — inspect diff or apply to workspace.'
-                : 'Automated review passed — inspect diff or commit changes.',
-          _ =>
-            cr.reviewQueuePosition != null
-                ? 'Waiting for the active AI review to finish before starting automatically'
-                : (isWorktree
-                      ? 'Inspect the diff, run AI review, or apply to workspace'
-                      : 'Inspect the diff, run AI review, or commit changes'),
-        };
+        tint = isReviewInterrupted
+            ? colors.warning
+            : switch (verdict) {
+                'approved' => colors.success,
+                'changes_requested' => colors.warning,
+                'escalated' => colors.destructive,
+                _ => colors.primary,
+              };
+        icon = isReviewInterrupted
+            ? Icons.pause_circle_outline
+            : (verdict == 'escalated'
+                  ? Icons.report_gmailerrorred_outlined
+                  : Icons.verified_outlined);
+        heading = isReviewInterrupted
+            ? (cr.attentionReason == 'interrupted'
+                  ? 'AI review stopped · Session preserved'
+                  : 'AI review paused · Session preserved')
+            : switch (verdict) {
+                'approved' => 'AI review approved',
+                'changes_requested' => 'AI review requested changes',
+                'escalated' => 'Escalated for human review',
+                _ =>
+                  cr.reviewQueuePosition != null
+                      ? 'Review queue #${cr.reviewQueuePosition}'
+                      : 'Ready for your review',
+              };
+        subtitle = isReviewInterrupted
+            ? (cr.attentionReason == 'interrupted'
+                  ? 'App stopped while AI review was running — click Continue to resume from the preserved session.'
+                  : 'AI review is paused — click Continue to resume from the preserved session.')
+            : switch (verdict) {
+                'escalated' =>
+                  cr.reviewRound == 0
+                      ? 'Worker escalated a blocker — inspect details, fix the missing tool or asset, or send back to In Progress.'
+                      : 'Escalated for human review — inspect findings, resolve any blocker, or send back to In Progress.',
+                'changes_requested' => 'Review requested fixes — inspect findings or send back to In Progress.',
+                'approved' =>
+                  isWorktree
+                      ? 'Automated review passed — inspect diff or apply to workspace.'
+                      : 'Automated review passed — inspect diff or commit changes.',
+                _ =>
+                  cr.reviewQueuePosition != null
+                      ? 'Waiting for the active AI review to finish before starting automatically'
+                      : (isWorktree
+                            ? 'Inspect the diff, run AI review, or apply to workspace'
+                            : 'Inspect the diff, run AI review, or commit changes'),
+              };
         Future<void> triggerAiReview() async {
           setState(() => _busy = true);
           _syncDetailNotifier();
@@ -9359,7 +9551,53 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         }
 
         final isApplyFailed = cr.attentionReason == 'apply_failed';
-        if (isApplyFailed) {
+        if (isReviewInterrupted) {
+          controls.add(
+            FilledButton.icon(
+              key: Key('studio-cr-detail-continue-${cr.id}'),
+              style: AppButtonStyles.compactFilled(context),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      final note = _guidanceCtrl.text.trim();
+                      await widget.onContinue(
+                        cr,
+                        prompt: note.isEmpty ? null : note,
+                      );
+                      _guidanceCtrl.clear();
+                      await _loadDetail(silent: true);
+                    },
+              icon: const Icon(Icons.play_arrow, size: 14),
+              label: const Text('Continue'),
+            ),
+          );
+          controls.add(
+            OutlinedButton.icon(
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: () => unawaited(widget.onShowDiff(cr)),
+              icon: const Icon(Icons.difference_outlined, size: 14),
+              label: const Text('Inspect Diff'),
+            ),
+          );
+          controls.add(
+            moreMenu([
+              MenuItem(
+                value: 'commit',
+                label: commitLabel,
+                icon: Icons.commit,
+                itemKey: Key('studio-cr-detail-apply-commit-${cr.id}'),
+              ),
+              MenuItem(
+                value: 'apply_only',
+                label: doneNoCommitLabel,
+                icon: Icons.check,
+                itemKey: Key('studio-cr-detail-apply-${cr.id}'),
+              ),
+            ]),
+          );
+          showGuidance = true;
+          guidanceHint = 'Optional guidance before continuing…';
+        } else if (isApplyFailed) {
           controls.add(
             FilledButton.icon(
               key: Key('studio-cr-detail-apply-commit-${cr.id}'),
@@ -11014,40 +11252,68 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (var i = 0; i < subtasks.length; i++) ...[
+                  for (var i = 0; i < subtasks.length; i++)
+                    ReorderDropTarget<String>(
+                      key: Key(
+                        'studio-detail-subtask-target-${subtasks[i].id}',
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      canAccept: (draggedId, placement) {
+                        if (_busy || draggedId == subtasks[i].id) return false;
+                        final oldIdx = subtasks.indexWhere(
+                          (s) => s.id == draggedId,
+                        );
+                        if (oldIdx < 0) return false;
+                        final targetIdx =
+                            placement == ReorderDropPlacement.before
+                            ? i
+                            : i + 1;
+                        return targetIdx != oldIdx && targetIdx != oldIdx + 1;
+                      },
+                      onAccept: (draggedId, placement) {
+                        final targetIdx =
+                            placement == ReorderDropPlacement.before
+                            ? i
+                            : i + 1;
+                        unawaited(
+                          _reorderSubtaskInDetail(draggedId, targetIdx),
+                        );
+                      },
+                      child: _buildDetailSubtaskRow(
+                        colors,
+                        cr,
+                        subtasks[i],
+                        completedIds,
+                        anyRunning,
+                        stepNumber: i + 1,
+                        subtaskById: subtaskById,
+                        subtaskNumberById: subtaskNumberById,
+                        logCount: logData.countBySubtaskId[subtasks[i].id] ?? 0,
+                        errorCount:
+                            logData.errorCountBySubtaskId[subtasks[i].id] ?? 0,
+                      ),
+                    ),
+                  if (subtasks.isNotEmpty)
                     DragTarget<String>(
-                      onWillAcceptWithDetails: (d) => d.data != subtasks[i].id,
-                      onAcceptWithDetails: (d) =>
-                          unawaited(_reorderSubtaskInDetail(d.data, i)),
+                      onWillAcceptWithDetails: (d) =>
+                          !_busy && d.data != subtasks.last.id,
+                      onAcceptWithDetails: (d) => unawaited(
+                        _reorderSubtaskInDetail(d.data, subtasks.length),
+                      ),
                       builder: (context, cand, _) {
                         final active = cand.isNotEmpty;
-                        return AnimatedContainer(
-                          duration: const Duration(milliseconds: 120),
-                          height: active ? 10 : 4,
-                          margin: const EdgeInsets.symmetric(vertical: 1),
-                          decoration: active
-                              ? BoxDecoration(
-                                  color: colors.info,
-                                  borderRadius: BorderRadius.circular(2),
+                        return SizedBox(
+                          key: const Key('studio-detail-subtask-tail-drop'),
+                          height: 24,
+                          child: active
+                              ? const Align(
+                                  alignment: Alignment.topCenter,
+                                  child: ReorderInsertionIndicator(),
                                 )
                               : null,
                         );
                       },
                     ),
-                    _buildDetailSubtaskRow(
-                      colors,
-                      cr,
-                      subtasks[i],
-                      completedIds,
-                      anyRunning,
-                      stepNumber: i + 1,
-                      subtaskById: subtaskById,
-                      subtaskNumberById: subtaskNumberById,
-                      logCount: logData.countBySubtaskId[subtasks[i].id] ?? 0,
-                      errorCount:
-                          logData.errorCountBySubtaskId[subtasks[i].id] ?? 0,
-                    ),
-                  ],
                 ],
               );
             },
@@ -11969,7 +12235,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             ),
                       icon: const Icon(Icons.play_arrow_rounded, size: 14),
                       label: Text(
-                        isStopped && !hasSession ? 'Start' : 'Resume',
+                        isStopped && !hasSession ? 'Start' : 'Continue',
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -12465,25 +12731,58 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     return Draggable<String>(
       data: st.id,
       axis: Axis.vertical,
-      feedback: Material(
-        elevation: 6,
-        color: colors.card,
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          width: 360,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: colors.info),
-          ),
-          child: Text(
-            st.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: colors.foregroundStrong,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      maxSimultaneousDrags: (_busy || isEditing) ? 0 : 1,
+      onDragStarted: () => _dragAutoScroll.startDrag(),
+      onDragCompleted: () => _dragAutoScroll.stopDrag(),
+      onDragEnd: (_) => _dragAutoScroll.stopDrag(),
+      onDraggableCanceled: (_, _) => _dragAutoScroll.stopDrag(),
+      feedback: Transform.translate(
+        offset: const Offset(-18, -18),
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            width: 360,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: colors.info, width: 1.5),
+              boxShadow: [
+                BoxShadow(
+                  color: colors.ambientShadow,
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                subtaskStatusIcon(colors, st.status, size: 15),
+                if (stepNumber != null) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '#$stepNumber',
+                    style: AppTypography.monoStyle(
+                      12.0,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    st.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: colors.foregroundStrong,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -12908,20 +13207,24 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Expanded(
-                              child: Scrollbar(
-                                controller: _mainScrollCtrl,
-                                thumbVisibility: true,
-                                child: SingleChildScrollView(
+                              child: DragAutoScrollArea(
+                                controller: _dragAutoScroll,
+                                verticalController: _mainScrollCtrl,
+                                child: Scrollbar(
                                   controller: _mainScrollCtrl,
-                                  primary: false,
-                                  child: _buildMainContent(
-                                    colors,
-                                    cr,
-                                    subtasks,
-                                    jobs,
-                                    logs,
-                                    history,
-                                    hasFailedSubtask,
+                                  thumbVisibility: true,
+                                  child: SingleChildScrollView(
+                                    controller: _mainScrollCtrl,
+                                    primary: false,
+                                    child: _buildMainContent(
+                                      colors,
+                                      cr,
+                                      subtasks,
+                                      jobs,
+                                      logs,
+                                      history,
+                                      hasFailedSubtask,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -12941,23 +13244,32 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             ),
                           ],
                         )
-                      : SingleChildScrollView(
-                          primary: false,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _buildMainContent(
-                                colors,
-                                cr,
-                                subtasks,
-                                jobs,
-                                logs,
-                                history,
-                                hasFailedSubtask,
+                      : DragAutoScrollArea(
+                          controller: _dragAutoScroll,
+                          verticalController: _mainScrollCtrl,
+                          child: Scrollbar(
+                            controller: _mainScrollCtrl,
+                            thumbVisibility: true,
+                            child: SingleChildScrollView(
+                              controller: _mainScrollCtrl,
+                              primary: false,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _buildMainContent(
+                                    colors,
+                                    cr,
+                                    subtasks,
+                                    jobs,
+                                    logs,
+                                    history,
+                                    hasFailedSubtask,
+                                  ),
+                                  Divider(height: 1, color: colors.hairline),
+                                  _buildSidebar(colors, cr, subtasks, isDone),
+                                ],
                               ),
-                              Divider(height: 1, color: colors.hairline),
-                              _buildSidebar(colors, cr, subtasks, isDone),
-                            ],
+                            ),
                           ),
                         ),
                 ),

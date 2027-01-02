@@ -415,3 +415,295 @@ fn sample_cubic_bezier(x: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
     let inv = 1.0 - t;
     3.0 * inv * inv * t * y1 + 3.0 * inv * t * t * y2 + t * t * t
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpineCurveProfile {
+    MissingAnimation,
+    Static,
+    LinearOnly,
+    CurvedOrMixed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SpineMotionHealth {
+    pub animation: Option<String>,
+    pub pass: bool,
+    pub curve_profile: SpineCurveProfile,
+    pub sample_count: usize,
+    pub duration_s: f64,
+    pub max_angular_step_deg: f64,
+    pub max_foot_slide_units: f64,
+    pub loop_seam_deg: f64,
+    pub warnings: Vec<String>,
+}
+
+pub fn infer_spine_animation_duration(skel: &SpineSkeleton, animation: Option<&str>) -> f64 {
+    let Some(anim_doc) = animation.and_then(|name| skel.animations.get(name)) else {
+        return 1.0;
+    };
+    let Some(anim_bones) = anim_doc.get("bones").and_then(Value::as_object) else {
+        return 1.0;
+    };
+    let mut max_t = 0.0f64;
+    for timelines in anim_bones.values().filter_map(Value::as_object) {
+        for keys in timelines.values().filter_map(Value::as_array) {
+            for key in keys {
+                if let Some(t) = key.get("time").and_then(Value::as_f64)
+                    && t.is_finite()
+                {
+                    max_t = max_t.max(t);
+                }
+            }
+        }
+    }
+    if max_t > 1e-4 { max_t } else { 1.0 }
+}
+
+fn shortest_angle_delta_deg(a: f64, b: f64) -> f64 {
+    ((a - b + 540.0).rem_euclid(360.0) - 180.0).abs()
+}
+
+pub fn audit_spine_animation(
+    skel: &SpineSkeleton,
+    animation: Option<&str>,
+    duration_s: Option<f64>,
+    sample_frames: usize,
+) -> (Vec<SpinePoseResult>, SpineMotionHealth) {
+    let count = sample_frames.clamp(2, 12);
+    let dur = duration_s
+        .filter(|d| d.is_finite() && *d > 1e-4)
+        .unwrap_or_else(|| infer_spine_animation_duration(skel, animation));
+    let mut poses = Vec::with_capacity(count);
+    for i in 0..count {
+        let t = dur * (i as f64 / (count - 1) as f64);
+        poses.push(evaluate_spine_pose(skel, animation, t));
+    }
+
+    let mut warnings = Vec::new();
+    let mut animated_keys = 0usize;
+    let mut curved_keys = 0usize;
+    let anim_doc = animation.and_then(|name| skel.animations.get(name));
+    let curve_profile = match anim_doc {
+        None if animation.is_some() => SpineCurveProfile::MissingAnimation,
+        None => SpineCurveProfile::Static,
+        Some(doc) => {
+            if let Some(anim_bones) = doc.get("bones").and_then(Value::as_object) {
+                for timelines in anim_bones.values().filter_map(Value::as_object) {
+                    for keys in timelines.values().filter_map(Value::as_array) {
+                        for key in keys {
+                            animated_keys += 1;
+                            if key.get("curve").is_some() {
+                                curved_keys += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if animated_keys == 0 {
+                SpineCurveProfile::Static
+            } else if curved_keys == 0 && animated_keys >= 2 {
+                SpineCurveProfile::LinearOnly
+            } else {
+                SpineCurveProfile::CurvedOrMixed
+            }
+        }
+    };
+
+    let mut max_angular_step_deg = 0.0f64;
+    for pair in poses.windows(2) {
+        for (a, b) in pair[0].bones.iter().zip(pair[1].bones.iter()) {
+            let delta = shortest_angle_delta_deg(a.world_rotation, b.world_rotation);
+            if delta > max_angular_step_deg {
+                max_angular_step_deg = delta;
+            }
+        }
+    }
+
+    let mut loop_seam_deg = 0.0f64;
+    if let (Some(first), Some(last)) = (poses.first(), poses.last()) {
+        for (a, b) in first.bones.iter().zip(last.bones.iter()) {
+            let delta = shortest_angle_delta_deg(a.world_rotation, b.world_rotation);
+            if delta > loop_seam_deg {
+                loop_seam_deg = delta;
+            }
+        }
+    }
+
+    let mut min_y = f64::INFINITY;
+    for pose in &poses {
+        for b in &pose.bones {
+            let lower = b.name.to_ascii_lowercase();
+            if lower.contains("foot") || lower.contains("toe") {
+                min_y = min_y.min(b.world_y);
+            }
+        }
+    }
+    let mut max_foot_slide_units = 0.0f64;
+    if min_y.is_finite() {
+        for pair in poses.windows(2) {
+            for (a, b) in pair[0].bones.iter().zip(pair[1].bones.iter()) {
+                let lower = a.name.to_ascii_lowercase();
+                if (lower.contains("foot") || lower.contains("toe"))
+                    && a.world_y <= min_y + 4.0
+                    && b.world_y <= min_y + 4.0
+                {
+                    let slide = (b.world_x - a.world_x).abs();
+                    if slide > max_foot_slide_units {
+                        max_foot_slide_units = slide;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut pass = true;
+    match curve_profile {
+        SpineCurveProfile::MissingAnimation => {
+            pass = false;
+            warnings.push(format!(
+                "animation '{}' not found in skeleton",
+                animation.unwrap_or("")
+            ));
+        }
+        SpineCurveProfile::LinearOnly => {
+            warnings.push(
+                "all animated keyframes use linear interpolation; add cubic-bezier curves or easing for natural weight"
+                    .to_string(),
+            );
+        }
+        SpineCurveProfile::Static | SpineCurveProfile::CurvedOrMixed => {}
+    }
+    if max_angular_step_deg > 45.0 {
+        warnings.push(format!(
+            "max single-step bone turn is {max_angular_step_deg:.1} deg (> 45 deg snap risk)"
+        ));
+    }
+    if max_foot_slide_units > 8.0 {
+        warnings.push(format!(
+            "planted foot/toe drifted {max_foot_slide_units:.2} units across stance frames"
+        ));
+    }
+
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    (
+        poses,
+        SpineMotionHealth {
+            animation: animation.map(ToOwned::to_owned),
+            pass,
+            curve_profile,
+            sample_count: count,
+            duration_s: round2(dur),
+            max_angular_step_deg: round2(max_angular_step_deg),
+            max_foot_slide_units: round2(max_foot_slide_units),
+            loop_seam_deg: round2(loop_seam_deg),
+            warnings,
+        },
+    )
+}
+
+pub fn render_spine_pose_rgba8(
+    skel: &SpineSkeleton,
+    pose: &SpinePoseResult,
+    width: u32,
+    height: u32,
+) -> (u32, u32, Vec<u8>) {
+    let w = width.clamp(96, 640);
+    let h = height.clamp(96, 640);
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    crate::qa::fill_rect_rgba8(&mut buf, w, h, 0, 0, w, h, [14, 18, 26, 255]);
+
+    let by_name: BTreeMap<&str, &SpineBonePose> =
+        pose.bones.iter().map(|b| (b.name.as_str(), b)).collect();
+
+    let mut min_x = -1.0f64;
+    let mut max_x = 1.0f64;
+    let mut min_y = -0.2f64;
+    let mut max_y = 1.0f64;
+    let mut seeded = false;
+    let mut expand = |x: f64, y: f64| {
+        if !seeded {
+            min_x = x;
+            max_x = x;
+            min_y = y;
+            max_y = y;
+            seeded = true;
+        } else {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+        }
+    };
+    for def in &skel.bones {
+        if let Some(bp) = by_name.get(def.name.as_str()) {
+            expand(bp.world_x, bp.world_y);
+            let rad = bp.world_rotation.to_radians();
+            expand(
+                bp.world_x + def.length * rad.cos(),
+                bp.world_y + def.length * rad.sin(),
+            );
+        }
+    }
+    expand(0.0, 0.0);
+    let span_x = (max_x - min_x).max(1.0);
+    let span_y = (max_y - min_y).max(1.0);
+    let pad = 20.0f64;
+    let scale = ((w as f64 - pad * 2.0) / span_x).min((h as f64 - pad * 2.0) / span_y);
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let to_px = |wx: f64, wy: f64| -> (i32, i32) {
+        let sx = (w as f64 * 0.5) + (wx - cx) * scale;
+        let sy = (h as f64 * 0.5) - (wy - cy) * scale;
+        (sx.round() as i32, sy.round() as i32)
+    };
+
+    let (_, gy) = to_px(0.0, 0.0);
+    crate::qa::draw_line_rgba8(
+        &mut buf,
+        w,
+        h,
+        8,
+        gy,
+        w as i32 - 8,
+        gy,
+        1,
+        [48, 60, 82, 255],
+    );
+
+    for def in &skel.bones {
+        let Some(bp) = by_name.get(def.name.as_str()) else {
+            continue;
+        };
+        let (x0, y0) = to_px(bp.world_x, bp.world_y);
+        if let Some(parent_name) = def.parent.as_deref()
+            && let Some(pp) = by_name.get(parent_name)
+        {
+            let (px, py) = to_px(pp.world_x, pp.world_y);
+            crate::qa::draw_line_rgba8(&mut buf, w, h, px, py, x0, y0, 2, [92, 130, 185, 255]);
+        }
+        if def.length > 1e-3 {
+            let rad = bp.world_rotation.to_radians();
+            let (tx, ty) = to_px(
+                bp.world_x + def.length * rad.cos(),
+                bp.world_y + def.length * rad.sin(),
+            );
+            crate::qa::draw_line_rgba8(&mut buf, w, h, x0, y0, tx, ty, 3, [94, 234, 212, 255]);
+        }
+        crate::qa::fill_circle_rgba8(&mut buf, w, h, x0, y0, 4, [248, 200, 96, 255]);
+        let label: String = def.name.chars().take(3).collect();
+        if x0 >= 0 && y0 >= 8 && (x0 as u32) + 18 < w && (y0 as u32) < h {
+            crate::qa::draw_ascii_text_rgba8(
+                &mut buf,
+                w,
+                h,
+                (x0 as u32).saturating_add(5),
+                (y0 as u32).saturating_sub(6),
+                &label,
+                [215, 228, 248],
+                1,
+            );
+        }
+    }
+    (w, h, buf)
+}

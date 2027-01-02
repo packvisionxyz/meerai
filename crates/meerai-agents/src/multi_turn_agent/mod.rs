@@ -54,9 +54,9 @@ use crate::subagent::{
 };
 
 use meerai_core::prompt::{
-    NO_PROGRESS_NOTICE, OSCILLATING_BATCH_NOTICE, READ_ONLY_DRIFT_NOTICE,
-    REDUNDANT_READ_DRIFT_NOTICE, REPEATED_READ_NOTICE, STEP_CONTINUE_NOTICE, STEP_LIMIT_NOTICE,
-    STREAM_REPETITION_NOTICE, SUMMARY_INSTRUCTION,
+    NO_PROGRESS_NOTICE, READ_ONLY_DRIFT_NOTICE, REDUNDANT_READ_DRIFT_NOTICE, REPEATED_READ_NOTICE,
+    STEP_CONTINUE_NOTICE, STEP_LIMIT_NOTICE, STREAM_REPETITION_NOTICE, SUMMARY_INSTRUCTION,
+    oscillating_batch_notice, repeated_batch_notice,
 };
 
 const SUMMARY_MESSAGE_TOKEN_LIMIT: u64 = 2_000;
@@ -1994,6 +1994,25 @@ impl MultiTurnAgent {
             action,
             detail,
         });
+    }
+
+    pub(super) async fn emit_runtime_note(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+        text: String,
+    ) {
+        if self.harness.is_some() {
+            self.log_event(
+                event_tx,
+                SessionEvent::UserMessage {
+                    source: InputSource::RuntimeContext,
+                    content: vec![ContentBlock::Text(text)],
+                },
+            )
+            .await;
+        } else {
+            self.chat_history.push(ChatMessage::user(text));
+        }
     }
 
     pub(super) async fn log_event(

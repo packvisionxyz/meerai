@@ -238,8 +238,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_list_and_wrapped_documents() {
-        let dir = temp_dir("list");
+    fn parses_hook_documents_and_dedups_user_hooks() {
+        let dir = temp_dir("hooks");
         let list = write_hooks(
             &dir,
             "hooks.json",
@@ -281,13 +281,8 @@ mod tests {
         assert_eq!(entries[0].event, HookEvent::PostToolUse);
         assert_eq!(entries[0].command, "fmt.sh");
 
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn append_user_hook_merges_and_dedups() {
-        let dir = temp_dir("append");
-        fs::create_dir_all(&dir).unwrap();
+        let append_dir = dir.join("append");
+        fs::create_dir_all(&append_dir).unwrap();
         let first = HookEntry {
             event: HookEvent::Stop,
             matcher: None,
@@ -297,12 +292,11 @@ mod tests {
             timeout_ms: None,
             fail_closed: None,
         };
-        assert!(append_user_hook(&dir, first.clone()).unwrap());
-        assert!(!append_user_hook(&dir, first).unwrap());
-
+        assert!(append_user_hook(&append_dir, first.clone()).unwrap());
+        assert!(!append_user_hook(&append_dir, first).unwrap());
         let mut warnings = Vec::new();
-        let entries = load_hooks(&user_hooks_path(&dir), None, &mut warnings);
-        assert_eq!(entries.len(), 1);
+        let appended = load_hooks(&user_hooks_path(&append_dir), None, &mut warnings);
+        assert_eq!(appended.len(), 1);
         assert!(warnings.is_empty());
 
         let _ = fs::remove_dir_all(&dir);

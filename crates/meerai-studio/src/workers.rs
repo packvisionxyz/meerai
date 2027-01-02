@@ -1297,7 +1297,7 @@ impl StudioEngine {
         };
         lines.push(browser_line.to_string());
         lines.push(
-            "- Multimodal QA tools (allowed in readonly): `studio-inspect_image`, `studio-compare_renders` (3-panel REF/ACTUAL/DIFF + palette/SSIM), `studio-inspect_audio` (DSP health + 2D spectrogram), `studio-inspect_3d` (`render_contact_sheet: true`, `render_mode: beauty|wireframe|normal|depth`), and `studio-probe_shader` (naga + 2x2 sweep).".to_string(),
+            "- Multimodal QA tools (allowed in readonly): `studio-inspect_image`, `studio-compare_renders` (3-panel REF/ACTUAL/DIFF + palette/SSIM), `studio-inspect_audio` (DSP health + 2D spectrogram), `studio-inspect_3d` (`render_contact_sheet: true`, `render_mode: beauty|wireframe|normal|depth`, `rig_health`), `studio-audit_3d_scene` (missing assets, grounding, clipping, blockout sheet), `studio-spine_eval` (`sample_frames`, onion skin, `motion_health`), `studio-inspect_motion` (easing, stagger, aspect clipping), `studio-audit_timeline` (missing assets, black gaps, A/V delta), and `studio-probe_shader` (naga + 2x2 sweep).".to_string(),
         );
         let prereq_guidance = if is_readonly {
             "For missing template prerequisites, report them via `studio-escalate` with the exact install command/URL from the toolchain `install_hint`."
@@ -2032,9 +2032,6 @@ impl StudioEngine {
                     .and_then(|s| s.as_str())
                     .map(String::from)
             });
-        if let Some(sid) = existing_session {
-            let _ = self.registry().cancel_turn(&SessionId::from_raw(sid));
-        }
         let now = meerai_core::env::now_millis() as i64;
         let updated = self
             .store()
@@ -2048,6 +2045,9 @@ impl StudioEngine {
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("studio job '{job_id}'")))?;
+        if let Some(sid) = existing_session {
+            let _ = self.registry().cancel_turn(&SessionId::from_raw(sid));
+        }
         self.clear_job_activity(&updated.id);
         self.emit(StudioEvent::JobUpdated {
             project_id: updated.project_id.clone(),
@@ -2323,6 +2323,10 @@ impl StudioEngine {
         }
         let mut params = serde_json::from_str::<serde_json::Value>(&job.params_json)
             .unwrap_or_else(|_| serde_json::json!({}));
+        if self.is_shutting_down() {
+            self.finish_job_interrupted(project_id, job_id, &job.worker_role, params, None);
+            return;
+        }
         let cr_id_opt = params
             .get("changeRequestId")
             .and_then(|v| v.as_str())
@@ -2945,7 +2949,7 @@ impl StudioEngine {
             return Ok(());
         }
 
-        let (mut assistant_text, last_assistant_message, mut final_error) = self
+        let (mut assistant_text, last_assistant_message, mut turn_outcome) = self
             .await_job_turn_output(
                 &mut rx,
                 &session_id,
@@ -2962,7 +2966,7 @@ impl StudioEngine {
             .await;
 
         if is_review_subtask
-            && final_error.is_none()
+            && matches!(turn_outcome, JobTurnOutcome::Completed)
             && let (Some(cr_id), Some(subtask_id)) =
                 (cr_id_opt.as_deref(), subtask_id_opt.as_deref())
         {
@@ -3013,7 +3017,7 @@ impl StudioEngine {
                         .submit_prompt(&session_id, repair_prompt, None)
                         .is_ok()
                     {
-                        let (repair_text, repair_last, repair_err) = self
+                        let (repair_text, repair_last, repair_outcome) = self
                             .await_job_turn_output(
                                 &mut rx,
                                 &session_id,
@@ -3028,49 +3032,70 @@ impl StudioEngine {
                                 &mut job_logs,
                             )
                             .await;
-                        let persisted = self
-                            .get_cr_subtask(project_id, subtask_id)
-                            .ok()
-                            .flatten()
-                            .and_then(|s| s.review_outcome)
-                            .is_some();
-                        if !persisted
-                            && repair_err.is_none()
-                            && let Some(outcome) = parse_cr_review_outcome_from_text(Some(
-                                &repair_last,
-                            ))
-                            .or_else(|| parse_cr_review_outcome_from_text(Some(&repair_text)))
-                        {
-                            let _ = self.update_cr_subtask(
-                                project_id,
-                                subtask_id,
-                                crate::board_store::StudioCrSubtaskPatch {
-                                    review_outcome: Some(Some(outcome)),
-                                    actor: Some(job.worker_role.clone()),
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        if assistant_text.trim().is_empty() && !repair_text.trim().is_empty() {
-                            assistant_text = repair_text;
+                        if let JobTurnOutcome::Interrupted(reason) = repair_outcome {
+                            turn_outcome = JobTurnOutcome::Interrupted(reason);
+                        } else {
+                            let persisted = self
+                                .get_cr_subtask(project_id, subtask_id)
+                                .ok()
+                                .flatten()
+                                .and_then(|s| s.review_outcome)
+                                .is_some();
+                            if !persisted
+                                && matches!(repair_outcome, JobTurnOutcome::Completed)
+                                && let Some(outcome) = parse_cr_review_outcome_from_text(Some(
+                                    &repair_last,
+                                ))
+                                .or_else(|| parse_cr_review_outcome_from_text(Some(&repair_text)))
+                            {
+                                let _ = self.update_cr_subtask(
+                                    project_id,
+                                    subtask_id,
+                                    crate::board_store::StudioCrSubtaskPatch {
+                                        review_outcome: Some(Some(outcome)),
+                                        actor: Some(job.worker_role.clone()),
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                            if assistant_text.trim().is_empty() && !repair_text.trim().is_empty() {
+                                assistant_text = repair_text;
+                            }
                         }
                     }
                 }
             }
         }
 
-        if let (Some(err), Some(cr_id), Some(subtask_id)) = (
-            final_error.clone(),
-            cr_id_opt.as_deref(),
-            subtask_id_opt.as_deref(),
-        ) && self.should_preserve_completed_subtask_on_turn_error(
-            project_id,
-            job_id,
-            cr_id,
-            subtask_id,
-            is_review_subtask,
-            &err,
-        ) {
+        let interrupted_by_shutdown =
+            self.is_shutting_down() && !matches!(turn_outcome, JobTurnOutcome::Completed);
+        let is_interrupted =
+            interrupted_by_shutdown || matches!(turn_outcome, JobTurnOutcome::Interrupted(_));
+
+        let mut final_error = if is_interrupted {
+            None
+        } else {
+            match turn_outcome {
+                JobTurnOutcome::Failed(err) => Some(err),
+                JobTurnOutcome::Completed | JobTurnOutcome::Interrupted(_) => None,
+            }
+        };
+
+        if !is_interrupted
+            && let (Some(err), Some(cr_id), Some(subtask_id)) = (
+                final_error.clone(),
+                cr_id_opt.as_deref(),
+                subtask_id_opt.as_deref(),
+            )
+            && self.should_preserve_completed_subtask_on_turn_error(
+                project_id,
+                job_id,
+                cr_id,
+                subtask_id,
+                is_review_subtask,
+                &err,
+            )
+        {
             push_log(
                 &mut job_logs,
                 "decision",
@@ -3081,7 +3106,8 @@ impl StudioEngine {
             final_error = None;
         }
 
-        if is_fix_subtask
+        if !is_interrupted
+            && is_fix_subtask
             && final_error.is_none()
             && let Some(cr_id) = cr_id_opt.as_deref()
         {
@@ -3132,6 +3158,16 @@ impl StudioEngine {
                     ..Default::default()
                 },
             );
+            return Ok(());
+        }
+        if latest_job.status == StudioJobStatus::Interrupted {
+            return Ok(());
+        }
+        if is_interrupted {
+            if let Ok(val) = serde_json::to_value(&job_logs) {
+                params["logs"] = val;
+            }
+            self.finish_job_interrupted(project_id, job_id, &job.worker_role, params, final_cost);
             return Ok(());
         }
 
@@ -3288,7 +3324,7 @@ impl StudioEngine {
         acp_preset: Option<&str>,
         approval_mode: StudioApprovalMode,
         job_logs: &mut Vec<crate::engine::StudioCrLogEntry>,
-    ) -> (String, String, Option<String>) {
+    ) -> (String, String, JobTurnOutcome) {
         let is_acp = acp_preset.is_some();
         let push_log =
             |logs: &mut Vec<crate::engine::StudioCrLogEntry>, level: &str, msg: String| {
@@ -3323,7 +3359,7 @@ impl StudioEngine {
         let mut last_assistant_message = String::new();
         let mut active_text_item: Option<(meerai_agents::ItemId, usize)> = None;
         let mut last_activity_sig: Option<(String, usize, Option<String>, usize)> = None;
-        let mut final_error: Option<String> = None;
+        let mut turn_outcome = JobTurnOutcome::Completed;
 
         let mut liveness_tick = tokio::time::interval(std::time::Duration::from_secs(5));
         liveness_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -3338,10 +3374,17 @@ impl StudioEngine {
                         saw_lag = true;
                         match self.registry().session_summary(session_id) {
                             None => {
-                                if final_error.is_none() {
-                                    final_error = Some(
-                                        "worker session closed after event stream lag".to_string(),
-                                    );
+                                if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                    turn_outcome = if self.is_shutting_down() {
+                                        JobTurnOutcome::Interrupted(
+                                            "studio shutting down".to_string(),
+                                        )
+                                    } else {
+                                        JobTurnOutcome::Failed(
+                                            "worker session closed after event stream lag"
+                                                .to_string(),
+                                        )
+                                    };
                                 }
                                 break;
                             }
@@ -3354,9 +3397,14 @@ impl StudioEngine {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        if final_error.is_none() {
-                            final_error =
-                                Some("worker session event stream closed unexpectedly".to_string());
+                        if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                            turn_outcome = if self.is_shutting_down() {
+                                JobTurnOutcome::Interrupted("studio shutting down".to_string())
+                            } else {
+                                JobTurnOutcome::Failed(
+                                    "worker session event stream closed unexpectedly".to_string(),
+                                )
+                            };
                         }
                         break;
                     }
@@ -3364,10 +3412,14 @@ impl StudioEngine {
                 _ = liveness_tick.tick() => {
                     match self.registry().session_summary(session_id) {
                         None => {
-                            if final_error.is_none() {
-                                final_error = Some(
-                                    "worker session closed unexpectedly".to_string(),
-                                );
+                            if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                turn_outcome = if self.is_shutting_down() {
+                                    JobTurnOutcome::Interrupted("studio shutting down".to_string())
+                                } else {
+                                    JobTurnOutcome::Failed(
+                                        "worker session closed unexpectedly".to_string(),
+                                    )
+                                };
                             }
                             break;
                         }
@@ -3666,30 +3718,51 @@ impl StudioEngine {
                     match reason {
                         meerai_session::TurnEndReason::Completed => {}
                         meerai_session::TurnEndReason::Failed { error } => {
-                            if final_error.is_none() {
-                                final_error = Some(error);
+                            if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                turn_outcome = if self.is_shutting_down() {
+                                    JobTurnOutcome::Interrupted(error)
+                                } else {
+                                    JobTurnOutcome::Failed(error)
+                                };
                             }
                         }
                         meerai_session::TurnEndReason::Aborted { cause } => {
-                            if final_error.is_none() {
-                                final_error = Some(format!("turn aborted ({cause:?})"));
+                            if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                let msg = format!("turn aborted ({cause:?})");
+                                turn_outcome = match cause {
+                                    meerai_session::AbortCause::User
+                                    | meerai_session::AbortCause::Cancelled
+                                    | meerai_session::AbortCause::Shutdown => {
+                                        JobTurnOutcome::Interrupted(msg)
+                                    }
+                                    meerai_session::AbortCause::Timeout => {
+                                        JobTurnOutcome::Failed(msg)
+                                    }
+                                };
                             }
                         }
                         meerai_session::TurnEndReason::MaxTokens => {
-                            if final_error.is_none() {
-                                final_error = Some("turn stopped at max_tokens limit".to_string());
+                            if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                turn_outcome = JobTurnOutcome::Failed(
+                                    "turn stopped at max_tokens limit".to_string(),
+                                );
                             }
                         }
                         meerai_session::TurnEndReason::Interrupted => {
-                            if final_error.is_none() {
-                                final_error = Some("turn interrupted".to_string());
+                            if matches!(turn_outcome, JobTurnOutcome::Completed) {
+                                turn_outcome =
+                                    JobTurnOutcome::Interrupted("turn interrupted".to_string());
                             }
                         }
                     }
                     break;
                 }
                 AgentEvent::Error { message, .. } => {
-                    final_error = Some(message);
+                    turn_outcome = if self.is_shutting_down() {
+                        JobTurnOutcome::Interrupted(message)
+                    } else {
+                        JobTurnOutcome::Failed(message)
+                    };
                     break;
                 }
                 _ => {}
@@ -3699,8 +3772,24 @@ impl StudioEngine {
         if !current_step_text.trim().is_empty() {
             last_assistant_message = current_step_text;
         }
-        (assistant_text, last_assistant_message, final_error)
+        (assistant_text, last_assistant_message, turn_outcome)
     }
+}
+
+enum JobTurnOutcome {
+    Completed,
+    Interrupted(String),
+    Failed(String),
+}
+
+pub(crate) fn is_non_failure_abort_error(error: &str) -> bool {
+    matches!(
+        error.trim(),
+        "turn aborted (User)"
+            | "turn aborted (Cancelled)"
+            | "turn aborted (Shutdown)"
+            | "turn interrupted"
+    )
 }
 
 pub(crate) const MAX_RATE_LIMIT_RETRIES: u32 = 4;
@@ -4688,6 +4777,164 @@ impl StudioEngine {
         }
     }
 
+    pub(crate) fn finish_job_interrupted(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        worker_role: &str,
+        mut params: serde_json::Value,
+        cost_usd: Option<f64>,
+    ) {
+        use crate::board_store::{
+            StudioAttentionReason, StudioChangeRequestPatch, StudioChangeRequestStatus,
+            StudioCrSubtaskPatch, StudioSubtaskKind, StudioSubtaskStatus,
+        };
+        match self.store().studio().get_job(job_id) {
+            Ok(None) => return,
+            Ok(Some(j))
+                if matches!(
+                    j.status,
+                    StudioJobStatus::Completed
+                        | StudioJobStatus::Cancelled
+                        | StudioJobStatus::Interrupted
+                ) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        let now = meerai_core::env::now_millis() as i64;
+        let cr_id_opt = params
+            .get("changeRequestId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let subtask_id_opt = params
+            .get("subtaskId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let mut job_logs: Vec<crate::engine::StudioCrLogEntry> = params
+            .get("logs")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        job_logs.push(crate::engine::StudioCrLogEntry {
+            id: 0,
+            timestamp_ms: now,
+            level: meerai_store::StudioCrLogLevel::Decision,
+            source: worker_role.to_string(),
+            message: format!("Studio stopped while job {job_id} was running; paused for Continue"),
+            job_id: Some(job_id.to_string()),
+            subtask_id: subtask_id_opt.clone(),
+        });
+        if job_logs.len() > 200 {
+            let drop_count = job_logs.len() - 200;
+            job_logs.drain(0..drop_count);
+        }
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                status: Some(StudioJobStatus::Interrupted),
+                params_json: Some(params.to_string()),
+                cost_usd: cost_usd.map(Some),
+                error_message: Some(None),
+                completed_at_ms: Some(Some(now)),
+                ..Default::default()
+            },
+        );
+        self.clear_job_activity(job_id);
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: job_id.to_string(),
+            status: StudioJobStatus::Interrupted.as_str().to_string(),
+        });
+        let (Some(cr_id), Some(subtask_id)) = (cr_id_opt.as_deref(), subtask_id_opt.as_deref())
+        else {
+            return;
+        };
+        let Ok(Some(st)) = self.get_cr_subtask(project_id, subtask_id) else {
+            return;
+        };
+        if st.status != StudioSubtaskStatus::Running || st.job_id.as_deref() != Some(job_id) {
+            return;
+        }
+        let is_review = st.kind == StudioSubtaskKind::Review;
+        let _ = self.update_cr_subtask(
+            project_id,
+            subtask_id,
+            StudioCrSubtaskPatch {
+                status: Some(StudioSubtaskStatus::Paused),
+                completed_at_ms: Some(None),
+                actor: Some("scheduler".to_string()),
+                ..Default::default()
+            },
+        );
+        let Ok((cr, subtasks)) = self.get_change_request_detail(project_id, cr_id) else {
+            return;
+        };
+        if is_review || cr.status == StudioChangeRequestStatus::InReview {
+            let _ = self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    attention_reason: Some(Some(StudioAttentionReason::Interrupted)),
+                    column_id: Some(None),
+                    actor: Some("scheduler".to_string()),
+                    ..Default::default()
+                },
+            );
+            self.append_cr_log(
+                project_id,
+                cr_id,
+                "decision",
+                "scheduler",
+                "Studio stopped while AI review was running; paused until operator clicks Continue",
+            );
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+            });
+        } else if cr.status == StudioChangeRequestStatus::InProgress
+            && !subtasks
+                .iter()
+                .any(|s| s.id != subtask_id && s.status == StudioSubtaskStatus::Running)
+        {
+            let _ = self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    attention_reason: Some(Some(StudioAttentionReason::Interrupted)),
+                    column_id: Some(None),
+                    actor: Some("scheduler".to_string()),
+                    ..Default::default()
+                },
+            );
+            self.append_cr_log(
+                project_id,
+                cr_id,
+                "decision",
+                "scheduler",
+                "Studio stopped while ticket was in progress; paused until operator clicks Continue",
+            );
+            let _ = self.store_append_cr_history(
+                project_id,
+                cr_id,
+                "scheduler",
+                "paused",
+                "Paused after stop — click Continue to resume",
+            );
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: StudioChangeRequestStatus::Paused.as_str().to_string(),
+            });
+        }
+    }
+
     pub(crate) fn finish_job_failed(
         &self,
         project_id: &str,
@@ -4698,8 +4945,19 @@ impl StudioEngine {
     ) {
         match self.store().studio().get_job(job_id) {
             Ok(None) => return,
-            Ok(Some(j)) if j.status == StudioJobStatus::Cancelled => return,
+            Ok(Some(j))
+                if matches!(
+                    j.status,
+                    StudioJobStatus::Cancelled | StudioJobStatus::Interrupted
+                ) =>
+            {
+                return;
+            }
             _ => {}
+        }
+        if self.is_shutting_down() {
+            self.finish_job_interrupted(project_id, job_id, worker_role, params, None);
+            return;
         }
         let now = meerai_core::env::now_millis() as i64;
         let subtask_id_opt = params
@@ -6003,50 +6261,952 @@ mod tests {
     }
 
     #[test]
-    fn worker_session_policy_exempts_readonly_roles_from_read_only_drift() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let proj_dir = dir.path().join("proj");
-        fs::create_dir_all(&proj_dir).unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(data.path().to_path_buf()),
-            },
-            Store::open(":memory:").unwrap(),
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
+    fn worker_policies_worktree_roots_and_role_prompts_enforce_boundaries() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let data = tempfile::tempdir().unwrap();
+            let proj_dir = dir.path().join("proj");
+            fs::create_dir_all(&proj_dir).unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(data.path().to_path_buf()),
+                },
+                Store::open(":memory:").unwrap(),
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(crate::CreateStudioProjectInput {
+                    name: "Drift Policy Test".to_string(),
+                    root_path: proj_dir,
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![
+                        meerai_store::StudioModule::Game,
+                        meerai_store::StudioModule::Dev,
+                    ]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let qa_policy = engine
+                .build_worker_session_policy(&proj.id, "critic-qa")
+                .unwrap();
+            assert_eq!(
+                qa_policy.read_only_drift,
+                meerai_agents::ReadOnlyDriftPolicy::Exempt
+            );
+
+            let dev_policy = engine.build_worker_session_policy(&proj.id, "dev").unwrap();
+            assert_eq!(
+                dev_policy.read_only_drift,
+                meerai_agents::ReadOnlyDriftPolicy::Enforce
+            );
+        }
+
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo_root = tmp.path().join("repo");
+            let worktree_root = repo_root.join(".meerai").join("worktrees").join("cr_1");
+            fs::create_dir_all(&worktree_root).unwrap();
+            let canon_repo = fs::canonicalize(&repo_root).unwrap();
+            let mut policy = StudioSessionPolicy {
+                project_id: "proj_1".to_string(),
+                role_id: "director".to_string(),
+                tool_profile: StudioSessionToolProfile::Full,
+                approval_mode: ApprovalMode::Auto,
+                mcp_servers: Vec::new(),
+                ask_mcp_servers: Vec::new(),
+                max_cost_usd: None,
+                allow_custom_workspace_tools: true,
+                read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+                extra_roots: Vec::new(),
+            };
+
+            attach_worktree_parent_read_root(&mut policy, &repo_root, &repo_root);
+            assert!(policy.extra_roots.is_empty());
+
+            attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
+            attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
+            assert_eq!(policy.extra_roots.len(), 1);
+            assert_eq!(policy.extra_roots[0].path, canon_repo);
+            assert_eq!(
+                policy.extra_roots[0].level,
+                meerai_policy::DirAccessLevel::Read
+            );
+
+            let engine = meerai_policy::PolicyEngine::new(ApprovalMode::Auto)
+                .with_workspace_root(fs::canonicalize(&worktree_root).unwrap())
+                .with_extra_roots(policy.extra_roots.clone());
+            assert!(
+                engine
+                    .workspace_roots_for(meerai_core::PermissionAction::Read)
+                    .contains(&canon_repo.as_path())
+            );
+            assert!(
+                !engine
+                    .workspace_roots_for(meerai_core::PermissionAction::Edit)
+                    .contains(&canon_repo.as_path())
+            );
+        }
+
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("agents-demo");
+            let data_dir = tmp.path().join("data");
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::create_dir_all(&data_dir).unwrap();
+            let store = Store::open(":memory:").unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(data_dir),
+                },
+                store,
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "AgentsDemo".to_string(),
+                    root_path: proj_dir.clone(),
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: Some("ts_webgpu".to_string()),
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let agents_path = proj_dir.join("AGENTS.md");
+            let generated = fs::read_to_string(&agents_path).unwrap();
+            assert!(generated.contains("AgentsDemo"));
+            assert!(generated.contains("CONSTITUTION.md"));
+            assert!(generated.contains("Agent mode"));
+
+            let custom = "# Custom AGENTS\nRULE_MARKER_XYZ\n";
+            fs::write(&agents_path, custom).unwrap();
+            let report = engine.migrate_project(&proj.id, true).unwrap();
+            assert!(
+                !report
+                    .items
+                    .iter()
+                    .any(|i| i.kind == crate::migrate::StudioMigrationItemKind::AgentsDoc)
+            );
+            assert_eq!(fs::read_to_string(&agents_path).unwrap(), custom);
+
+            let native_prompt = engine
+                .resolve_role_prompt(&proj.id, "gameplay-coder")
+                .unwrap();
+            assert!(native_prompt.contains("AGENTS.md"));
+            assert!(!native_prompt.contains("RULE_MARKER_XYZ"));
+
+            let acp_prompt = engine
+                .resolve_acp_role_prompt(&proj.id, "gameplay-coder")
+                .unwrap();
+            assert!(acp_prompt.contains("RULE_MARKER_XYZ"));
+        }
+
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("qa_proj");
+            let data_dir = tmp.path().join("data");
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::create_dir_all(&data_dir).unwrap();
+            let store = Store::open(":memory:").unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(data_dir),
+                },
+                store,
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "QaPrompt".to_string(),
+                    root_path: proj_dir.clone(),
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: Some("ts_webgpu".to_string()),
+                    scaffold: true,
+                })
+                .unwrap();
+
+            let qa_prompt_missing = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+            assert!(qa_prompt_missing.contains("Read-Only Studio QA Charter"));
+            assert!(!qa_prompt_missing.contains("Agentic Studio Operating Charter"));
+            assert!(!qa_prompt_missing.contains("studio-request_permission("));
+            assert!(qa_prompt_missing.contains("playwright (not configured in MCP Vault)"));
+            assert!(qa_prompt_missing.contains("Headless browser probe (`studio-browser_probe`)"));
+            let pm_prompt = engine
+                .resolve_role_prompt(&proj.id, "product-manager")
+                .unwrap();
+            assert!(pm_prompt.contains("Headless browser probe (`studio-browser_probe`)"));
+            assert!(pm_prompt.contains("static_dir"));
+            assert!(pm_prompt.contains("studio-update_review"));
+
+            fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
+            fs::write(
+            proj_dir.join(".meerai/mcp.json"),
+            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"npx","args":["@playwright/mcp"],"enabled":true},"defence-assets":{"type":"stdio","command":"bun","args":["tools/mcp/assets/server.ts"],"enabled":true}}}"#,
         )
         .unwrap();
-        let proj = engine
-            .create_project(crate::CreateStudioProjectInput {
-                name: "Drift Policy Test".to_string(),
-                root_path: proj_dir,
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![
-                    meerai_store::StudioModule::Game,
-                    meerai_store::StudioModule::Dev,
-                ]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
+            let qa_prompt_untrusted = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+            assert!(qa_prompt_untrusted.contains("playwright (untrusted)"));
+            assert!(
+                qa_prompt_untrusted.contains("Untrusted project MCP servers in `.meerai/mcp.json`")
+            );
+            assert!(!qa_prompt_untrusted.contains("studio-request_permission("));
+            let pm_prompt_untrusted = engine
+                .resolve_role_prompt(&proj.id, "product-manager")
+                .unwrap();
+            assert!(pm_prompt_untrusted.contains("studio-request_permission(kind: \"mcp\""));
 
-        let qa_policy = engine
-            .build_worker_session_policy(&proj.id, "critic-qa")
-            .unwrap();
-        assert_eq!(
-            qa_policy.read_only_drift,
-            meerai_agents::ReadOnlyDriftPolicy::Exempt
-        );
+            let (_, hash_opt, _, _) = meerai_mcp::load_workspace_only_config(&proj_dir);
+            let mut settings = meerai_common::settings::load_user_settings(engine.store()).unwrap();
+            settings
+                .mcp
+                .get_or_insert_with(Default::default)
+                .trust_project(&proj_dir, &hash_opt.unwrap());
+            meerai_common::settings::save_user_settings(engine.store(), &settings).unwrap();
 
-        let dev_policy = engine.build_worker_session_policy(&proj.id, "dev").unwrap();
-        assert_eq!(
-            dev_policy.read_only_drift,
-            meerai_agents::ReadOnlyDriftPolicy::Enforce
-        );
+            let qa_prompt_configured = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+            assert!(qa_prompt_configured.contains("playwright (configured)"));
+            assert!(qa_prompt_configured.contains("mcp_search"));
+            assert!(qa_prompt_configured.contains(
+                "Configured MCP servers not allowlisted for `critic-qa`: defence-assets"
+            ));
+            let pm_prompt_configured = engine
+                .resolve_role_prompt(&proj.id, "product-manager")
+                .unwrap();
+            assert!(pm_prompt_configured.contains("Configured MCP servers not allowlisted for `product-manager`: defence-assets, playwright"));
+            assert!(pm_prompt_configured.contains("studio-request_permission(kind: \"mcp\""));
+
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "Vertical slice QA",
+                    "Check rendered gameplay",
+                    vec!["No errors".to_string()],
+                    None,
+                )
+                .unwrap();
+            let st = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    crate::board_store::NewStudioCrSubtask {
+                        id: "sst_slice_qa".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "critic-qa".to_string(),
+                        title: "slice-qa".to_string(),
+                        prompt_text: "Verify the playable slice.".to_string(),
+                        depends_on: Vec::new(),
+                        status: crate::board_store::StudioSubtaskStatus::Pending,
+                        kind: crate::board_store::StudioSubtaskKind::Implementation,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            let job = engine
+                .dispatch_cr_subtask_job(
+                    &proj.id,
+                    &cr.id,
+                    &st.id,
+                    "critic-qa",
+                    "Verify the playable slice.",
+                    None,
+                    true,
+                )
+                .unwrap();
+            assert!(job.prompt_text.contains("Read-only QA mode"));
+            assert!(job.prompt_text.contains("studio-verify_change_request"));
+            assert!(job.prompt_text.contains("save_ephemeral: true"));
+            assert!(job.prompt_text.contains("studio-escalate"));
+            assert!(!job.prompt_text.contains("studio-request_permission"));
+
+            let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
+            policy.verify_commands = vec!["echo ok".to_string()];
+            engine
+                .update_project_automation_policy(&proj.id, policy)
+                .unwrap();
+            assert_eq!(
+                engine
+                    .resolve_verify_commands_for_repo(&proj.id, None)
+                    .unwrap(),
+                vec!["echo ok".to_string()]
+            );
+            assert!(
+                engine
+                    .resolve_verify_commands_for_repo(&proj.id, Some("missing"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_dag_handoffs_review_routing_verification_and_completion() {
+        {
+            use crate::board_store::{
+                NewStudioCrSubtask, StudioCrReviewOutcome, StudioCrSubtaskPatch,
+                StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
+            };
+
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("proj");
+            std::fs::create_dir_all(&proj_dir).unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(tmp.path().join("data")),
+                },
+                Store::open(":memory:").unwrap(),
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Compact Notes".to_string(),
+                    root_path: proj_dir,
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let cr = engine
+                .create_change_request(&proj.id, None, "HUD update", "Brief", vec![], None)
+                .unwrap();
+            let impl_st = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_impl_keep".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "gameplay-coder".to_string(),
+                        title: "Implement HUD".to_string(),
+                        prompt_text: "Build HUD".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Running,
+                        kind: StudioSubtaskKind::Implementation,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: Some("Explicit concise handoff".to_string()),
+                    },
+                )
+                .unwrap();
+            engine.advance_cr_dag_after_subtask(
+                &proj.id,
+                &cr.id,
+                &impl_st.id,
+                StudioSubtaskStatus::Completed,
+                Some("Long raw transcript with diff --git a/foo b/foo".to_string()),
+                None,
+            );
+            let after_impl = engine
+                .get_cr_subtask(&proj.id, &impl_st.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                after_impl.handoff_note.as_deref(),
+                Some("Explicit concise handoff")
+            );
+
+            let rev_st = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_rev_compact".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "critic-qa".to_string(),
+                        title: "AI Review".to_string(),
+                        prompt_text: "Review diff".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Running,
+                        kind: StudioSubtaskKind::Review,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            engine
+                .update_cr_subtask(
+                    &proj.id,
+                    &rev_st.id,
+                    StudioCrSubtaskPatch {
+                        review_outcome: Some(Some(StudioCrReviewOutcome {
+                            verdict: StudioReviewVerdict::Approved,
+                            summary: "HUD passes checks".to_string(),
+                            feedback: vec!["Minor spacing tweak".to_string()],
+                            target_role: None,
+                            diff_hash: None,
+                        })),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine.advance_cr_dag_after_subtask(
+                &proj.id,
+                &cr.id,
+                &rev_st.id,
+                StudioSubtaskStatus::Completed,
+                Some(
+                    "diff --git a/slice-sprites.atlas.json b/slice-sprites.atlas.json\n".repeat(40),
+                ),
+                None,
+            );
+            let after_rev = engine
+                .get_cr_subtask(&proj.id, &rev_st.id)
+                .unwrap()
+                .unwrap();
+            let rev_note = after_rev.handoff_note.expect("compact review note");
+            assert!(!rev_note.contains("diff --git"));
+            let parsed: serde_json::Value = serde_json::from_str(&rev_note).unwrap();
+            assert_eq!(parsed["verdict"], "approved");
+            assert_eq!(parsed["summary"], "HUD passes checks");
+        }
+
+        {
+            let raw = format!(
+                "Intro line with `code span` inside {} assets `is clean.`\n\nWhat changed\n- Updated file",
+                "x".repeat(60)
+            );
+            let summary = extract_handoff_summary(&raw, 45);
+            assert_eq!(summary, "...What changed\n- Updated file");
+        }
+
+        {
+            use crate::board_store::{
+                NewStudioCrSubtask, StudioChangeRequestPatch, StudioChangeRequestStatus,
+                StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioExecutionMode,
+                StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("game");
+            let data_dir = tmp.path().join("data");
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::create_dir_all(&data_dir).unwrap();
+            let store = Store::open(":memory:").unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(data_dir),
+                },
+                store,
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Loop Guard Game".to_string(),
+                    root_path: proj_dir.clone(),
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "HUD and input",
+                    "Build HUD and input",
+                    vec!["HUD renders".to_string()],
+                    Some(StudioExecutionMode::CheckpointDirect),
+                )
+                .unwrap();
+            let base_cp = engine
+                .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
+                .unwrap();
+            engine
+                .store_update_change_request(
+                    &proj.id,
+                    &cr.id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::InReview),
+                        base_checkpoint_id: Some(Some(base_cp.id)),
+                        review_round: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_ui".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "ui-designer".to_string(),
+                        title: "HUD".to_string(),
+                        prompt_text: "Build HUD".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Completed,
+                        kind: StudioSubtaskKind::Implementation,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_input".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "gameplay-coder".to_string(),
+                        title: "Input".to_string(),
+                        prompt_text: "Build input".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Completed,
+                        kind: StudioSubtaskKind::Implementation,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            fs::write(proj_dir.join("src.ts"), "export const v = 1;\n").unwrap();
+            let rev1 = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_rev1".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "critic-qa".to_string(),
+                        title: "AI Review 1".to_string(),
+                        prompt_text: "Review".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Running,
+                        kind: StudioSubtaskKind::Review,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            let parsed = parse_cr_review_outcome_from_text(Some(
+            r#"{"verdict":"request_changes","summary":"HUD missing","feedback":["Add canvas HUD"],"target_role":"ui-designer"}"#,
+        ))
+        .unwrap();
+            assert_eq!(parsed.target_role.as_deref(), Some("ui-designer"));
+            engine
+                .update_cr_subtask(
+                    &proj.id,
+                    &rev1.id,
+                    StudioCrSubtaskPatch {
+                        review_outcome: Some(Some(parsed)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine.advance_cr_dag_after_subtask(
+                &proj.id,
+                &cr.id,
+                &rev1.id,
+                StudioSubtaskStatus::Completed,
+                None,
+                None,
+            );
+            let (_, sts_after_r1) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            let fix_st = sts_after_r1
+                .iter()
+                .find(|s| s.kind == StudioSubtaskKind::Fix)
+                .expect("fix subtask");
+            assert_eq!(fix_st.role_id, "ui-designer");
+            let saved_rev1 = sts_after_r1.iter().find(|s| s.id == rev1.id).unwrap();
+            assert!(
+                saved_rev1
+                    .review_outcome
+                    .as_ref()
+                    .and_then(|o| o.diff_hash.as_deref())
+                    .is_some()
+            );
+
+            engine
+                .update_cr_subtask(
+                    &proj.id,
+                    &fix_st.id,
+                    StudioCrSubtaskPatch {
+                        status: Some(StudioSubtaskStatus::Completed),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine
+                .store_update_change_request(
+                    &proj.id,
+                    &cr.id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::InReview),
+                        review_round: Some(2),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let rev2 = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_rev2".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "critic-qa".to_string(),
+                        title: "AI Review 2".to_string(),
+                        prompt_text: "Review".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Running,
+                        kind: StudioSubtaskKind::Review,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            engine
+                .update_cr_subtask(
+                    &proj.id,
+                    &rev2.id,
+                    StudioCrSubtaskPatch {
+                        review_outcome: Some(Some(StudioCrReviewOutcome {
+                            verdict: StudioReviewVerdict::ChangesRequested,
+                            summary: "Completely rephrased summary".to_string(),
+                            feedback: vec!["Different wording for same missing canvas".to_string()],
+                            target_role: Some("ui-designer".to_string()),
+                            diff_hash: None,
+                        })),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine.advance_cr_dag_after_subtask(
+                &proj.id,
+                &cr.id,
+                &rev2.id,
+                StudioSubtaskStatus::Completed,
+                None,
+                None,
+            );
+            let (cr_after_r2, _) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            assert_eq!(cr_after_r2.status, StudioChangeRequestStatus::InReview);
+            assert_eq!(
+                cr_after_r2.last_review_verdict,
+                Some(StudioReviewVerdict::Escalated)
+            );
+            let summary = cr_after_r2.last_review_summary.unwrap_or_default();
+            assert!(summary.contains("workspace diff unchanged"));
+            assert!(summary.contains("Different wording for same missing canvas"));
+        }
+
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("game");
+            let data_dir = tmp.path().join("data");
+            fs::create_dir_all(&proj_dir).unwrap();
+            fs::create_dir_all(&data_dir).unwrap();
+            let store = Store::open(":memory:").unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(data_dir),
+                },
+                store,
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Verify Tool Game".to_string(),
+                    root_path: proj_dir.clone(),
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let policy = engine
+                .update_project_automation_policy(
+                    &proj.id,
+                    meerai_store::StudioAutomationPolicy {
+                        verify_commands: vec![
+                            "  echo verify-ok  ".to_string(),
+                            "".to_string(),
+                            "echo verify-ok".to_string(),
+                            "false".to_string(),
+                        ],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(policy.verify_commands, vec!["echo verify-ok", "false"]);
+
+            let cr = engine
+                .create_change_request(
+                    &proj.id,
+                    None,
+                    "HUD",
+                    "Build HUD",
+                    vec!["HUD renders".to_string()],
+                    Some(crate::board_store::StudioExecutionMode::CheckpointDirect),
+                )
+                .unwrap();
+            let base_cp = engine
+                .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
+                .unwrap();
+            engine
+                .store_update_change_request(
+                    &proj.id,
+                    &cr.id,
+                    crate::board_store::StudioChangeRequestPatch {
+                        base_checkpoint_id: Some(Some(base_cp.id)),
+                        owned_paths: Some(vec!["src/hud/".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            fs::create_dir_all(proj_dir.join("src/hud")).unwrap();
+            fs::write(proj_dir.join("src/hud/index.ts"), "export {};\n").unwrap();
+            fs::write(proj_dir.join("other.ts"), "export {};\n").unwrap();
+
+            let report = engine
+                .verify_change_request(&proj.id, &cr.issue_key)
+                .await
+                .unwrap();
+            assert_eq!(report["verification"]["configured"], true);
+            assert_eq!(report["verification"]["allPassed"], false);
+            let results = report["verification"]["results"].as_array().unwrap();
+            assert_eq!(results.len(), 2);
+            assert_eq!(results[0]["passed"], true);
+            assert!(results[0]["output"].as_str().unwrap().contains("verify-ok"));
+            assert_eq!(results[1]["passed"], false);
+
+            let files: Vec<&str> = report["diff"]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|f| f.get("path").and_then(|p| p.as_str()))
+                .collect();
+            assert!(!files.contains(&meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH));
+            assert!(files.contains(&"src/hud/index.ts"));
+            let out_of_scope: Vec<&str> = report["diff"]["outOfScopeFiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|p| p.as_str())
+                .collect();
+            assert_eq!(out_of_scope, vec!["other.ts"]);
+        }
+
+        {
+            use crate::board_store::{
+                NewStudioCrSubtask, StudioChangeRequestStatus, StudioCrSubtaskPatch,
+                StudioSubtaskKind, StudioSubtaskStatus,
+            };
+            use meerai_core::Toolset;
+            use meerai_store::StudioReviewAutomationMode;
+
+            let tmp = tempfile::tempdir().unwrap();
+            let proj_dir = tmp.path().join("proj");
+            std::fs::create_dir_all(&proj_dir).unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: None,
+                    data_dir: Some(tmp.path().join("data")),
+                },
+                Store::open(":memory:").unwrap(),
+                Arc::new(DummyOpener),
+                SessionRegistry::new(),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let proj = engine
+                .create_project(CreateStudioProjectInput {
+                    name: "Preserve Completed".to_string(),
+                    root_path: proj_dir,
+                    template_id: "game".to_string(),
+                    studio_kind: None,
+                    modules: Some(vec![StudioModule::Game]),
+                    target_runtime: None,
+                    scaffold: true,
+                })
+                .unwrap();
+            let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
+            policy.mode = StudioReviewAutomationMode::ReviewOnly;
+            engine
+                .update_project_automation_policy(&proj.id, policy)
+                .unwrap();
+            let cr = engine
+                .create_change_request(&proj.id, None, "Ship HUD", "Brief", vec![], None)
+                .unwrap();
+            let st = engine
+                .create_cr_subtask(
+                    &proj.id,
+                    NewStudioCrSubtask {
+                        id: "sst_preserve_1".to_string(),
+                        change_request_id: cr.id.clone(),
+                        project_id: proj.id.clone(),
+                        role_id: "ui-designer".to_string(),
+                        title: "Complete Remaining Work".to_string(),
+                        prompt_text: "Finish work".to_string(),
+                        depends_on: Vec::new(),
+                        status: StudioSubtaskStatus::Running,
+                        kind: StudioSubtaskKind::Fix,
+                        sort_order: None,
+                        job_id: None,
+                        thread_id: None,
+                        output_paths: Vec::new(),
+                        handoff_note: None,
+                    },
+                )
+                .unwrap();
+            let job = engine
+                .dispatch_cr_subtask_job(
+                    &proj.id,
+                    &cr.id,
+                    &st.id,
+                    "ui-designer",
+                    "Finish work",
+                    None,
+                    true,
+                )
+                .unwrap();
+            engine
+                .store()
+                .studio()
+                .update_job(
+                    &job.id,
+                    StudioGenerationJobPatch {
+                        status: Some(StudioJobStatus::Running),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            engine
+                .update_cr_subtask(
+                    &proj.id,
+                    &st.id,
+                    StudioCrSubtaskPatch {
+                        job_id: Some(Some(job.id.clone())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+            let ts = crate::toolset::StudioToolset::new(engine.clone(), &proj.id)
+                .with_role_id("ui-designer");
+            let first = ts
+                .invoke(
+                    "studio-handoff",
+                    &serde_json::json!({
+                        "subtask_id": st.id,
+                        "output_paths": ["src/hud/layout.ts"],
+                        "handoff_note": "Authoritative published handoff"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(first, meerai_core::ToolOutput::Text(_)));
+
+            let dup = ts
+                .invoke(
+                    "studio-handoff",
+                    &serde_json::json!({
+                        "subtask_id": st.id,
+                        "output_paths": [],
+                        "handoff_note": "noop"
+                    })
+                    .to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(dup, meerai_core::ToolOutput::Fail(_)));
+
+            assert!(engine.should_preserve_completed_subtask_on_turn_error(
+                &proj.id,
+                &job.id,
+                &cr.id,
+                &st.id,
+                false,
+                "provider returned an empty stream",
+            ));
+            assert!(!engine.should_preserve_completed_subtask_on_turn_error(
+                &proj.id,
+                &job.id,
+                &cr.id,
+                &st.id,
+                false,
+                "turn aborted (User)",
+            ));
+
+            engine.advance_cr_dag_after_subtask(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                StudioSubtaskStatus::Completed,
+                Some(String::new()),
+                None,
+            );
+            let (after_cr, after_subtasks) =
+                engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+            assert_eq!(after_cr.status, StudioChangeRequestStatus::InReview);
+            let saved_st = after_subtasks.iter().find(|s| s.id == st.id).unwrap();
+            assert_eq!(saved_st.output_paths, vec!["src/hud/layout.ts"]);
+            assert_eq!(
+                saved_st.handoff_note.as_deref(),
+                Some("Authoritative published handoff")
+            );
+            assert!(
+                after_subtasks
+                    .iter()
+                    .any(|s| s.kind == StudioSubtaskKind::Review)
+            );
+        }
     }
 
     #[tokio::test]
@@ -6441,903 +7601,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn advance_cr_dag_preserves_explicit_handoff_and_compacts_review_note() {
-        use crate::board_store::{
-            NewStudioCrSubtask, StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioReviewVerdict,
-            StudioSubtaskKind, StudioSubtaskStatus,
-        };
-
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("proj");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(tmp.path().join("data")),
-            },
-            Store::open(":memory:").unwrap(),
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Compact Notes".to_string(),
-                root_path: proj_dir,
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let cr = engine
-            .create_change_request(&proj.id, None, "HUD update", "Brief", vec![], None)
-            .unwrap();
-        let impl_st = engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_impl_keep".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "gameplay-coder".to_string(),
-                    title: "Implement HUD".to_string(),
-                    prompt_text: "Build HUD".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Running,
-                    kind: StudioSubtaskKind::Implementation,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: Some("Explicit concise handoff".to_string()),
-                },
-            )
-            .unwrap();
-        engine.advance_cr_dag_after_subtask(
-            &proj.id,
-            &cr.id,
-            &impl_st.id,
-            StudioSubtaskStatus::Completed,
-            Some("Long raw transcript with diff --git a/foo b/foo".to_string()),
-            None,
-        );
-        let after_impl = engine
-            .get_cr_subtask(&proj.id, &impl_st.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            after_impl.handoff_note.as_deref(),
-            Some("Explicit concise handoff")
-        );
-
-        let rev_st = engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_rev_compact".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "critic-qa".to_string(),
-                    title: "AI Review".to_string(),
-                    prompt_text: "Review diff".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Running,
-                    kind: StudioSubtaskKind::Review,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        engine
-            .update_cr_subtask(
-                &proj.id,
-                &rev_st.id,
-                StudioCrSubtaskPatch {
-                    review_outcome: Some(Some(StudioCrReviewOutcome {
-                        verdict: StudioReviewVerdict::Approved,
-                        summary: "HUD passes checks".to_string(),
-                        feedback: vec!["Minor spacing tweak".to_string()],
-                        target_role: None,
-                        diff_hash: None,
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine.advance_cr_dag_after_subtask(
-            &proj.id,
-            &cr.id,
-            &rev_st.id,
-            StudioSubtaskStatus::Completed,
-            Some("diff --git a/slice-sprites.atlas.json b/slice-sprites.atlas.json\n".repeat(40)),
-            None,
-        );
-        let after_rev = engine
-            .get_cr_subtask(&proj.id, &rev_st.id)
-            .unwrap()
-            .unwrap();
-        let rev_note = after_rev.handoff_note.expect("compact review note");
-        assert!(!rev_note.contains("diff --git"));
-        let parsed: serde_json::Value = serde_json::from_str(&rev_note).unwrap();
-        assert_eq!(parsed["verdict"], "approved");
-        assert_eq!(parsed["summary"], "HUD passes checks");
-    }
-
-    #[test]
-    fn review_routes_target_role_and_stalls_on_unchanged_diff() {
-        use crate::board_store::{
-            NewStudioCrSubtask, StudioChangeRequestPatch, StudioChangeRequestStatus,
-            StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioExecutionMode, StudioReviewVerdict,
-            StudioSubtaskKind, StudioSubtaskStatus,
-        };
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("game");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&proj_dir).unwrap();
-        fs::create_dir_all(&data_dir).unwrap();
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(data_dir),
-            },
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Loop Guard Game".to_string(),
-                root_path: proj_dir.clone(),
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "HUD and input",
-                "Build HUD and input",
-                vec!["HUD renders".to_string()],
-                Some(StudioExecutionMode::CheckpointDirect),
-            )
-            .unwrap();
-        let base_cp = engine
-            .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
-            .unwrap();
-        engine
-            .store_update_change_request(
-                &proj.id,
-                &cr.id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::InReview),
-                    base_checkpoint_id: Some(Some(base_cp.id)),
-                    review_round: Some(1),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_ui".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "ui-designer".to_string(),
-                    title: "HUD".to_string(),
-                    prompt_text: "Build HUD".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Completed,
-                    kind: StudioSubtaskKind::Implementation,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_input".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "gameplay-coder".to_string(),
-                    title: "Input".to_string(),
-                    prompt_text: "Build input".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Completed,
-                    kind: StudioSubtaskKind::Implementation,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        fs::write(proj_dir.join("src.ts"), "export const v = 1;\n").unwrap();
-        let rev1 = engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_rev1".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "critic-qa".to_string(),
-                    title: "AI Review 1".to_string(),
-                    prompt_text: "Review".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Running,
-                    kind: StudioSubtaskKind::Review,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        let parsed = parse_cr_review_outcome_from_text(Some(
-            r#"{"verdict":"request_changes","summary":"HUD missing","feedback":["Add canvas HUD"],"target_role":"ui-designer"}"#,
-        ))
-        .unwrap();
-        assert_eq!(parsed.target_role.as_deref(), Some("ui-designer"));
-        engine
-            .update_cr_subtask(
-                &proj.id,
-                &rev1.id,
-                StudioCrSubtaskPatch {
-                    review_outcome: Some(Some(parsed)),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine.advance_cr_dag_after_subtask(
-            &proj.id,
-            &cr.id,
-            &rev1.id,
-            StudioSubtaskStatus::Completed,
-            None,
-            None,
-        );
-        let (_, sts_after_r1) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        let fix_st = sts_after_r1
-            .iter()
-            .find(|s| s.kind == StudioSubtaskKind::Fix)
-            .expect("fix subtask");
-        assert_eq!(fix_st.role_id, "ui-designer");
-        let saved_rev1 = sts_after_r1.iter().find(|s| s.id == rev1.id).unwrap();
-        assert!(
-            saved_rev1
-                .review_outcome
-                .as_ref()
-                .and_then(|o| o.diff_hash.as_deref())
-                .is_some()
-        );
-
-        engine
-            .update_cr_subtask(
-                &proj.id,
-                &fix_st.id,
-                StudioCrSubtaskPatch {
-                    status: Some(StudioSubtaskStatus::Completed),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine
-            .store_update_change_request(
-                &proj.id,
-                &cr.id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::InReview),
-                    review_round: Some(2),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        let rev2 = engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_rev2".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "critic-qa".to_string(),
-                    title: "AI Review 2".to_string(),
-                    prompt_text: "Review".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Running,
-                    kind: StudioSubtaskKind::Review,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        engine
-            .update_cr_subtask(
-                &proj.id,
-                &rev2.id,
-                StudioCrSubtaskPatch {
-                    review_outcome: Some(Some(StudioCrReviewOutcome {
-                        verdict: StudioReviewVerdict::ChangesRequested,
-                        summary: "Completely rephrased summary".to_string(),
-                        feedback: vec!["Different wording for same missing canvas".to_string()],
-                        target_role: Some("ui-designer".to_string()),
-                        diff_hash: None,
-                    })),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine.advance_cr_dag_after_subtask(
-            &proj.id,
-            &cr.id,
-            &rev2.id,
-            StudioSubtaskStatus::Completed,
-            None,
-            None,
-        );
-        let (cr_after_r2, _) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        assert_eq!(cr_after_r2.status, StudioChangeRequestStatus::InReview);
-        assert_eq!(
-            cr_after_r2.last_review_verdict,
-            Some(StudioReviewVerdict::Escalated)
-        );
-        let summary = cr_after_r2.last_review_summary.unwrap_or_default();
-        assert!(summary.contains("workspace diff unchanged"));
-        assert!(summary.contains("Different wording for same missing canvas"));
-    }
-
-    #[test]
-    fn verify_change_request_runs_commands_filters_metadata_and_flags_scope() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("game");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&proj_dir).unwrap();
-        fs::create_dir_all(&data_dir).unwrap();
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(data_dir),
-            },
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Verify Tool Game".to_string(),
-                root_path: proj_dir.clone(),
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let policy = engine
-            .update_project_automation_policy(
-                &proj.id,
-                meerai_store::StudioAutomationPolicy {
-                    verify_commands: vec![
-                        "  echo verify-ok  ".to_string(),
-                        "".to_string(),
-                        "echo verify-ok".to_string(),
-                        "false".to_string(),
-                    ],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(policy.verify_commands, vec!["echo verify-ok", "false"]);
-
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "HUD",
-                "Build HUD",
-                vec!["HUD renders".to_string()],
-                Some(crate::board_store::StudioExecutionMode::CheckpointDirect),
-            )
-            .unwrap();
-        let base_cp = engine
-            .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
-            .unwrap();
-        engine
-            .store_update_change_request(
-                &proj.id,
-                &cr.id,
-                crate::board_store::StudioChangeRequestPatch {
-                    base_checkpoint_id: Some(Some(base_cp.id)),
-                    owned_paths: Some(vec!["src/hud/".to_string()]),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        fs::create_dir_all(proj_dir.join("src/hud")).unwrap();
-        fs::write(proj_dir.join("src/hud/index.ts"), "export {};\n").unwrap();
-        fs::write(proj_dir.join("other.ts"), "export {};\n").unwrap();
-
-        let report = rt
-            .block_on(engine.verify_change_request(&proj.id, &cr.issue_key))
-            .unwrap();
-        assert_eq!(report["verification"]["configured"], true);
-        assert_eq!(report["verification"]["allPassed"], false);
-        let results = report["verification"]["results"].as_array().unwrap();
-        assert_eq!(results.len(), 2);
-        assert_eq!(results[0]["passed"], true);
-        assert!(results[0]["output"].as_str().unwrap().contains("verify-ok"));
-        assert_eq!(results[1]["passed"], false);
-
-        let files: Vec<&str> = report["diff"]["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|f| f.get("path").and_then(|p| p.as_str()))
-            .collect();
-        assert!(!files.contains(&meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH));
-        assert!(files.contains(&"src/hud/index.ts"));
-        let out_of_scope: Vec<&str> = report["diff"]["outOfScopeFiles"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|p| p.as_str())
-            .collect();
-        assert_eq!(out_of_scope, vec!["other.ts"]);
-    }
-
-    #[test]
-    fn scaffold_generates_agents_md_and_acp_prompt_includes_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("agents-demo");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&proj_dir).unwrap();
-        fs::create_dir_all(&data_dir).unwrap();
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(data_dir),
-            },
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "AgentsDemo".to_string(),
-                root_path: proj_dir.clone(),
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: Some("ts_webgpu".to_string()),
-                scaffold: true,
-            })
-            .unwrap();
-
-        let agents_path = proj_dir.join("AGENTS.md");
-        let generated = fs::read_to_string(&agents_path).unwrap();
-        assert!(generated.contains("AgentsDemo"));
-        assert!(generated.contains("CONSTITUTION.md"));
-        assert!(generated.contains("Agent mode"));
-
-        let custom = "# Custom AGENTS\nRULE_MARKER_XYZ\n";
-        fs::write(&agents_path, custom).unwrap();
-        let report = engine.migrate_project(&proj.id, true).unwrap();
-        assert!(
-            !report
-                .items
-                .iter()
-                .any(|i| i.kind == crate::migrate::StudioMigrationItemKind::AgentsDoc)
-        );
-        assert_eq!(fs::read_to_string(&agents_path).unwrap(), custom);
-
-        let native_prompt = engine
-            .resolve_role_prompt(&proj.id, "gameplay-coder")
-            .unwrap();
-        assert!(native_prompt.contains("AGENTS.md"));
-        assert!(!native_prompt.contains("RULE_MARKER_XYZ"));
-
-        let acp_prompt = engine
-            .resolve_acp_role_prompt(&proj.id, "gameplay-coder")
-            .unwrap();
-        assert!(acp_prompt.contains("RULE_MARKER_XYZ"));
-    }
-
-    #[test]
-    fn readonly_qa_prompt_and_subtask_dispatch_reflect_profile_and_live_mcp_status() {
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("qa_proj");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&proj_dir).unwrap();
-        fs::create_dir_all(&data_dir).unwrap();
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(data_dir),
-            },
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "QaPrompt".to_string(),
-                root_path: proj_dir.clone(),
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: Some("ts_webgpu".to_string()),
-                scaffold: true,
-            })
-            .unwrap();
-
-        let qa_prompt_missing = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
-        assert!(qa_prompt_missing.contains("Read-Only Studio QA Charter"));
-        assert!(!qa_prompt_missing.contains("Agentic Studio Operating Charter"));
-        assert!(!qa_prompt_missing.contains("studio-request_permission("));
-        assert!(qa_prompt_missing.contains("playwright (not configured in MCP Vault)"));
-        assert!(qa_prompt_missing.contains("Headless browser probe (`studio-browser_probe`)"));
-        let pm_prompt = engine
-            .resolve_role_prompt(&proj.id, "product-manager")
-            .unwrap();
-        assert!(pm_prompt.contains("Headless browser probe (`studio-browser_probe`)"));
-        assert!(pm_prompt.contains("static_dir"));
-        assert!(pm_prompt.contains("studio-update_review"));
-
-        fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
-        fs::write(
-            proj_dir.join(".meerai/mcp.json"),
-            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"npx","args":["@playwright/mcp"],"enabled":true},"defence-assets":{"type":"stdio","command":"bun","args":["tools/mcp/assets/server.ts"],"enabled":true}}}"#,
-        )
-        .unwrap();
-        let qa_prompt_untrusted = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
-        assert!(qa_prompt_untrusted.contains("playwright (untrusted)"));
-        assert!(
-            qa_prompt_untrusted.contains("Untrusted project MCP servers in `.meerai/mcp.json`")
-        );
-        assert!(!qa_prompt_untrusted.contains("studio-request_permission("));
-        let pm_prompt_untrusted = engine
-            .resolve_role_prompt(&proj.id, "product-manager")
-            .unwrap();
-        assert!(pm_prompt_untrusted.contains("studio-request_permission(kind: \"mcp\""));
-
-        let (_, hash_opt, _, _) = meerai_mcp::load_workspace_only_config(&proj_dir);
-        let mut settings = meerai_common::settings::load_user_settings(engine.store()).unwrap();
-        settings
-            .mcp
-            .get_or_insert_with(Default::default)
-            .trust_project(&proj_dir, &hash_opt.unwrap());
-        meerai_common::settings::save_user_settings(engine.store(), &settings).unwrap();
-
-        let qa_prompt_configured = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
-        assert!(qa_prompt_configured.contains("playwright (configured)"));
-        assert!(qa_prompt_configured.contains("mcp_search"));
-        assert!(
-            qa_prompt_configured
-                .contains("Configured MCP servers not allowlisted for `critic-qa`: defence-assets")
-        );
-        let pm_prompt_configured = engine
-            .resolve_role_prompt(&proj.id, "product-manager")
-            .unwrap();
-        assert!(pm_prompt_configured.contains("Configured MCP servers not allowlisted for `product-manager`: defence-assets, playwright"));
-        assert!(pm_prompt_configured.contains("studio-request_permission(kind: \"mcp\""));
-
-        let cr = engine
-            .create_change_request(
-                &proj.id,
-                None,
-                "Vertical slice QA",
-                "Check rendered gameplay",
-                vec!["No errors".to_string()],
-                None,
-            )
-            .unwrap();
-        let st = engine
-            .create_cr_subtask(
-                &proj.id,
-                crate::board_store::NewStudioCrSubtask {
-                    id: "sst_slice_qa".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "critic-qa".to_string(),
-                    title: "slice-qa".to_string(),
-                    prompt_text: "Verify the playable slice.".to_string(),
-                    depends_on: Vec::new(),
-                    status: crate::board_store::StudioSubtaskStatus::Pending,
-                    kind: crate::board_store::StudioSubtaskKind::Implementation,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        let job = engine
-            .dispatch_cr_subtask_job(
-                &proj.id,
-                &cr.id,
-                &st.id,
-                "critic-qa",
-                "Verify the playable slice.",
-                None,
-                true,
-            )
-            .unwrap();
-        assert!(job.prompt_text.contains("Read-only QA mode"));
-        assert!(job.prompt_text.contains("studio-verify_change_request"));
-        assert!(job.prompt_text.contains("save_ephemeral: true"));
-        assert!(job.prompt_text.contains("studio-escalate"));
-        assert!(!job.prompt_text.contains("studio-request_permission"));
-
-        let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
-        policy.verify_commands = vec!["echo ok".to_string()];
-        engine
-            .update_project_automation_policy(&proj.id, policy)
-            .unwrap();
-        assert_eq!(
-            engine
-                .resolve_verify_commands_for_repo(&proj.id, None)
-                .unwrap(),
-            vec!["echo ok".to_string()]
-        );
-        assert!(
-            engine
-                .resolve_verify_commands_for_repo(&proj.id, Some("missing"))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn publish_deliverable_noop_and_trailing_error_preserve_completion_for_review() {
-        use crate::board_store::{
-            NewStudioCrSubtask, StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioSubtaskKind,
-            StudioSubtaskStatus,
-        };
-        use meerai_core::Toolset;
-        use meerai_store::StudioReviewAutomationMode;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("proj");
-        std::fs::create_dir_all(&proj_dir).unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(tmp.path().join("data")),
-            },
-            Store::open(":memory:").unwrap(),
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Preserve Completed".to_string(),
-                root_path: proj_dir,
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
-        policy.mode = StudioReviewAutomationMode::ReviewOnly;
-        engine
-            .update_project_automation_policy(&proj.id, policy)
-            .unwrap();
-        let cr = engine
-            .create_change_request(&proj.id, None, "Ship HUD", "Brief", vec![], None)
-            .unwrap();
-        let st = engine
-            .create_cr_subtask(
-                &proj.id,
-                NewStudioCrSubtask {
-                    id: "sst_preserve_1".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "ui-designer".to_string(),
-                    title: "Complete Remaining Work".to_string(),
-                    prompt_text: "Finish work".to_string(),
-                    depends_on: Vec::new(),
-                    status: StudioSubtaskStatus::Running,
-                    kind: StudioSubtaskKind::Fix,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        let job = engine
-            .dispatch_cr_subtask_job(
-                &proj.id,
-                &cr.id,
-                &st.id,
-                "ui-designer",
-                "Finish work",
-                None,
-                true,
-            )
-            .unwrap();
-        engine
-            .store()
-            .studio()
-            .update_job(
-                &job.id,
-                StudioGenerationJobPatch {
-                    status: Some(StudioJobStatus::Running),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        engine
-            .update_cr_subtask(
-                &proj.id,
-                &st.id,
-                StudioCrSubtaskPatch {
-                    job_id: Some(Some(job.id.clone())),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-
-        let ts = crate::toolset::StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("ui-designer");
-        let first = ts
-            .invoke(
-                "studio-handoff",
-                &serde_json::json!({
-                    "subtask_id": st.id,
-                    "output_paths": ["src/hud/layout.ts"],
-                    "handoff_note": "Authoritative published handoff"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(first, meerai_core::ToolOutput::Text(_)));
-
-        let dup = ts
-            .invoke(
-                "studio-handoff",
-                &serde_json::json!({
-                    "subtask_id": st.id,
-                    "output_paths": [],
-                    "handoff_note": "noop"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(dup, meerai_core::ToolOutput::Fail(_)));
-
-        assert!(engine.should_preserve_completed_subtask_on_turn_error(
-            &proj.id,
-            &job.id,
-            &cr.id,
-            &st.id,
-            false,
-            "provider returned an empty stream",
-        ));
-        assert!(!engine.should_preserve_completed_subtask_on_turn_error(
-            &proj.id,
-            &job.id,
-            &cr.id,
-            &st.id,
-            false,
-            "turn aborted (User)",
-        ));
-
-        engine.advance_cr_dag_after_subtask(
-            &proj.id,
-            &cr.id,
-            &st.id,
-            StudioSubtaskStatus::Completed,
-            Some(String::new()),
-            None,
-        );
-        let (after_cr, after_subtasks) =
-            engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
-        assert_eq!(after_cr.status, StudioChangeRequestStatus::InReview);
-        let saved_st = after_subtasks.iter().find(|s| s.id == st.id).unwrap();
-        assert_eq!(saved_st.output_paths, vec!["src/hud/layout.ts"]);
-        assert_eq!(
-            saved_st.handoff_note.as_deref(),
-            Some("Authoritative published handoff")
-        );
-        assert!(
-            after_subtasks
-                .iter()
-                .any(|s| s.kind == StudioSubtaskKind::Review)
-        );
-    }
-
-    #[test]
-    fn worktree_parent_read_root_grants_read_without_write() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo_root = tmp.path().join("repo");
-        let worktree_root = repo_root.join(".meerai").join("worktrees").join("cr_1");
-        fs::create_dir_all(&worktree_root).unwrap();
-        let canon_repo = fs::canonicalize(&repo_root).unwrap();
-        let mut policy = StudioSessionPolicy {
-            project_id: "proj_1".to_string(),
-            role_id: "director".to_string(),
-            tool_profile: StudioSessionToolProfile::Full,
-            approval_mode: ApprovalMode::Auto,
-            mcp_servers: Vec::new(),
-            ask_mcp_servers: Vec::new(),
-            max_cost_usd: None,
-            allow_custom_workspace_tools: true,
-            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
-            extra_roots: Vec::new(),
-        };
-
-        attach_worktree_parent_read_root(&mut policy, &repo_root, &repo_root);
-        assert!(policy.extra_roots.is_empty());
-
-        attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
-        attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
-        assert_eq!(policy.extra_roots.len(), 1);
-        assert_eq!(policy.extra_roots[0].path, canon_repo);
-        assert_eq!(
-            policy.extra_roots[0].level,
-            meerai_policy::DirAccessLevel::Read
-        );
-
-        let engine = meerai_policy::PolicyEngine::new(ApprovalMode::Auto)
-            .with_workspace_root(fs::canonicalize(&worktree_root).unwrap())
-            .with_extra_roots(policy.extra_roots.clone());
-        assert!(
-            engine
-                .workspace_roots_for(meerai_core::PermissionAction::Read)
-                .contains(&canon_repo.as_path())
-        );
-        assert!(
-            !engine
-                .workspace_roots_for(meerai_core::PermissionAction::Edit)
-                .contains(&canon_repo.as_path())
-        );
-    }
-
     #[tokio::test]
     async fn resumed_worker_switches_to_updated_studio_default_and_logs_config() {
         use std::sync::Mutex;
@@ -7618,15 +7881,5 @@ mod tests {
             Some("deepseek/deepseek-v4.1-flash-1214")
         );
         assert_eq!(resolved_override.source, StudioLlmSource::WorkerConfig);
-    }
-
-    #[test]
-    fn extract_handoff_summary_aligns_tail_to_line_boundary() {
-        let raw = format!(
-            "Intro line with `code span` inside {} assets `is clean.`\n\nWhat changed\n- Updated file",
-            "x".repeat(60)
-        );
-        let summary = extract_handoff_summary(&raw, 45);
-        assert_eq!(summary, "...What changed\n- Updated file");
     }
 }

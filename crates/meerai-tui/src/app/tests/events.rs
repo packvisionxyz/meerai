@@ -156,35 +156,31 @@ fn agent_event_streaming_updates_transcript_and_status() {
             expanded: false,
         })
     );
-}
 
-#[test]
-fn authoritative_agent_message_replaces_streamed_text() {
-    let (mut app, _rx, _secrets) = test_app();
-    app.handle_agent_event(AgentEvent::TurnStarted {
+    let (mut auth_app, _rx2, _secrets2) = test_app();
+    auth_app.handle_agent_event(AgentEvent::TurnStarted {
         turn_id: TurnId::from_raw("turn-authoritative"),
         model: "openai::gpt-4o-mini".to_string(),
     });
-
-    let id = ItemId::from_raw("item-message-authoritative");
-    app.handle_agent_event(AgentEvent::ItemStarted {
+    let auth_id = ItemId::from_raw("item-message-authoritative");
+    auth_app.handle_agent_event(AgentEvent::ItemStarted {
         item: SessionItem::AgentMessage {
-            id: id.clone(),
+            id: auth_id.clone(),
             text: String::new(),
         },
     });
-    app.handle_agent_event(AgentEvent::ItemDelta {
-        item_id: id.clone(),
+    auth_app.handle_agent_event(AgentEvent::ItemDelta {
+        item_id: auth_id.clone(),
         delta: ItemDelta::AgentText("streamed draft".to_string()),
     });
-    app.handle_agent_event(AgentEvent::ItemCompleted {
+    auth_app.handle_agent_event(AgentEvent::ItemCompleted {
         item: SessionItem::AgentMessage {
-            id: id.clone(),
+            id: auth_id,
             text: "final answer".to_string(),
         },
     });
     assert_eq!(
-        without_timestamps(&app.tab().transcript),
+        without_timestamps(&auth_app.tab().transcript),
         vec![TranscriptEntry::Assistant {
             text: "final answer".to_string(),
             reasoning: String::new(),
@@ -193,26 +189,25 @@ fn authoritative_agent_message_replaces_streamed_text() {
             reasoning_expanded: false,
         }]
     );
-
     let empty_id = ItemId::from_raw("item-message-empty");
-    app.handle_agent_event(AgentEvent::ItemStarted {
+    auth_app.handle_agent_event(AgentEvent::ItemStarted {
         item: SessionItem::AgentMessage {
             id: empty_id.clone(),
             text: String::new(),
         },
     });
-    app.handle_agent_event(AgentEvent::ItemDelta {
+    auth_app.handle_agent_event(AgentEvent::ItemDelta {
         item_id: empty_id.clone(),
         delta: ItemDelta::AgentText("kept stream".to_string()),
     });
-    app.handle_agent_event(AgentEvent::ItemCompleted {
+    auth_app.handle_agent_event(AgentEvent::ItemCompleted {
         item: SessionItem::AgentMessage {
             id: empty_id,
             text: String::new(),
         },
     });
     assert!(matches!(
-        app.tab().transcript.last(),
+        auth_app.tab().transcript.last(),
         Some(TranscriptEntry::Assistant { text, .. }) if text == "kept stream"
     ));
 }

@@ -348,3 +348,236 @@ fn escape_xml(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MotionChoreographyHealth {
+    pub comp_id: String,
+    pub pass: bool,
+    pub layer_count: usize,
+    pub keyframe_count: usize,
+    pub linear_keyframe_ratio: f64,
+    pub simultaneous_entrance_groups: usize,
+    pub clipped_16_9: Vec<String>,
+    pub clipped_9_16: Vec<String>,
+    pub clipped_1_1: Vec<String>,
+    pub unreachable_states: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+pub fn infer_motion_duration_ms(comp: &MotionComposition) -> u64 {
+    let mut max_end = 0u64;
+    for layer in &comp.layers {
+        let local_kf_max = layer.keyframes.iter().map(|k| k.time_ms).max().unwrap_or(0);
+        let dur = layer.duration_ms.max(local_kf_max);
+        max_end = max_end.max(layer.start_ms.saturating_add(dur));
+    }
+    if max_end > 0 { max_end } else { 2000 }
+}
+
+pub fn audit_motion_choreography(
+    comp: &MotionComposition,
+    state_machine: Option<&DotLottieStateMachine>,
+) -> MotionChoreographyHealth {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let mut keyframe_count = 0usize;
+    let mut linear_count = 0usize;
+    let mut starts: BTreeMap<u64, usize> = BTreeMap::new();
+    for layer in &comp.layers {
+        *starts.entry(layer.start_ms).or_insert(0) += 1;
+        for kf in &layer.keyframes {
+            keyframe_count += 1;
+            if kf.easing == MotionEasing::Linear {
+                linear_count += 1;
+            }
+        }
+    }
+    let linear_keyframe_ratio = if keyframe_count > 0 {
+        ((linear_count as f64 / keyframe_count as f64) * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    };
+    let simultaneous_entrance_groups = starts.values().filter(|&&c| c >= 3).count();
+
+    let clipped_16_9 = crate::video::reframe::reframe_motion_comp(
+        comp,
+        crate::video::reframe::AspectRatio::Landscape16x9,
+    )
+    .clipped_ids;
+    let clipped_9_16 = crate::video::reframe::reframe_motion_comp(
+        comp,
+        crate::video::reframe::AspectRatio::Portrait9x16,
+    )
+    .clipped_ids;
+    let clipped_1_1 = crate::video::reframe::reframe_motion_comp(
+        comp,
+        crate::video::reframe::AspectRatio::Square1x1,
+    )
+    .clipped_ids;
+
+    let mut unreachable_states = Vec::new();
+    if let Some(sm) = state_machine {
+        let mut reachable = BTreeSet::new();
+        let mut q = VecDeque::new();
+        reachable.insert(sm.initial_state.as_str());
+        q.push_back(sm.initial_state.as_str());
+        while let Some(cur) = q.pop_front() {
+            for tr in &sm.transitions {
+                if tr.from == cur && reachable.insert(tr.to.as_str()) {
+                    q.push_back(tr.to.as_str());
+                }
+            }
+        }
+        for st in &sm.states {
+            if !reachable.contains(st.name.as_str()) {
+                unreachable_states.push(st.name.clone());
+            }
+        }
+    }
+
+    let mut warnings = Vec::new();
+    if keyframe_count >= 3 && linear_keyframe_ratio > 0.75 {
+        warnings.push(format!(
+            "{:.0}% of keyframes are linear; use spring or cubic-bezier curves for natural motion",
+            linear_keyframe_ratio * 100.0
+        ));
+    }
+    if simultaneous_entrance_groups > 0 {
+        warnings.push(format!(
+            "{simultaneous_entrance_groups} entrance group(s) pop 3+ layers at identical start_ms; stagger by 40-80 ms"
+        ));
+    }
+    if !clipped_9_16.is_empty() {
+        warnings.push(format!(
+            "9:16 reframe clips layer(s): {}",
+            clipped_9_16.join(", ")
+        ));
+    }
+    if !clipped_1_1.is_empty() {
+        warnings.push(format!(
+            "1:1 reframe clips layer(s): {}",
+            clipped_1_1.join(", ")
+        ));
+    }
+    if !unreachable_states.is_empty() {
+        warnings.push(format!(
+            "unreachable dotLottie state(s): {}",
+            unreachable_states.join(", ")
+        ));
+    }
+    let pass = clipped_16_9.is_empty() && unreachable_states.is_empty();
+
+    MotionChoreographyHealth {
+        comp_id: comp.id.clone(),
+        pass,
+        layer_count: comp.layers.len(),
+        keyframe_count,
+        linear_keyframe_ratio,
+        simultaneous_entrance_groups,
+        clipped_16_9,
+        clipped_9_16,
+        clipped_1_1,
+        unreachable_states,
+        warnings,
+    }
+}
+
+fn parse_hex_rgb(raw: &str) -> [u8; 3] {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[0..2], 16),
+            u8::from_str_radix(&hex[2..4], 16),
+            u8::from_str_radix(&hex[4..6], 16),
+        )
+    {
+        return [r, g, b];
+    }
+    [91, 157, 255]
+}
+
+pub fn render_motion_frame_rgba8(
+    comp: &MotionComposition,
+    time_ms: u64,
+    out_w: u32,
+    out_h: u32,
+    show_safe_area: bool,
+) -> (u32, u32, Vec<u8>) {
+    let w = out_w.clamp(96, 640);
+    let h = out_h.clamp(64, 480);
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    crate::qa::fill_rect_rgba8(&mut buf, w, h, 0, 0, w, h, [12, 14, 19, 255]);
+    let frame = evaluate_motion_frame(comp, time_ms);
+    let sx = w as f64 / frame.width.max(1.0);
+    let sy = h as f64 / frame.height.max(1.0);
+    for layer in &frame.layers {
+        if layer.opacity <= 0.01 {
+            continue;
+        }
+        let rgb = parse_hex_rgb(&layer.color_hex);
+        let lw = (layer.width * layer.scale * sx).max(2.0).round() as u32;
+        let lh = (layer.height * layer.scale * sy).max(2.0).round() as u32;
+        let cx = (layer.x + layer.width * 0.5) * sx;
+        let cy = (layer.y + layer.height * 0.5) * sy;
+        let x0 = (cx - lw as f64 * 0.5).round().max(0.0) as u32;
+        let y0 = (cy - lh as f64 * 0.5).round().max(0.0) as u32;
+        let x1 = x0.saturating_add(lw).min(w);
+        let y1 = y0.saturating_add(lh).min(h);
+        let alpha = (layer.opacity * 0.55).clamp(0.0, 1.0);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let i = ((py * w + px) * 4) as usize;
+                buf[i] = (buf[i] as f64 * (1.0 - alpha) + rgb[0] as f64 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                buf[i + 1] = (buf[i + 1] as f64 * (1.0 - alpha) + rgb[1] as f64 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                buf[i + 2] = (buf[i + 2] as f64 * (1.0 - alpha) + rgb[2] as f64 * alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                buf[i + 3] = 255;
+            }
+        }
+        if x1 > x0 && y1 > y0 {
+            crate::qa::draw_rect_outline_rgba8(
+                &mut buf,
+                w,
+                h,
+                x0,
+                y0,
+                x1 - x0,
+                y1 - y0,
+                [rgb[0], rgb[1], rgb[2], 255],
+            );
+            let label: String = layer.label.chars().take(12).collect();
+            crate::qa::draw_ascii_text_rgba8(
+                &mut buf,
+                w,
+                h,
+                x0.saturating_add(3),
+                y0.saturating_add(3),
+                &label,
+                [235, 242, 252],
+                1,
+            );
+        }
+    }
+    if show_safe_area {
+        let mx = ((w as f64) * 0.05).round() as u32;
+        let my = ((h as f64) * 0.05).round() as u32;
+        if w > mx * 2 && h > my * 2 {
+            crate::qa::draw_rect_outline_rgba8(
+                &mut buf,
+                w,
+                h,
+                mx,
+                my,
+                w - mx * 2,
+                h - my * 2,
+                [245, 158, 11, 255],
+            );
+        }
+    }
+    (w, h, buf)
+}

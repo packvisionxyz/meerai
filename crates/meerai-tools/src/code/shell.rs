@@ -329,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sensitive_env_names_match_known_provider_keys() {
+    fn shell_filters_sensitive_env_vars_and_detects_sandbox_denials() {
         for name in [
             "MEERAI_API_KEY",
             "OPENAI_API_KEY",
@@ -342,14 +342,6 @@ mod tests {
             "MISTRAL_API_KEY",
             "GROQ_API_KEY",
             "AZURE_OPENAI_API_KEY",
-        ] {
-            assert!(is_sensitive_env(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn sensitive_env_names_match_secret_suffixes() {
-        for name in [
             "CUSTOM_API_KEY",
             "AWS_SECRET_ACCESS_KEY",
             "AWS_ACCESS_KEY_ID",
@@ -368,10 +360,6 @@ mod tests {
         ] {
             assert!(is_sensitive_env(name), "{name}");
         }
-    }
-
-    #[test]
-    fn sandbox_denial_detection_ignores_stdout_and_substrings() {
         assert!(!looks_like_sandbox_denial("", false));
         assert!(!looks_like_sandbox_denial("Permission denied", true));
         assert!(!looks_like_sandbox_denial(

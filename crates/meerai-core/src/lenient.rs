@@ -546,7 +546,9 @@ mod tests {
     }
 
     #[test]
-    fn accepts_numbers_and_numeric_strings() {
+    fn lenient_json_coerces_schema_types_and_strips_path_xml() {
+        use serde_json::json;
+
         let args: Args =
             serde_json::from_str(r#"{"offset": "560", "line": "12", "flag": "true"}"#).unwrap();
         assert_eq!(args.offset, Some(560));
@@ -560,11 +562,7 @@ mod tests {
 
         let args: Args = serde_json::from_str(r#"{"line": 1}"#).unwrap();
         assert_eq!(args.offset, None);
-    }
 
-    #[test]
-    fn coerces_argument_types_to_the_schema() {
-        use serde_json::json;
         let schema = json!({
             "type": "object",
             "properties": {
@@ -593,17 +591,13 @@ mod tests {
                 "paths": ["a"]
             })
         );
-    }
 
-    #[test]
-    fn strips_stray_xml_markup_from_path_arguments_only() {
-        use serde_json::json;
-        let args = json!({
+        let xml_args = json!({
             "pattern": ">foo</parameter>",
             "path": ">src/hud/renderer.ts</parameter>\n</invoke>"
         });
         assert_eq!(
-            super::normalize_tool_arguments(&args),
+            super::normalize_tool_arguments(&xml_args),
             json!({
                 "pattern": ">foo</parameter>",
                 "path": "src/hud/renderer.ts"

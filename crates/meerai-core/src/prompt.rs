@@ -366,15 +366,20 @@ pub const REDUNDANT_READ_DRIFT_NOTICE: &str = "Recent read-only steps repeated t
                                                 a check, or end the turn.";
 
 pub const OSCILLATING_BATCH_NOTICE: &str = "You are alternating between the same tool calls \
-                                            without progress. Change the approach or end the \
-                                            turn.";
+                                            ({tools}; period {period}, {repetitions} cycles) \
+                                            without progress. Do not repeat this cycle; change \
+                                            the approach or end the turn.";
 
 pub const STREAM_REPETITION_NOTICE: &str = "Your previous response entered a repetition loop and \
                                             was discarded. Do not repeat yourself: call the next \
                                             tool or give one concise answer.";
 
-pub const REPEATED_BATCH_NOTICE: &str = "You already called these tools with identical arguments. \
-                                         Read the results, change the arguments, or end the turn.";
+pub const REPEATED_BATCH_UNCHANGED_NOTICE: &str = "You called {tools} {count} times with identical arguments and got the same result. Do not \
+     repeat this call; move to the next step or end the turn.";
+
+pub const REPEATED_BATCH_NOTICE: &str = "You called {tools} {count} times with identical \
+                                         arguments. Read the results, change the arguments, or \
+                                         end the turn.";
 
 pub const RECOVERY_PROMPT: &str = "The previous turn failed: {message}\n\nDo not repeat the failed \
                                    action. Diagnose the cause, change the approach, and make one \
@@ -446,6 +451,24 @@ pub fn script_guidance(runtime: &str) -> String {
 
 pub fn recovery_prompt(message: &str) -> String {
     RECOVERY_PROMPT.replace("{message}", message)
+}
+
+pub fn repeated_batch_notice(tools: &str, count: usize, unchanged_outcome: bool) -> String {
+    let template = if unchanged_outcome {
+        REPEATED_BATCH_UNCHANGED_NOTICE
+    } else {
+        REPEATED_BATCH_NOTICE
+    };
+    template
+        .replace("{tools}", tools)
+        .replace("{count}", &count.to_string())
+}
+
+pub fn oscillating_batch_notice(tools: &str, period: usize, repetitions: usize) -> String {
+    OSCILLATING_BATCH_NOTICE
+        .replace("{tools}", tools)
+        .replace("{period}", &period.to_string())
+        .replace("{repetitions}", &repetitions.to_string())
 }
 
 #[cfg(test)]
@@ -626,18 +649,13 @@ mod lint {
     }
 
     #[test]
-    fn base_prompt_stays_within_budget() {
+    fn prompt_registry_budgets_and_prose_rules() {
         let prompt = base_system_prompt();
         assert!(
             prompt.len() <= BASE_PROMPT_BUDGET,
             "base system prompt grew to {} bytes (budget {BASE_PROMPT_BUDGET}):\n{prompt}",
             prompt.len()
         );
-    }
-
-    #[test]
-    fn base_prompt_carries_every_mechanism_free_rule() {
-        let prompt = base_system_prompt();
         for rule in [
             INSPECT_FIRST_RULE,
             BATCH_TOOL_CALLS_RULE,
@@ -650,11 +668,7 @@ mod lint {
         ] {
             assert!(prompt.contains(rule), "base prompt dropped a rule: {rule}");
         }
-    }
-
-    #[test]
-    fn base_prompt_does_not_restate_mechanism_enforced_rules() {
-        let prompt = base_system_prompt().to_ascii_lowercase();
+        let lower_prompt = prompt.to_ascii_lowercase();
         for banned in [
             "question-ask",
             "memory-search",
@@ -666,14 +680,11 @@ mod lint {
             "sbar",
         ] {
             assert!(
-                !prompt.contains(banned),
+                !lower_prompt.contains(banned),
                 "base prompt restates a rule another surface owns: {banned}"
             );
         }
-    }
 
-    #[test]
-    fn shared_rules_are_defined_once() {
         let source = normalize_source(include_str!("prompt.rs"));
         for rule in [
             REPORTING_STYLE,
@@ -696,10 +707,7 @@ mod lint {
                 "rule text appears {occurrences} times in the registry, expected 1: {rule}"
             );
         }
-    }
 
-    #[test]
-    fn every_prompt_stays_within_its_budget() {
         for (name, value, budget) in [
             ("ORCHESTRATOR_INSTRUCTIONS", ORCHESTRATOR_INSTRUCTIONS, 700),
             (
@@ -831,70 +839,54 @@ mod lint {
                 value.len()
             );
         }
-    }
 
-    #[test]
-    fn no_prompt_prose_lives_outside_the_registry() {
         let root = workspace_root();
-        let mut offenders = Vec::new();
+        let mut prose_offenders = Vec::new();
+        let mut desc_offenders = Vec::new();
         for path in rust_sources(&root) {
             let relative_path = relative(&root, &path);
-            if relative_path == "crates/meerai-core/src/prompt.rs"
-                || PROSE_ALLOWED.contains(&relative_path.as_str())
-                || relative_path.contains("/tests/")
-            {
+            if relative_path.contains("/tests/") {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            for (offset, value) in string_literals(&text) {
-                if looks_like_prompt_prose(&value) {
-                    offenders.push(format!(
-                        "{relative_path}:{} [{} bytes] {}",
-                        line_of(&text, offset),
-                        value.len(),
-                        value.split_whitespace().collect::<Vec<_>>().join(" ")
-                    ));
+            if relative_path != "crates/meerai-core/src/prompt.rs"
+                && !PROSE_ALLOWED.contains(&relative_path.as_str())
+            {
+                for (offset, value) in string_literals(&text) {
+                    if looks_like_prompt_prose(&value) {
+                        prose_offenders.push(format!(
+                            "{relative_path}:{} [{} bytes] {}",
+                            line_of(&text, offset),
+                            value.len(),
+                            value.split_whitespace().collect::<Vec<_>>().join(" ")
+                        ));
+                    }
+                }
+            }
+            if relative_path != "crates/meerai-studio-core/src/kernel/templates.rs" {
+                for (offset, value) in description_literals(&text) {
+                    if value.len() > TOOL_DESCRIPTION_BUDGET {
+                        desc_offenders.push(format!(
+                            "{relative_path}:{} [{} bytes, budget {TOOL_DESCRIPTION_BUDGET}] {}",
+                            line_of(&text, offset),
+                            value.len(),
+                            value.split_whitespace().collect::<Vec<_>>().join(" ")
+                        ));
+                    }
                 }
             }
         }
         assert!(
-            offenders.is_empty(),
+            prose_offenders.is_empty(),
             "prompt prose must live in crates/meerai-core/src/prompt.rs:\n{}",
-            offenders.join("\n")
+            prose_offenders.join("\n")
         );
-    }
-
-    #[test]
-    fn tool_descriptions_stay_within_budget() {
-        let root = workspace_root();
-        let mut offenders = Vec::new();
-        for path in rust_sources(&root) {
-            let relative_path = relative(&root, &path);
-            if relative_path.contains("/tests/")
-                || relative_path == "crates/meerai-studio-core/src/kernel/templates.rs"
-            {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            for (offset, value) in description_literals(&text) {
-                if value.len() > TOOL_DESCRIPTION_BUDGET {
-                    offenders.push(format!(
-                        "{relative_path}:{} [{} bytes, budget {TOOL_DESCRIPTION_BUDGET}] {}",
-                        line_of(&text, offset),
-                        value.len(),
-                        value.split_whitespace().collect::<Vec<_>>().join(" ")
-                    ));
-                }
-            }
-        }
         assert!(
-            offenders.is_empty(),
+            desc_offenders.is_empty(),
             "tool descriptions must stay short; move guidance into the schema or the registry:\n{}",
-            offenders.join("\n")
+            desc_offenders.join("\n")
         );
     }
 }

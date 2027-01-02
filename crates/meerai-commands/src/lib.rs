@@ -566,37 +566,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_is_ordered_by_group_and_every_group_is_used() {
+    fn command_table_groups_and_aliases_are_consistent() {
         let mut previous = None;
         for spec in COMMANDS {
             if let Some(last) = previous {
                 assert!(last <= spec.group, "{} is out of group order", spec.name);
             }
             previous = Some(spec.group);
+            if let Some(target) = spec.alias_of() {
+                let canonical = COMMANDS
+                    .iter()
+                    .find(|item| item.name == target)
+                    .unwrap_or_else(|| panic!("{} names a missing target {target}", spec.name));
+                assert_eq!(
+                    spec.group, canonical.group,
+                    "{} must share the group of {target}",
+                    spec.name
+                );
+            }
         }
         for group in CommandGroup::ALL {
             assert!(
                 COMMANDS.iter().any(|spec| spec.group == group),
                 "{} has no commands",
                 group.label()
-            );
-        }
-    }
-
-    #[test]
-    fn aliases_share_the_group_of_their_target() {
-        for spec in COMMANDS {
-            let Some(target) = spec.alias_of() else {
-                continue;
-            };
-            let canonical = COMMANDS
-                .iter()
-                .find(|item| item.name == target)
-                .unwrap_or_else(|| panic!("{} names a missing target {target}", spec.name));
-            assert_eq!(
-                spec.group, canonical.group,
-                "{} must share the group of {target}",
-                spec.name
             );
         }
     }

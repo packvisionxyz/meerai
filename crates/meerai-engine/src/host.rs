@@ -2613,56 +2613,49 @@ mod resume_cache_tests {
 
     #[cfg(feature = "host")]
     #[tokio::test]
-    async fn set_model_context_window_persists_and_updates_the_catalog() {
-        use meerai_host::SessionOpener;
-
-        let dir = tempfile::tempdir().unwrap();
-        let host = test_host(dir.path());
-
-        SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", Some(32_768))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            host.user_settings_snapshot()
-                .model_context_window("llama-cpp", "org/model"),
-            Some(32_768)
-        );
-        assert_eq!(
-            host.runtime
-                .read()
-                .unwrap()
-                .catalog
-                .model_info("llama-cpp", "org/model")
-                .and_then(|info| info.context_window),
-            Some(32_768)
-        );
-
-        let err = SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", Some(0))
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("greater than 0"));
-
-        SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", None)
-            .await
-            .unwrap();
-        assert_eq!(
-            host.user_settings_snapshot()
-                .model_context_window("llama-cpp", "org/model"),
-            None
-        );
-    }
-
-    #[cfg(feature = "host")]
-    #[tokio::test]
-    async fn llama_server_config_and_probe_update_catalog_and_preserve_user_override() {
+    async fn model_context_windows_and_llama_probe_persist_in_catalog() {
         use meerai_host::SessionOpener;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path());
+            SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", Some(32_768))
+                .await
+                .unwrap();
+            assert_eq!(
+                host.user_settings_snapshot()
+                    .model_context_window("llama-cpp", "org/model"),
+                Some(32_768)
+            );
+            assert_eq!(
+                host.runtime
+                    .read()
+                    .unwrap()
+                    .catalog
+                    .model_info("llama-cpp", "org/model")
+                    .and_then(|info| info.context_window),
+                Some(32_768)
+            );
+            let err =
+                SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", Some(0))
+                    .await
+                    .unwrap_err();
+            assert!(err.to_string().contains("greater than 0"));
+            SessionOpener::set_model_context_window(&host, "llama-cpp", "org/model", None)
+                .await
+                .unwrap();
+            assert_eq!(
+                host.user_settings_snapshot()
+                    .model_context_window("llama-cpp", "org/model"),
+                None
+            );
+        }
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
@@ -2705,7 +2698,6 @@ mod resume_cache_tests {
         SessionOpener::set_model_context_window(&host, "llama-cpp", "live-model", Some(32_768))
             .await
             .unwrap();
-
         let saved = SessionOpener::upsert_llama_server_model(
             &host,
             meerai_common::llama_cpp::LlamaCppModelPreset {
@@ -2718,14 +2710,12 @@ mod resume_cache_tests {
         .unwrap();
         assert!(saved.exists);
         assert!(saved.path.ends_with("llama-cpp/models.ini"));
-
         let probe = SessionOpener::probe_provider_models(&host, "llama-cpp")
             .await
             .unwrap();
         assert!(probe.reachable);
         assert!(probe.models.iter().any(|m| m.id == "live-model"));
         assert!(probe.models.iter().any(|m| m.id == "offline-preset"));
-
         let snapshot = SessionOpener::providers_snapshot(&host).await.unwrap();
         let live = snapshot
             .models
@@ -2744,7 +2734,6 @@ mod resume_cache_tests {
                 ][..]
             )
         );
-
         let preset = snapshot
             .models
             .iter()
@@ -2755,441 +2744,443 @@ mod resume_cache_tests {
             preset.load_state,
             meerai_common::providers::ModelLoadState::Unloaded
         );
+        server.abort();
     }
 
     #[tokio::test]
-    async fn studio_creative_profile_registers_shell_scripts_and_custom_tools_while_readonly_excludes_them()
-     {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = test_host(dir.path());
-        host.script_runtime = Some(ScriptRuntime::Python);
-        let tools_dir = host.workspace_root.join(".meerai/tools");
-        std::fs::create_dir_all(&tools_dir).unwrap();
-        std::fs::write(
-            tools_dir.join("smoke.yml"),
-            "id: smoke\ndescription: smoke check\ncommand: echo\nargs: [\"ok\"]\nenabled: true\n",
-        )
-        .unwrap();
+    async fn profile_toolsets_enforce_studio_and_hub_role_boundaries() {
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = test_host(dir.path());
+            host.script_runtime = Some(ScriptRuntime::Python);
+            let tools_dir = host.workspace_root.join(".meerai/tools");
+            std::fs::create_dir_all(&tools_dir).unwrap();
+            std::fs::write(
+                tools_dir.join("smoke.yml"),
+                "id: smoke\ndescription: smoke check\ncommand: echo\nargs: [\"ok\"]\nenabled: true\n",
+            )
+            .unwrap();
+            let creative_session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
+            )
+            .await
+            .unwrap();
+            let creative_agent = host
+                .build_agent_with_studio_policy(
+                    creative_session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    None,
+                    None,
+                    Some(EngineStudioPolicy {
+                        project_id: "proj-1".to_string(),
+                        role_id: "tech-artist-3d".to_string(),
+                        tool_profile: EngineStudioToolProfile::Creative,
+                        approval_mode: ApprovalMode::Auto,
+                        mcp_servers: Vec::new(),
+                        ask_mcp_servers: Vec::new(),
+                        max_cost_usd: None,
+                        allow_custom_workspace_tools: true,
+                        read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+                        extra_roots: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let creative_tools = creative_agent.registered_tool_names();
+            assert!(creative_tools.iter().any(|t| t == "code-shell"));
+            assert!(creative_tools.iter().any(|t| t == "sac-run_script"));
+            assert!(creative_tools.iter().any(|t| t == "custom-smoke"));
+            assert!(!creative_tools.iter().any(|t| t == "acp-run"));
+            assert!(!creative_tools.iter().any(|t| t.starts_with("loop-")));
+            let creative_sub_tools = creative_agent.subagent_child_tool_names(false);
+            assert!(creative_sub_tools.iter().any(|t| t == "code-shell"));
+            assert!(creative_sub_tools.iter().any(|t| t == "sac-run_script"));
 
-        let creative_session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let creative_agent = host
-            .build_agent_with_studio_policy(
-                creative_session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                None,
-                None,
-                Some(EngineStudioPolicy {
-                    project_id: "proj-1".to_string(),
-                    role_id: "tech-artist-3d".to_string(),
-                    tool_profile: EngineStudioToolProfile::Creative,
-                    approval_mode: ApprovalMode::Auto,
-                    mcp_servers: Vec::new(),
-                    ask_mcp_servers: Vec::new(),
+            let ro_session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
+            )
+            .await
+            .unwrap();
+            let ro_agent = host
+                .build_agent_with_studio_policy(
+                    ro_session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    None,
+                    None,
+                    Some(EngineStudioPolicy {
+                        project_id: "proj-1".to_string(),
+                        role_id: "critic-qa".to_string(),
+                        tool_profile: EngineStudioToolProfile::Readonly,
+                        approval_mode: ApprovalMode::Plan,
+                        mcp_servers: Vec::new(),
+                        ask_mcp_servers: Vec::new(),
+                        max_cost_usd: None,
+                        allow_custom_workspace_tools: false,
+                        read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                        extra_roots: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let ro_tools = ro_agent.registered_tool_names();
+            for denied in [
+                "code-shell",
+                "code-write_file",
+                "code-edit_file",
+                "sac-run_script",
+                "custom-smoke",
+            ] {
+                assert!(!ro_tools.iter().any(|t| t == denied), "{denied}");
+            }
+            let ro_sub_tools = ro_agent.subagent_child_tool_names(false);
+            assert!(!ro_sub_tools.iter().any(|t| t == "code-shell"));
+            assert!(!ro_sub_tools.iter().any(|t| t == "sac-run_script"));
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path());
+            let config_dir = dir.path().join("config");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join(meerai_mcp::MCP_CONFIG_FILE),
+                r#"{"mcpServers":{"playwright":{"type":"stdio","command":"echo","args":[],"enabled":true},"other":{"type":"stdio","command":"echo","args":[],"enabled":true}}}"#,
+            )
+            .unwrap();
+            let session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
+            )
+            .await
+            .unwrap();
+            let agent = host
+                .build_agent_with_studio_policy(
+                    session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    None,
+                    None,
+                    Some(EngineStudioPolicy {
+                        project_id: "proj-1".to_string(),
+                        role_id: "critic-qa".to_string(),
+                        tool_profile: EngineStudioToolProfile::Readonly,
+                        approval_mode: ApprovalMode::Auto,
+                        mcp_servers: vec!["playwright".to_string()],
+                        ask_mcp_servers: Vec::new(),
+                        max_cost_usd: None,
+                        allow_custom_workspace_tools: false,
+                        read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                        extra_roots: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let tools = agent.registered_tool_names();
+            assert!(tools.iter().any(|t| t == "mcp-search"));
+            assert!(!tools.iter().any(|t| t == "code-shell"));
+            assert!(!tools.iter().any(|t| t == "sac-run_script"));
+            let policy = &agent.harness().unwrap().policy;
+            assert_eq!(
+                policy.decide(&meerai_policy::PermissionCheck {
+                    action: PermissionAction::Mcp,
+                    resource: crate::mcp_auth::MCP_SEARCH_ALL_RESOURCE.to_string(),
+                    effect: meerai_core::EffectClass::External,
+                    tool_name: "mcp-search".to_string(),
+                }),
+                meerai_policy::Decision::Allow
+            );
+            assert_eq!(
+                policy.decide(&meerai_policy::PermissionCheck {
+                    action: PermissionAction::Mcp,
+                    resource: "playwright/navigate".to_string(),
+                    effect: meerai_core::EffectClass::External,
+                    tool_name: "mcp__playwright__navigate".to_string(),
+                }),
+                meerai_policy::Decision::Allow
+            );
+            assert!(matches!(
+                policy.decide(&meerai_policy::PermissionCheck {
+                    action: PermissionAction::Mcp,
+                    resource: "other/tool".to_string(),
+                    effect: meerai_core::EffectClass::External,
+                    tool_name: "mcp__other__tool".to_string(),
+                }),
+                meerai_policy::Decision::Deny { .. }
+            ));
+
+            let plain_ro_session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
+            )
+            .await
+            .unwrap();
+            let plain_ro = host
+                .build_agent_with_studio_policy(
+                    plain_ro_session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    None,
+                    None,
+                    Some(EngineStudioPolicy {
+                        project_id: "proj-1".to_string(),
+                        role_id: "code-reviewer".to_string(),
+                        tool_profile: EngineStudioToolProfile::Readonly,
+                        approval_mode: ApprovalMode::Auto,
+                        mcp_servers: Vec::new(),
+                        ask_mcp_servers: Vec::new(),
+                        max_cost_usd: None,
+                        allow_custom_workspace_tools: false,
+                        read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                        extra_roots: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                plain_ro.harness().unwrap().policy.mode(),
+                ApprovalMode::Auto
+            );
+            assert!(
+                !plain_ro
+                    .registered_tool_names()
+                    .iter()
+                    .any(|t| t == "code-shell")
+            );
+        }
+
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let host = test_host(dir.path());
+            let store = host.store().unwrap();
+            let workspace = host.workspace_root.to_string_lossy().to_string();
+            let orchestrator = store
+                .hub()
+                .create_agent(&meerai_store::NewHubAgent {
+                    name: "orch".to_string(),
+                    workspace: workspace.clone(),
+                    role: HubAgentRole::Orchestrator,
+                    worker_type: None,
+                    lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
+                    state: meerai_store::HubAgentState::Active,
+                    idle_ttl_secs: None,
+                    managed_by: None,
+                    agent_definition: None,
+                    instructions: None,
+                    provider: None,
+                    model: None,
+                    approval_mode: "auto".to_string(),
+                    tool_profile: HubToolProfile::Full,
+                    allowed_tools: None,
+                    permissions_yaml: None,
+                    capabilities: None,
+                    workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                    notify_manager: meerai_store::HubNotifyMode::Never,
+                    run_deadline_secs: 600,
                     max_cost_usd: None,
-                    allow_custom_workspace_tools: true,
-                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
-                    extra_roots: Vec::new(),
-                }),
-            )
-            .await
-            .unwrap();
-
-        let creative_tools = creative_agent.registered_tool_names();
-        assert!(creative_tools.iter().any(|t| t == "code-shell"));
-        assert!(creative_tools.iter().any(|t| t == "sac-run_script"));
-        assert!(creative_tools.iter().any(|t| t == "custom-smoke"));
-        assert!(!creative_tools.iter().any(|t| t == "acp-run"));
-        assert!(!creative_tools.iter().any(|t| t.starts_with("loop-")));
-
-        let creative_sub_tools = creative_agent.subagent_child_tool_names(false);
-        assert!(creative_sub_tools.iter().any(|t| t == "code-shell"));
-        assert!(creative_sub_tools.iter().any(|t| t == "sac-run_script"));
-
-        let ro_session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let ro_agent = host
-            .build_agent_with_studio_policy(
-                ro_session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                None,
-                None,
-                Some(EngineStudioPolicy {
-                    project_id: "proj-1".to_string(),
-                    role_id: "critic-qa".to_string(),
-                    tool_profile: EngineStudioToolProfile::Readonly,
-                    approval_mode: ApprovalMode::Plan,
-                    mcp_servers: Vec::new(),
-                    ask_mcp_servers: Vec::new(),
+                    cost_window: meerai_store::HubCostWindow::Lifetime,
+                    max_concurrency: None,
+                    effort: None,
+                    temperature: None,
+                })
+                .unwrap();
+            let worker = store
+                .hub()
+                .create_agent(&meerai_store::NewHubAgent {
+                    name: "worker".to_string(),
+                    workspace,
+                    role: HubAgentRole::Worker,
+                    worker_type: None,
+                    lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
+                    state: meerai_store::HubAgentState::Active,
+                    idle_ttl_secs: None,
+                    managed_by: Some(orchestrator.id.clone()),
+                    agent_definition: None,
+                    instructions: None,
+                    provider: None,
+                    model: None,
+                    approval_mode: "auto".to_string(),
+                    tool_profile: HubToolProfile::Full,
+                    allowed_tools: None,
+                    permissions_yaml: None,
+                    capabilities: None,
+                    workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                    notify_manager: meerai_store::HubNotifyMode::Never,
+                    run_deadline_secs: 600,
                     max_cost_usd: None,
-                    allow_custom_workspace_tools: false,
-                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
-                    extra_roots: Vec::new(),
-                }),
+                    cost_window: meerai_store::HubCostWindow::Lifetime,
+                    max_concurrency: None,
+                    effort: None,
+                    temperature: None,
+                })
+                .unwrap();
+            let orch_session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
             )
             .await
             .unwrap();
-
-        let ro_tools = ro_agent.registered_tool_names();
-        assert!(!ro_tools.iter().any(|t| t == "code-shell"));
-        assert!(!ro_tools.iter().any(|t| t == "code-write_file"));
-        assert!(!ro_tools.iter().any(|t| t == "code-edit_file"));
-        assert!(!ro_tools.iter().any(|t| t == "sac-run_script"));
-        assert!(!ro_tools.iter().any(|t| t == "custom-smoke"));
-
-        let ro_sub_tools = ro_agent.subagent_child_tool_names(false);
-        assert!(!ro_sub_tools.iter().any(|t| t == "code-shell"));
-        assert!(!ro_sub_tools.iter().any(|t| t == "sac-run_script"));
-    }
-
-    #[tokio::test]
-    async fn studio_readonly_reviewer_allows_allowlisted_mcp_and_mcp_search() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = test_host(dir.path());
-        let config_dir = dir.path().join("config");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        std::fs::write(
-            config_dir.join(meerai_mcp::MCP_CONFIG_FILE),
-            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"echo","args":[],"enabled":true},"other":{"type":"stdio","command":"echo","args":[],"enabled":true}}}"#,
-        )
-        .unwrap();
-
-        let session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let agent = host
-            .build_agent_with_studio_policy(
-                session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                None,
-                None,
-                Some(EngineStudioPolicy {
-                    project_id: "proj-1".to_string(),
-                    role_id: "critic-qa".to_string(),
-                    tool_profile: EngineStudioToolProfile::Readonly,
-                    approval_mode: ApprovalMode::Auto,
-                    mcp_servers: vec!["playwright".to_string()],
-                    ask_mcp_servers: Vec::new(),
-                    max_cost_usd: None,
-                    allow_custom_workspace_tools: false,
-                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
-                    extra_roots: Vec::new(),
-                }),
+            let orch_agent = host
+                .build_agent_with_options(
+                    orch_session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    Some(orchestrator.id),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(
+                orch_agent
+                    .registered_tool_names()
+                    .iter()
+                    .any(|t| t == "loop-plan")
+            );
+            let worker_session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
             )
             .await
             .unwrap();
+            let worker_agent = host
+                .build_agent_with_options(
+                    worker_session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    Some(worker.id),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(
+                !worker_agent
+                    .registered_tool_names()
+                    .iter()
+                    .any(|t| t.starts_with("loop-"))
+            );
+        }
 
-        let tools = agent.registered_tool_names();
-        assert!(tools.iter().any(|t| t == "mcp-search"));
-        assert!(!tools.iter().any(|t| t == "code-shell"));
-        assert!(!tools.iter().any(|t| t == "sac-run_script"));
-
-        let policy = &agent.harness().unwrap().policy;
-        let search_dec = policy.decide(&meerai_policy::PermissionCheck {
-            action: PermissionAction::Mcp,
-            resource: crate::mcp_auth::MCP_SEARCH_ALL_RESOURCE.to_string(),
-            effect: meerai_core::EffectClass::External,
-            tool_name: "mcp-search".to_string(),
-        });
-        assert_eq!(search_dec, meerai_policy::Decision::Allow);
-
-        let pw_dec = policy.decide(&meerai_policy::PermissionCheck {
-            action: PermissionAction::Mcp,
-            resource: "playwright/navigate".to_string(),
-            effect: meerai_core::EffectClass::External,
-            tool_name: "mcp__playwright__navigate".to_string(),
-        });
-        assert_eq!(pw_dec, meerai_policy::Decision::Allow);
-
-        let other_dec = policy.decide(&meerai_policy::PermissionCheck {
-            action: PermissionAction::Mcp,
-            resource: "other/tool".to_string(),
-            effect: meerai_core::EffectClass::External,
-            tool_name: "mcp__other__tool".to_string(),
-        });
-        assert!(matches!(other_dec, meerai_policy::Decision::Deny { .. }));
-    }
-
-    #[tokio::test]
-    async fn studio_readonly_reviewer_without_mcp_keeps_operator_approval_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = test_host(dir.path());
-        let session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let agent = host
-            .build_agent_with_studio_policy(
-                session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                None,
-                None,
-                Some(EngineStudioPolicy {
-                    project_id: "proj-1".to_string(),
-                    role_id: "code-reviewer".to_string(),
-                    tool_profile: EngineStudioToolProfile::Readonly,
-                    approval_mode: ApprovalMode::Auto,
-                    mcp_servers: Vec::new(),
-                    ask_mcp_servers: Vec::new(),
-                    max_cost_usd: None,
-                    allow_custom_workspace_tools: false,
-                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
-                    extra_roots: Vec::new(),
-                }),
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = test_host(dir.path());
+            let prompt_path = dir.path().join("studio/prompts/gameplay-coder.md");
+            let slot: StudioSubagentProviderSlot = Arc::new(std::sync::OnceLock::new());
+            let _ = slot.set(Arc::new(move |_pid, _role| {
+                Some(StudioSubagentConfig {
+                    custom_agents: vec![AgentDefinition {
+                        id: "studio:gameplay-coder".to_string(),
+                        source: meerai_common::definitions::DefinitionSource::Builtin,
+                        description: Some("Gameplay coder consult".to_string()),
+                        model: Some("openai::gpt-4o-mini".to_string()),
+                        mode: meerai_common::definitions::AgentMode::Subagent,
+                        steps: Some(12),
+                        enabled: true,
+                        read_only: true,
+                        permissions: Vec::new(),
+                        prompt: "Consult".to_string(),
+                        path: prompt_path.clone(),
+                        token_estimate: 2,
+                        warnings: Vec::new(),
+                        supporting_files: Vec::new(),
+                    }],
+                    tier_models: BTreeMap::new(),
+                    default_max_cost_usd: Some(1.0),
+                    cost_reporter: None,
+                })
+            }));
+            host.studio_subagent_provider_slot = Some(slot);
+            let session = Session::open_or_create(
+                &host.session_config,
+                SessionId::new(),
+                host.workspace_root.clone(),
             )
             .await
             .unwrap();
-        assert_eq!(agent.harness().unwrap().policy.mode(), ApprovalMode::Auto);
-        assert!(
-            !agent
-                .registered_tool_names()
-                .iter()
-                .any(|t| t == "code-shell")
-        );
-    }
-
-    #[tokio::test]
-    async fn hub_orchestrator_registers_loop_tools_while_hub_worker_excludes_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = test_host(dir.path());
-        let store = host.store().unwrap();
-        let workspace = host.workspace_root.to_string_lossy().to_string();
-
-        let orchestrator = store
-            .hub()
-            .create_agent(&meerai_store::NewHubAgent {
-                name: "orch".to_string(),
-                workspace: workspace.clone(),
-                role: HubAgentRole::Orchestrator,
-                worker_type: None,
-                lifecycle: meerai_store::HubAgentLifecycle::Orchestrator,
-                state: meerai_store::HubAgentState::Active,
-                idle_ttl_secs: None,
-                managed_by: None,
-                agent_definition: None,
-                instructions: None,
-                provider: None,
-                model: None,
-                approval_mode: "auto".to_string(),
-                tool_profile: HubToolProfile::Full,
-                allowed_tools: None,
-                permissions_yaml: None,
-                capabilities: None,
-                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
-                notify_manager: meerai_store::HubNotifyMode::Never,
-                run_deadline_secs: 600,
-                max_cost_usd: None,
-                cost_window: meerai_store::HubCostWindow::Lifetime,
-                max_concurrency: None,
-                effort: None,
-                temperature: None,
-            })
-            .unwrap();
-
-        let worker = store
-            .hub()
-            .create_agent(&meerai_store::NewHubAgent {
-                name: "worker".to_string(),
-                workspace,
-                role: HubAgentRole::Worker,
-                worker_type: None,
-                lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
-                state: meerai_store::HubAgentState::Active,
-                idle_ttl_secs: None,
-                managed_by: Some(orchestrator.id.clone()),
-                agent_definition: None,
-                instructions: None,
-                provider: None,
-                model: None,
-                approval_mode: "auto".to_string(),
-                tool_profile: HubToolProfile::Full,
-                allowed_tools: None,
-                permissions_yaml: None,
-                capabilities: None,
-                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
-                notify_manager: meerai_store::HubNotifyMode::Never,
-                run_deadline_secs: 600,
-                max_cost_usd: None,
-                cost_window: meerai_store::HubCostWindow::Lifetime,
-                max_concurrency: None,
-                effort: None,
-                temperature: None,
-            })
-            .unwrap();
-
-        let orch_session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let orch_agent = host
-            .build_agent_with_options(
-                orch_session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                Some(orchestrator.id),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            orch_agent
-                .registered_tool_names()
-                .iter()
-                .any(|t| t == "loop-plan")
-        );
-
-        let worker_session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let worker_agent = host
-            .build_agent_with_options(
-                worker_session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                Some(worker.id),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            !worker_agent
-                .registered_tool_names()
-                .iter()
-                .any(|t| t.starts_with("loop-"))
-        );
-    }
-
-    #[tokio::test]
-    async fn studio_coordinator_profile_is_non_coding_and_restricts_subagents() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = test_host(dir.path());
-        let prompt_path = dir.path().join("studio/prompts/gameplay-coder.md");
-        let slot: StudioSubagentProviderSlot = Arc::new(std::sync::OnceLock::new());
-        let _ = slot.set(Arc::new(move |_pid, _role| {
-            Some(StudioSubagentConfig {
-                custom_agents: vec![AgentDefinition {
-                    id: "studio:gameplay-coder".to_string(),
-                    source: meerai_common::definitions::DefinitionSource::Builtin,
-                    description: Some("Gameplay coder consult".to_string()),
-                    model: Some("openai::gpt-4o-mini".to_string()),
-                    mode: meerai_common::definitions::AgentMode::Subagent,
-                    steps: Some(12),
-                    enabled: true,
-                    read_only: true,
-                    permissions: Vec::new(),
-                    prompt: "Consult".to_string(),
-                    path: prompt_path.clone(),
-                    token_estimate: 2,
-                    warnings: Vec::new(),
-                    supporting_files: Vec::new(),
-                }],
-                tier_models: BTreeMap::new(),
-                default_max_cost_usd: Some(1.0),
-                cost_reporter: None,
-            })
-        }));
-        host.studio_subagent_provider_slot = Some(slot);
-
-        let session = Session::open_or_create(
-            &host.session_config,
-            SessionId::new(),
-            host.workspace_root.clone(),
-        )
-        .await
-        .unwrap();
-        let agent = host
-            .build_agent_with_studio_policy(
-                session,
-                "openai",
-                "gpt-4o",
-                "System".to_string(),
-                false,
-                ApprovalMode::Auto,
-                None,
-                None,
-                Some(EngineStudioPolicy {
-                    project_id: "proj-1".to_string(),
-                    role_id: "director".to_string(),
-                    tool_profile: EngineStudioToolProfile::Coordinator,
-                    approval_mode: ApprovalMode::Auto,
-                    mcp_servers: Vec::new(),
-                    ask_mcp_servers: Vec::new(),
-                    max_cost_usd: Some(2.0),
-                    allow_custom_workspace_tools: false,
-                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
-                    extra_roots: Vec::new(),
-                }),
-            )
-            .await
-            .unwrap();
-
-        let tools = agent.registered_tool_names();
-        assert!(tools.iter().any(|t| t == "code-read_file"));
-        assert!(tools.iter().any(|t| t == "web-search"));
-        assert!(tools.iter().any(|t| t == "memory-save"));
-        assert!(tools.iter().any(|t| t == "subagent-run"));
-        assert!(!tools.iter().any(|t| t == "code-write_file"));
-        assert!(!tools.iter().any(|t| t == "code-edit_file"));
-        assert!(!tools.iter().any(|t| t == "code-shell"));
-        assert!(!tools.iter().any(|t| t == "sac-run_script"));
-        assert!(!tools.iter().any(|t| t == "custom-smoke"));
-        assert!(!tools.iter().any(|t| t.starts_with("loop-")));
-
-        let subagent_desc = agent
-            .tool_description("subagent-run")
-            .expect("subagent-run should be mounted");
-        assert!(subagent_desc.contains("explore"));
-        assert!(subagent_desc.contains("research"));
-        assert!(subagent_desc.contains("plan"));
-        assert!(subagent_desc.contains("review"));
-        assert!(subagent_desc.contains("studio:gameplay-coder"));
-        assert!(!subagent_desc.contains("build"));
-        assert!(!subagent_desc.contains("general"));
+            let agent = host
+                .build_agent_with_studio_policy(
+                    session,
+                    "openai",
+                    "gpt-4o",
+                    "System".to_string(),
+                    false,
+                    ApprovalMode::Auto,
+                    None,
+                    None,
+                    Some(EngineStudioPolicy {
+                        project_id: "proj-1".to_string(),
+                        role_id: "director".to_string(),
+                        tool_profile: EngineStudioToolProfile::Coordinator,
+                        approval_mode: ApprovalMode::Auto,
+                        mcp_servers: Vec::new(),
+                        ask_mcp_servers: Vec::new(),
+                        max_cost_usd: Some(2.0),
+                        allow_custom_workspace_tools: false,
+                        read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                        extra_roots: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            let tools = agent.registered_tool_names();
+            for expected in [
+                "code-read_file",
+                "web-search",
+                "memory-save",
+                "subagent-run",
+            ] {
+                assert!(tools.iter().any(|t| t == expected), "{expected}");
+            }
+            for denied in [
+                "code-write_file",
+                "code-edit_file",
+                "code-shell",
+                "sac-run_script",
+                "custom-smoke",
+            ] {
+                assert!(!tools.iter().any(|t| t == denied), "{denied}");
+            }
+            assert!(!tools.iter().any(|t| t.starts_with("loop-")));
+            let subagent_desc = agent
+                .tool_description("subagent-run")
+                .expect("subagent-run should be mounted");
+            for expected in [
+                "explore",
+                "research",
+                "plan",
+                "review",
+                "studio:gameplay-coder",
+            ] {
+                assert!(subagent_desc.contains(expected), "{expected}");
+            }
+            assert!(!subagent_desc.contains("build"));
+            assert!(!subagent_desc.contains("general"));
+        }
     }
 }

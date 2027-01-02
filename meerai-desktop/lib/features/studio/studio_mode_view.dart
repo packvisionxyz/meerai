@@ -318,8 +318,16 @@ class _StudioModeViewState extends State<StudioModeView> {
     try {
       final crs = await client.listChangeRequests(project.id);
       if (!mounted || _controller.activeProject?.id != project.id) return;
-      final paused = crs.where((cr) => cr.status == 'paused').toList()
-        ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+      final paused =
+          crs
+              .where(
+                (cr) =>
+                    cr.status == 'paused' ||
+                    (cr.status == 'in_review' &&
+                        cr.attentionReason == 'interrupted'),
+              )
+              .toList()
+            ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
       final pausedIds = paused.map((cr) => cr.id).toSet();
       _dismissedPausedIdsByProject[project.id]?.retainAll(pausedIds);
       setState(() => _pausedTickets = paused);

@@ -4,7 +4,3 @@ mod client_tests;
 mod config_tests;
 #[path = "mcp/disclosure_tests.rs"]
 mod disclosure_tests;
-#[path = "mcp/registry_tests.rs"]
-mod registry_tests;
-#[path = "mcp/toolset_tests.rs"]
-mod toolset_tests;

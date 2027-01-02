@@ -203,49 +203,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sensitive_names_and_suffixes_are_matched() {
-        assert!(is_sensitive_env_with("OPENAI_API_KEY", &[]));
-        assert!(is_sensitive_env_with("openai_api_key", &[]));
-        assert!(is_sensitive_env_with("STRIPE_SECRET_KEY", &[]));
-        assert!(is_sensitive_env_with("SOMETHING_PASSWORD", &[]));
+    fn redaction_matches_sensitive_keys_and_injection_signals() {
+        for name in [
+            "OPENAI_API_KEY",
+            "openai_api_key",
+            "STRIPE_SECRET_KEY",
+            "SOMETHING_PASSWORD",
+            "DATABASE_URL",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "WEBHOOK_SIGNING_KEY",
+            "MEERAI_VAULT_PASSPHRASE",
+            "MEERAI_HUB_VAULT_PASSPHRASE",
+            "MEERAI_STUDIO_VAULT_PASSPHRASE",
+            "SOME_PASSPHRASE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "DOCKER_CONFIG",
+            "PGPASSFILE",
+            "NPM_CONFIG_USERCONFIG",
+            "GIT_CONFIG_GLOBAL",
+            "NETRC",
+            "SSH_AUTH_SOCK",
+            "GIT_ASKPASS",
+        ] {
+            assert!(is_sensitive_env_with(name, &[]), "{name}");
+        }
         assert!(is_sensitive_env_with("CUSTOM", &["CUSTOM".to_string()]));
         assert!(is_sensitive_env_with(
             "custom_var",
             &["Custom_Var".to_string()]
         ));
-        assert!(is_sensitive_env_with("DATABASE_URL", &[]));
-        assert!(is_sensitive_env_with("GOOGLE_APPLICATION_CREDENTIALS", &[]));
-        assert!(is_sensitive_env_with("WEBHOOK_SIGNING_KEY", &[]));
-        assert!(is_sensitive_env_with("MEERAI_VAULT_PASSPHRASE", &[]));
-        assert!(is_sensitive_env_with("MEERAI_HUB_VAULT_PASSPHRASE", &[]));
-        assert!(is_sensitive_env_with("MEERAI_STUDIO_VAULT_PASSPHRASE", &[]));
-        assert!(is_sensitive_env_with("SOME_PASSPHRASE", &[]));
-        assert!(is_sensitive_env_with("AWS_SHARED_CREDENTIALS_FILE", &[]));
-        assert!(is_sensitive_env_with("DOCKER_CONFIG", &[]));
-        assert!(is_sensitive_env_with("PGPASSFILE", &[]));
-        assert!(is_sensitive_env_with("NPM_CONFIG_USERCONFIG", &[]));
-        assert!(is_sensitive_env_with("GIT_CONFIG_GLOBAL", &[]));
-        assert!(is_sensitive_env_with("NETRC", &[]));
-        assert!(is_sensitive_env_with("SSH_AUTH_SOCK", &[]));
-        assert!(is_sensitive_env_with("GIT_ASKPASS", &[]));
         assert!(!is_sensitive_env_with("PATH", &[]));
         assert!(!is_sensitive_env_with("HOME", &[]));
-    }
 
-    #[test]
-    fn listed_names_are_sensitive() {
         for name in sensitive_env_names(&[]) {
             assert!(is_sensitive_env_with(&name, &[]), "{name}");
         }
-    }
 
-    #[test]
-    fn injection_patterns_all_compile() {
         assert_eq!(injection_regexes().len(), INJECTION_PATTERNS.len());
-    }
-
-    #[test]
-    fn injection_signals_are_detected() {
         assert!(detect_injection_signals("").is_empty());
         assert!(detect_injection_signals("pub fn add(a: i32) -> i32 { a + b }").is_empty());
         assert!(

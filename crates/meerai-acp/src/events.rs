@@ -410,14 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn agent_message_chunk_maps_to_text_delta() {
-        let event = event_from_update(SessionUpdate::AgentMessageChunk(text_chunk("OK")));
-        assert_eq!(event, Some(AcpEvent::TextDelta("OK".to_string())));
-    }
-
-    #[test]
-    fn agent_thought_chunk_maps_to_thought_delta() {
-        let event = event_from_update(SessionUpdate::AgentThoughtChunk(text_chunk("thinking")));
-        assert_eq!(event, Some(AcpEvent::ThoughtDelta("thinking".to_string())));
+    fn maps_message_and_thought_chunks_to_acp_events() {
+        assert_eq!(
+            event_from_update(SessionUpdate::AgentMessageChunk(text_chunk("OK"))),
+            Some(AcpEvent::TextDelta("OK".to_string()))
+        );
+        assert_eq!(
+            event_from_update(SessionUpdate::AgentThoughtChunk(text_chunk("thinking"))),
+            Some(AcpEvent::ThoughtDelta("thinking".to_string()))
+        );
     }
 }

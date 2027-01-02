@@ -1664,6 +1664,89 @@ fn blit_rgba8(dst: &mut [u8], dw: u32, dh: u32, dx: u32, dy: u32, sw: u32, sh: u
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn fill_circle_rgba8(
+    buf: &mut [u8],
+    bw: u32,
+    bh: u32,
+    cx: i32,
+    cy: i32,
+    radius: u32,
+    color: [u8; 4],
+) {
+    let r = radius as i32;
+    let r_sq = r.saturating_mul(r);
+    let y0 = cy.saturating_sub(r).max(0);
+    let y1 = cy.saturating_add(r).min(bh as i32 - 1);
+    let x0 = cx.saturating_sub(r).max(0);
+    let x1 = cx.saturating_add(r).min(bw as i32 - 1);
+    for py in y0..=y1 {
+        let dy = py - cy;
+        let dy_sq = dy.saturating_mul(dy);
+        for px in x0..=x1 {
+            let dx = px - cx;
+            if dx.saturating_mul(dx).saturating_add(dy_sq) <= r_sq {
+                let i = ((py as u32 * bw + px as u32) * 4) as usize;
+                if i + 3 < buf.len() {
+                    buf[i] = color[0];
+                    buf[i + 1] = color[1];
+                    buf[i + 2] = color[2];
+                    buf[i + 3] = color[3];
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_line_rgba8(
+    buf: &mut [u8],
+    bw: u32,
+    bh: u32,
+    mut x0: i32,
+    mut y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: u32,
+    color: [u8; 4],
+) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut err = dx + dy;
+    let r = thickness.saturating_sub(1) / 2;
+    let mut guard = (dx - dy).saturating_add(2);
+    while guard > 0 {
+        guard -= 1;
+        if r == 0 {
+            if x0 >= 0 && y0 >= 0 && (x0 as u32) < bw && (y0 as u32) < bh {
+                let i = ((y0 as u32 * bw + x0 as u32) * 4) as usize;
+                if i + 3 < buf.len() {
+                    buf[i] = color[0];
+                    buf[i + 1] = color[1];
+                    buf[i + 2] = color[2];
+                    buf[i + 3] = color[3];
+                }
+            }
+        } else {
+            fill_circle_rgba8(buf, bw, bh, x0, y0, r, color);
+        }
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x0 += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_ascii_text_rgba8(
     buf: &mut [u8],
     bw: u32,
@@ -1760,7 +1843,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pixel_health_flags_voids_and_passes_textured_frames() {
+    fn pixel_health_diffs_crop_grid_and_spatial_scene_audit() {
         let black = vec![0u8; 64 * 64 * 4];
         let black_report = analyze_rgba8_pixel_health(64, 64, &black).unwrap();
         assert!(!black_report.pass);
@@ -1798,12 +1881,10 @@ mod tests {
         assert!(cmp.resampled);
         assert!(cmp.palette_l1_distance > 0.1);
         assert!(cmp.ssim < 0.99);
-
         let (dw, dh, diff_img) =
             render_visual_diff_sheet_rgba8(64, 64, &frame, 64, 64, &shifted, 12).unwrap();
         assert!(dw > 192 && dh > 64);
         assert_eq!(diff_img.len(), (dw * dh * 4) as usize);
-
         let (sw, sh, sheet) = render_contact_sheet_rgba8(
             &[
                 ("A".to_string(), 64, 64, frame.clone()),
@@ -1817,17 +1898,13 @@ mod tests {
         .unwrap();
         assert!(sw > 128 && sh > 64);
         assert_eq!(sheet.len(), (sw * sh * 4) as usize);
-
         let (ow, oh, onion) =
             render_onion_skin_rgba8(&[(64, 64, frame.clone()), (64, 64, shifted.clone())]).unwrap();
         assert_eq!((ow, oh), (64, 64));
         assert_eq!(onion.len(), 64 * 64 * 4);
         assert!(compute_loop_seam_delta(64, 64, &frame, 64, 64, &frame).unwrap() < 1e-6);
         assert!(compute_loop_seam_delta(64, 64, &frame, 64, 64, &shifted).unwrap() > 0.05);
-    }
 
-    #[test]
-    fn dark_block_crop_grid_and_spatial_scene_audit_catch_defects() {
         let mut framed = vec![140u8; 64 * 64 * 4];
         for y in 16..48u32 {
             for x in 16..48u32 {
@@ -1841,7 +1918,6 @@ mod tests {
         let report = analyze_rgba8_pixel_health(64, 64, &framed).unwrap();
         assert!(report.largest_dark_block_ratio >= 0.20);
         assert!(report.border_black_ratio < 0.01);
-
         let (cw, ch, cropped) = crop_rgba8(
             64,
             64,
@@ -1856,7 +1932,6 @@ mod tests {
         .unwrap();
         assert_eq!((cw, ch), (32, 32));
         assert_eq!(cropped[0], 2);
-
         let mut grid_img = framed.clone();
         draw_coordinate_grid_overlay_rgba8(64, 64, &mut grid_img);
         assert_ne!(grid_img, framed);
