@@ -2720,7 +2720,6 @@ impl HubSupervisor {
             );
         }
         self.clear_task_active_run(&active.run_id);
-        self.clear_task_active_run(&active.run_id);
         if final_state == HubRunState::Done {
             let should_compact = self
                 .store

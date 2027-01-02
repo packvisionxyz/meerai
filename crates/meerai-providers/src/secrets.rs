@@ -10,7 +10,7 @@ mod keychain;
 mod vault;
 
 pub use keychain::{KeychainBackend, NativeKeychainBackend};
-pub use vault::{VaultMode, VaultResetCounts, VaultSecretStore};
+pub use vault::{VaultMissingWireGuard, VaultMode, VaultResetCounts, VaultSecretStore};
 
 pub fn default_secret_store(data_dir: Option<&Path>) -> Result<Arc<dyn SecretStore>> {
     if data_dir.is_none() && std::env::var_os("MEERAI_DB_PATH").is_none() {

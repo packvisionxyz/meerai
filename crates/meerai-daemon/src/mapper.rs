@@ -47,7 +47,6 @@ use meerai_session::replay::{
     session_usage_from_events,
 };
 use meerai_session::{ApprovalDecision, ApprovalKind, GrantScope, LoggedEvent};
-use serde::Serialize;
 
 pub fn map_snapshot(
     snapshot: RegistrySnapshot,
@@ -429,14 +428,22 @@ pub fn map_stored_events(
                 est_cost_usd: None,
                 active_tool: None,
             },
-            ReplayEntry::Question(q) => TranscriptEntryDto::Question {
-                id: q.request_id,
-                questions: q.questions.into_iter().map(map_question_prompt).collect(),
-                answers: q
-                    .answers
-                    .map(|list| list.into_iter().map(map_question_answer).collect()),
-                resolved: q.resolved,
-            },
+            ReplayEntry::Question(q) => {
+                let (answers, resolved) = match q.state {
+                    meerai_session::QuestionResolution::Pending => (None, false),
+                    meerai_session::QuestionResolution::Answered(list) => (
+                        Some(list.into_iter().map(map_question_answer).collect()),
+                        true,
+                    ),
+                    meerai_session::QuestionResolution::Dismissed => (None, true),
+                };
+                TranscriptEntryDto::Question {
+                    id: q.request_id,
+                    questions: q.questions.into_iter().map(map_question_prompt).collect(),
+                    answers,
+                    resolved,
+                }
+            }
             ReplayEntry::System { text } => TranscriptEntryDto::System {
                 id: format!("stored-{idx}"),
                 text,
@@ -1828,37 +1835,36 @@ pub fn map_status(status: HostSessionStatus) -> SessionStatus {
     }
 }
 
-fn format_turn_end_reason(reason: impl Serialize) -> String {
-    let Ok(value) = serde_json::to_value(reason) else {
-        return "unknown".to_string();
-    };
-    match value.get("kind").and_then(|v| v.as_str()) {
-        Some("completed") => "completed".to_string(),
-        Some("aborted") => match value.get("cause").and_then(|v| v.as_str()) {
-            Some(cause) => format!("aborted:{cause}"),
-            None => "aborted".to_string(),
-        },
-        Some("failed") => match value.get("error").and_then(|v| v.as_str()) {
-            Some(err) => format!("failed: {err}"),
-            None => "failed".to_string(),
-        },
-        Some("max_tokens") => "maxTokens".to_string(),
-        Some("interrupted") => "interrupted".to_string(),
-        Some(other) => other.to_string(),
-        None => value.to_string(),
+fn format_turn_end_reason(reason: &meerai_session::TurnEndReason) -> String {
+    match reason {
+        meerai_session::TurnEndReason::Completed => "completed".to_string(),
+        meerai_session::TurnEndReason::Aborted { cause } => {
+            let cause = match cause {
+                meerai_session::AbortCause::User => "user",
+                meerai_session::AbortCause::Cancelled => "cancelled",
+                meerai_session::AbortCause::Shutdown => "shutdown",
+                meerai_session::AbortCause::Timeout => "timeout",
+            };
+            format!("aborted:{cause}")
+        }
+        meerai_session::TurnEndReason::Failed { error } => format!("failed: {error}"),
+        meerai_session::TurnEndReason::MaxTokens => "maxTokens".to_string(),
+        meerai_session::TurnEndReason::Interrupted => "interrupted".to_string(),
     }
 }
 
-fn format_error_code(code: impl Serialize) -> String {
-    let Ok(value) = serde_json::to_value(code) else {
-        return "internal".to_string();
-    };
-    match value.as_str() {
-        Some("context_overflow") => "contextOverflow".to_string(),
-        Some("loop_detected") => "loopDetected".to_string(),
-        Some(other) => other.to_string(),
-        None => value.to_string(),
+fn format_error_code(code: meerai_session::ErrorCode) -> String {
+    match code {
+        meerai_session::ErrorCode::Provider => "provider",
+        meerai_session::ErrorCode::Tool => "tool",
+        meerai_session::ErrorCode::Config => "config",
+        meerai_session::ErrorCode::ContextOverflow => "contextOverflow",
+        meerai_session::ErrorCode::Budget => "budget",
+        meerai_session::ErrorCode::LoopDetected => "loopDetected",
+        meerai_session::ErrorCode::Unsupported => "unsupported",
+        meerai_session::ErrorCode::Internal => "internal",
     }
+    .to_string()
 }
 
 #[cfg(test)]

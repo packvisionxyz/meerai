@@ -994,7 +994,7 @@ fn handle_commands() -> Response<RespBody> {
             insert: spec.insert(),
             description: spec.description(),
             takes_arg: spec.takes_arg,
-            alias_of: spec.alias_of.map(str::to_string),
+            alias_of: spec.alias_of().map(str::to_string),
         })
         .collect();
     json_response(StatusCode::OK, &CommandsResponse { commands })

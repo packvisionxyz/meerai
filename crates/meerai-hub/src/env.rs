@@ -9,7 +9,6 @@ use meerai_store::{
     HubEnvRequestStatus, HubPermissionLevel, NewHubEnvEntry, NewHubEnvRequest,
 };
 use serde::Serialize;
-use tokio::sync::oneshot;
 
 use crate::discovery::canonicalize_workspace;
 use crate::dto::{
@@ -25,14 +24,26 @@ use crate::runner::HubRunner;
 
 const MAX_ENV_KEY_CHARS: usize = 128;
 
-pub(crate) enum EnvWaitDecision {
-    Approved,
-    Denied(Option<String>),
+pub(crate) use crate::waiters::RequestWaitDecision as EnvWaitDecision;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubEnvGetStatus {
+    Available,
+    Denied,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubEnvSetStatus {
+    Set,
+    Denied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HubEnvGetOutcome {
-    pub status: String,
+    pub status: HubEnvGetStatus,
     pub key: String,
     pub is_secret: bool,
     pub injected_in_shell: bool,
@@ -44,7 +55,7 @@ pub struct HubEnvGetOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HubEnvSetOutcome {
-    pub status: String,
+    pub status: HubEnvSetStatus,
     pub key: String,
     pub is_secret: bool,
     pub granted: bool,
@@ -109,6 +120,7 @@ struct EnvWaitGuard<'a> {
     runner: &'a HubRunner,
     session_id: Option<SessionId>,
     request_id: String,
+    token: u64,
     armed: bool,
 }
 
@@ -123,9 +135,7 @@ impl Drop for EnvWaitGuard<'_> {
         if !self.armed {
             return;
         }
-        if let Ok(mut waiters) = self.runner.env_waiters.lock() {
-            waiters.remove(&self.request_id);
-        }
+        self.runner.env_waiters.remove(&self.request_id, self.token);
         if let Some(sid) = &self.session_id {
             self.runner.supervisor().abandon_wait(sid, &self.request_id);
         }
@@ -442,7 +452,7 @@ impl HubRunner {
             EnvWaitDecision::Approved => {
                 let entry = hub.get_env_entry(&agent.workspace, &key)?;
                 Ok(HubEnvSetOutcome {
-                    status: "set".to_string(),
+                    status: HubEnvSetStatus::Set,
                     key,
                     is_secret: entry.map(|e| e.is_secret).unwrap_or(effective_secret),
                     granted: target_worker.is_some(),
@@ -450,7 +460,7 @@ impl HubRunner {
                 })
             }
             EnvWaitDecision::Denied(note) => Ok(HubEnvSetOutcome {
-                status: "denied".to_string(),
+                status: HubEnvSetStatus::Denied,
                 key,
                 is_secret: effective_secret,
                 granted: false,
@@ -476,7 +486,7 @@ impl HubRunner {
             || worker.approval_mode.eq_ignore_ascii_case("plan")
         {
             return Ok(HubEnvGetOutcome {
-                status: "denied".to_string(),
+                status: HubEnvGetStatus::Denied,
                 key,
                 is_secret: true,
                 injected_in_shell: false,
@@ -491,7 +501,7 @@ impl HubRunner {
             .and_then(|caps| match_env_permission(&caps.env_vars, &key));
         if perm == Some(HubPermissionLevel::Deny) {
             return Ok(HubEnvGetOutcome {
-                status: "denied".to_string(),
+                status: HubEnvGetStatus::Denied,
                 key,
                 is_secret: true,
                 injected_in_shell: false,
@@ -598,7 +608,7 @@ impl HubRunner {
 
         match decision {
             EnvWaitDecision::Denied(note) => Ok(HubEnvGetOutcome {
-                status: "denied".to_string(),
+                status: HubEnvGetStatus::Denied,
                 key,
                 is_secret,
                 injected_in_shell: false,
@@ -608,7 +618,7 @@ impl HubRunner {
             EnvWaitDecision::Approved => {
                 let Some(entry) = hub.get_env_entry(&worker.workspace, &key)? else {
                     return Ok(HubEnvGetOutcome {
-                        status: "missing".to_string(),
+                        status: HubEnvGetStatus::Missing,
                         key,
                         is_secret,
                         injected_in_shell: false,
@@ -618,7 +628,7 @@ impl HubRunner {
                 };
                 let Some(value) = self.read_stored_env_value(&worker.workspace, &key) else {
                     return Ok(HubEnvGetOutcome {
-                        status: "missing".to_string(),
+                        status: HubEnvGetStatus::Missing,
                         key,
                         is_secret: entry.is_secret,
                         injected_in_shell: false,
@@ -637,22 +647,15 @@ impl HubRunner {
         session_id: Option<&str>,
         detail: String,
     ) -> Result<EnvWaitDecision, HubError> {
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut waiters) = self.env_waiters.lock() {
-            waiters.insert(req.id.clone(), tx);
-        }
+        let (token, rx) = self.env_waiters.register(&req.id);
         if let Ok(Some(current)) = self.store.hub().get_env_request(&req.id) {
             match current.status {
                 HubEnvRequestStatus::Approved => {
-                    if let Ok(mut waiters) = self.env_waiters.lock() {
-                        waiters.remove(&req.id);
-                    }
+                    self.env_waiters.remove(&req.id, token);
                     return Ok(EnvWaitDecision::Approved);
                 }
                 HubEnvRequestStatus::Denied => {
-                    if let Ok(mut waiters) = self.env_waiters.lock() {
-                        waiters.remove(&req.id);
-                    }
+                    self.env_waiters.remove(&req.id, token);
                     return Ok(EnvWaitDecision::Denied(current.decision_note));
                 }
                 _ => {}
@@ -671,6 +674,7 @@ impl HubRunner {
             runner: self,
             session_id: sid.clone(),
             request_id: req.id.clone(),
+            token,
             armed: true,
         };
         let decision = match rx.await {
@@ -997,18 +1001,14 @@ impl HubRunner {
     }
 
     fn wake_env_waiter(&self, request_id: &str, decision: EnvWaitDecision) {
-        if let Ok(mut waiters) = self.env_waiters.lock()
-            && let Some(tx) = waiters.remove(request_id)
-        {
-            let _ = tx.send(decision);
-        }
+        self.env_waiters.wake(request_id, decision);
     }
 }
 
 fn build_available_env_outcome(entry: &HubEnvEntry, value: &str) -> HubEnvGetOutcome {
     if entry.is_secret {
         HubEnvGetOutcome {
-            status: "available".to_string(),
+            status: HubEnvGetStatus::Available,
             key: entry.key.clone(),
             is_secret: true,
             injected_in_shell: true,
@@ -1020,7 +1020,7 @@ fn build_available_env_outcome(entry: &HubEnvEntry, value: &str) -> HubEnvGetOut
         }
     } else {
         HubEnvGetOutcome {
-            status: "available".to_string(),
+            status: HubEnvGetStatus::Available,
             key: entry.key.clone(),
             is_secret: false,
             injected_in_shell: true,

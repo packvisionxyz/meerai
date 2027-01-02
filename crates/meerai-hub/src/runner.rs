@@ -102,7 +102,6 @@ const DEFAULT_RUN_MAX_TURN_SECS: u64 = 0;
 const MAX_AUTH_FAILURE_LOG: usize = 128;
 const MAX_THREAD_KEY_CHARS: usize = 256;
 const MAX_IDEMPOTENCY_KEY_CHARS: usize = 128;
-const INGRESS_KIND_WEBHOOK: &str = "webhook";
 
 type ThreadLockMap = HashMap<(String, Option<String>), Arc<tokio::sync::Mutex<()>>>;
 type WebhookDedupLockMap = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
@@ -135,8 +134,7 @@ pub struct HubRunner {
     pub(crate) pending_mcp_oauth: Arc<
         tokio::sync::Mutex<HashMap<(String, String), crate::workspace_catalog::PendingOAuthState>>,
     >,
-    pub(crate) env_waiters:
-        Mutex<HashMap<String, tokio::sync::oneshot::Sender<crate::env::EnvWaitDecision>>>,
+    pub(crate) env_waiters: crate::waiters::RequestWaiters,
     pub(crate) permission_waiters: crate::waiters::RequestWaiters,
 }
 
@@ -283,7 +281,7 @@ impl HubRunner {
             webhook_dedup_locks: Mutex::new(HashMap::new()),
             webhook_auth_failures: Mutex::new(VecDeque::new()),
             pending_mcp_oauth: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            env_waiters: Mutex::new(HashMap::new()),
+            env_waiters: crate::waiters::RequestWaiters::new(),
             permission_waiters: crate::waiters::RequestWaiters::new(),
         });
         let connectors =
@@ -2976,7 +2974,7 @@ impl HubRunner {
             let _ = hub.resolve_pending_connector_items_for_workspace_permission(
                 &req.workspace,
                 request_id,
-                meerai_store::HubConnectorItemStatus::Resolved,
+                meerai_store::HubConnectorResolution::Resolved,
             );
             self.spawn_connector_resolved_notify(
                 req.workspace.clone(),
@@ -3150,7 +3148,7 @@ impl HubRunner {
             let _ = hub.resolve_pending_connector_items_for_workspace_permission(
                 &req.workspace,
                 request_id,
-                meerai_store::HubConnectorItemStatus::Resolved,
+                meerai_store::HubConnectorResolution::Resolved,
             );
             self.spawn_connector_resolved_notify(
                 req.workspace.clone(),
@@ -4895,8 +4893,12 @@ impl HubRunner {
 
         let result = async {
             if let Some(key) = idempotency_key.as_deref()
-                && let Some(existing) =
-                    hub.check_ingress(INGRESS_KIND_WEBHOOK, &trigger.id, key, &payload_hash)?
+                && let Some(existing) = hub.check_ingress(
+                    meerai_store::HubIngressKind::Webhook,
+                    &trigger.id,
+                    key,
+                    &payload_hash,
+                )?
             {
                 match existing.outcome {
                     IngressOutcome::KeyReused { .. } => {
@@ -5040,7 +5042,7 @@ impl HubRunner {
             let run = match idempotency_key.as_deref() {
                 Some(key) => {
                     let acceptance = match hub.accept_ingress(&NewHubIngress {
-                        kind: INGRESS_KIND_WEBHOOK.to_string(),
+                        kind: meerai_store::HubIngressKind::Webhook,
                         source_id: trigger.id.clone(),
                         event_key: key.to_string(),
                         payload_hash: payload_hash.to_string(),
@@ -5781,7 +5783,7 @@ impl HubRunner {
                             meerai_store::HubConnectorItemKind::Approval,
                             session_id,
                             request_id,
-                            meerai_store::HubConnectorItemStatus::Resolved,
+                            meerai_store::HubConnectorResolution::Resolved,
                         );
                         self.spawn_connector_resolved_notify(
                             ws,
@@ -5882,7 +5884,7 @@ impl HubRunner {
                 meerai_store::HubConnectorItemKind::Approval,
                 session_id,
                 request_id,
-                meerai_store::HubConnectorItemStatus::Resolved,
+                meerai_store::HubConnectorResolution::Resolved,
             );
             self.spawn_connector_resolved_notify(
                 ws,
@@ -5947,7 +5949,7 @@ impl HubRunner {
                             meerai_store::HubConnectorItemKind::Question,
                             session_id,
                             request_id,
-                            meerai_store::HubConnectorItemStatus::Resolved,
+                            meerai_store::HubConnectorResolution::Resolved,
                         );
                         self.spawn_connector_resolved_notify(
                             ws,
@@ -6037,7 +6039,7 @@ impl HubRunner {
                 meerai_store::HubConnectorItemKind::Question,
                 session_id,
                 request_id,
-                meerai_store::HubConnectorItemStatus::Resolved,
+                meerai_store::HubConnectorResolution::Resolved,
             );
             self.spawn_connector_resolved_notify(
                 ws,

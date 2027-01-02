@@ -66,11 +66,14 @@ pub fn turn_stopping(state: &mut LoopState) -> LoopTurn {
     }
 }
 
-pub fn follow_up_turn(
-    state: &mut LoopState,
-    budget_ended: bool,
-    turn_ok: bool,
-) -> Option<(usize, String)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEndOutcome {
+    BudgetEnded,
+    Completed,
+    Failed,
+}
+
+pub fn follow_up_turn(state: &mut LoopState, outcome: TurnEndOutcome) -> Option<(usize, String)> {
     if !state.active()
         || state.all_done()
         || state.turns >= MAX_LOOP_TURNS
@@ -78,7 +81,12 @@ pub fn follow_up_turn(
     {
         return None;
     }
-    if !(budget_ended || (turn_ok && state.pending_turn)) {
+    let should_continue = match outcome {
+        TurnEndOutcome::BudgetEnded => true,
+        TurnEndOutcome::Completed => state.pending_turn,
+        TurnEndOutcome::Failed => false,
+    };
+    if !should_continue {
         return None;
     }
     state.turns += 1;
@@ -115,16 +123,16 @@ pub enum LoopExhausted {
 }
 
 impl LoopExhausted {
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
         match self {
-            Self::Inactive => "no active loop to resume",
-            Self::AllDone => "every loop item is done; nothing to resume",
-            Self::Turns => {
-                "the loop used all 4 automatic turns; finish in a normal turn or start a new session"
-            }
-            Self::Rounds => {
-                "the loop used all 96 automatic rounds; finish in a normal turn or start a new session"
-            }
+            Self::Inactive => "no active loop to resume".to_string(),
+            Self::AllDone => "every loop item is done; nothing to resume".to_string(),
+            Self::Turns => format!(
+                "the loop used all {MAX_LOOP_TURNS} automatic turns; finish in a normal turn or start a new session"
+            ),
+            Self::Rounds => format!(
+                "the loop used all {MAX_TOTAL_LOOP_ROUNDS} automatic rounds; finish in a normal turn or start a new session"
+            ),
         }
     }
 }

@@ -423,7 +423,7 @@ pub(super) async fn handle_compact_session(
         Ok(id) => id,
         Err(resp) => return resp,
     };
-    let body: meerai_protocol::hub::CompactSessionRequest = match parse_optional_json(req).await {
+    let body: meerai_protocol::CompactSessionRequest = match parse_optional_json(req).await {
         Ok(body) => body,
         Err(resp) => return resp,
     };
@@ -641,7 +641,10 @@ pub(super) async fn handle_question_answer(
     }
 }
 pub(super) fn handle_session_context(state: &AppState, raw_id: &str) -> Response<RespBody> {
-    let session_id = SessionId::from_raw(raw_id);
+    let session_id = match parse_session_id(raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     match state.registry.context_for(&session_id) {
         Some(breakdown) => json_response(StatusCode::OK, &mapper::map_context_breakdown(breakdown)),
         None => json_error(
@@ -656,7 +659,10 @@ pub(super) async fn handle_session_blob(
     raw_id: &str,
     blob_key: &str,
 ) -> Response<RespBody> {
-    let session_id = SessionId::from_raw(raw_id);
+    let session_id = match parse_session_id(raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
     match state.opener.read_session_blob(&session_id, blob_key).await {
         Ok(content) => json_response(StatusCode::OK, &BlobResponse { content }),
         Err(err) => json_error(

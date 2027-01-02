@@ -1304,7 +1304,7 @@ impl HubManagerToolset {
             )
             .await
             .map_err(hub_err)?;
-        if outcome.status == "denied" {
+        if outcome.status == crate::env::HubEnvGetStatus::Denied {
             let text = serde_json::to_string_pretty(&outcome)
                 .map_err(|e| tool_err(format!("serialize tool output failed: {e}")))?;
             Ok(ToolOutput::Fail(text))
@@ -1338,7 +1338,7 @@ impl HubManagerToolset {
             )
             .await
             .map_err(hub_err)?;
-        if outcome.status == "denied" {
+        if outcome.status == crate::env::HubEnvSetStatus::Denied {
             let text = serde_json::to_string_pretty(&outcome)
                 .map_err(|e| tool_err(format!("serialize tool output failed: {e}")))?;
             Ok(ToolOutput::Fail(text))

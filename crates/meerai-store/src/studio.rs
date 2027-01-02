@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use meerai_core::env::now_millis;
-use meerai_core::network::{NetworkAccessMode, NetworkPolicy};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
@@ -283,57 +282,7 @@ impl StudioAutomationPolicy {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioNetworkPolicy {
-    #[serde(default)]
-    pub mode: NetworkAccessMode,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowlist: Vec<String>,
-}
-
-impl StudioNetworkPolicy {
-    pub fn deny() -> Self {
-        Self {
-            mode: NetworkAccessMode::Deny,
-            allowlist: Vec::new(),
-        }
-    }
-
-    pub fn allow_all() -> Self {
-        Self {
-            mode: NetworkAccessMode::AllowAll,
-            allowlist: Vec::new(),
-        }
-    }
-
-    pub fn allowlist(patterns: Vec<String>) -> Self {
-        Self {
-            mode: NetworkAccessMode::Allowlist,
-            allowlist: patterns,
-        }
-    }
-
-    pub fn default_trusted() -> Self {
-        Self::allowlist(meerai_core::network::default_trusted_network_allowlist())
-    }
-
-    pub fn to_network_policy(&self) -> NetworkPolicy {
-        NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
-    }
-
-    pub fn add_host_pattern(&mut self, pattern: String) {
-        let trimmed = pattern.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.mode == NetworkAccessMode::Deny {
-            self.mode = NetworkAccessMode::Allowlist;
-        }
-        if !self.allowlist.iter().any(|existing| existing == trimmed) {
-            self.allowlist.push(trimmed.to_string());
-        }
-    }
-}
+pub type StudioNetworkPolicy = meerai_core::StoredNetworkPolicy;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioPermissionRequest {

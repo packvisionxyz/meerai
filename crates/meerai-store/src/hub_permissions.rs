@@ -1,65 +1,28 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use meerai_core::env::now_millis;
-use meerai_core::network::{NetworkAccessMode, NetworkPolicy};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::HubRepo;
 use crate::hub::{new_id, normalize_nonempty, normalize_workspace, sql_conv_error};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubPermissionLevel {
-    Deny,
-    Ask,
-    Allow,
-}
-
-impl HubPermissionLevel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Deny => "deny",
-            Self::Ask => "ask",
-            Self::Allow => "allow",
-        }
+string_enum!(
+    #[derive(PartialOrd, Ord)]
+    HubPermissionLevel {
+        Deny => "deny",
+        Ask => "ask",
+        Allow => "allow",
     }
+);
 
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "deny" => Ok(Self::Deny),
-            "ask" => Ok(Self::Ask),
-            "allow" => Ok(Self::Allow),
-            other => bail!("invalid HubPermissionLevel: {other}"),
-        }
+string_enum!(
+    #[derive(PartialOrd, Ord)]
+    HubDirAccess {
+        None => "none" | "deny",
+        Read => "read",
+        ReadWrite => "read_write" | "write" | "edit",
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubDirAccess {
-    None,
-    Read,
-    ReadWrite,
-}
-
-impl HubDirAccess {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Read => "read",
-            Self::ReadWrite => "read_write",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "none" | "deny" => Ok(Self::None),
-            "read" => Ok(Self::Read),
-            "read_write" | "write" | "edit" => Ok(Self::ReadWrite),
-            other => bail!("invalid HubDirAccess: {other}"),
-        }
-    }
-}
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubMcpGrant {
@@ -91,44 +54,7 @@ pub struct HubEnvGrant {
     pub permission: HubPermissionLevel,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HubNetworkPolicy {
-    #[serde(default)]
-    pub mode: NetworkAccessMode,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowlist: Vec<String>,
-}
-
-impl HubNetworkPolicy {
-    pub fn deny() -> Self {
-        Self {
-            mode: NetworkAccessMode::Deny,
-            allowlist: Vec::new(),
-        }
-    }
-
-    pub fn allow_all() -> Self {
-        Self {
-            mode: NetworkAccessMode::AllowAll,
-            allowlist: Vec::new(),
-        }
-    }
-
-    pub fn allowlist(allowlist: Vec<String>) -> Self {
-        Self {
-            mode: NetworkAccessMode::Allowlist,
-            allowlist,
-        }
-    }
-
-    pub fn default_trusted() -> Self {
-        Self::allowlist(meerai_core::network::default_trusted_network_allowlist())
-    }
-
-    pub fn to_network_policy(&self) -> NetworkPolicy {
-        NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
-    }
-}
+pub type HubNetworkPolicy = meerai_core::StoredNetworkPolicy;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAgentCapabilities {

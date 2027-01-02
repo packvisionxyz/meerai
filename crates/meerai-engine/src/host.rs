@@ -2203,16 +2203,7 @@ fn clamp_tool_profile_rank(requested: HubToolProfile, ceiling: HubToolProfile) -
 }
 
 fn clamp_approval_mode_rank(requested: ApprovalMode, ceiling: ApprovalMode) -> ApprovalMode {
-    let rank = |mode: ApprovalMode| match mode {
-        ApprovalMode::Plan => 0u8,
-        ApprovalMode::Ask => 1,
-        ApprovalMode::Auto => 2,
-    };
-    if rank(requested) <= rank(ceiling) {
-        requested
-    } else {
-        ceiling
-    }
+    requested.clamp_to(ceiling)
 }
 
 fn mcp_server_allowed(caps: &HubAgentCapabilities, server: &str) -> bool {

@@ -129,10 +129,10 @@ fn resolve_command_args_with_path(
         out.extend(preset.args.iter().map(|arg| (*arg).to_string()));
         return out;
     }
-    if preset.id == "claude"
-        && meerai_core::env::find_binary_in_path("claude-code-acp", path_env).is_some()
-    {
-        return vec!["claude-code-acp".to_string()];
+    for fallback in preset.fallback_commands {
+        if meerai_core::env::find_binary_in_path(fallback, path_env).is_some() {
+            return vec![(*fallback).to_string()];
+        }
     }
     if let Some(pkg) = preset.npx_package
         && meerai_core::env::find_binary_in_path("npx", path_env).is_some()

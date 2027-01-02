@@ -91,6 +91,58 @@ impl NetworkPolicy {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredNetworkPolicy {
+    #[serde(default)]
+    pub mode: NetworkAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+}
+
+impl StoredNetworkPolicy {
+    pub fn deny() -> Self {
+        Self {
+            mode: NetworkAccessMode::Deny,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allow_all() -> Self {
+        Self {
+            mode: NetworkAccessMode::AllowAll,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allowlist(allowlist: Vec<String>) -> Self {
+        Self {
+            mode: NetworkAccessMode::Allowlist,
+            allowlist,
+        }
+    }
+
+    pub fn default_trusted() -> Self {
+        Self::allowlist(default_trusted_network_allowlist())
+    }
+
+    pub fn to_network_policy(&self) -> NetworkPolicy {
+        NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
+    }
+
+    pub fn add_host_pattern(&mut self, pattern: String) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.mode == NetworkAccessMode::Deny {
+            self.mode = NetworkAccessMode::Allowlist;
+        }
+        if !self.allowlist.iter().any(|existing| existing == trimmed) {
+            self.allowlist.push(trimmed.to_string());
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrustedNetworkPreset {
     pub id: &'static str,

@@ -11,24 +11,7 @@ pub enum GpuVendor {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LocalModelBackend {
-    #[default]
-    LlamaCpp,
-    Mlx,
-    Ollama,
-}
-
-impl LocalModelBackend {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LlamaCpp => "llama_cpp",
-            Self::Mlx => "mlx",
-            Self::Ollama => "ollama",
-        }
-    }
-}
+pub use crate::local_models::LocalModelBackend;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

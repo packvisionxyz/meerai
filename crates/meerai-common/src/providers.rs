@@ -132,12 +132,7 @@ impl ProviderInfo {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalServerKind {
-    LlamaCpp,
-    Ollama,
-    Mlx,
-}
+pub use crate::local_models::LocalModelBackend as LocalServerKind;
 
 impl LocalServerKind {
     pub fn for_provider(provider: &ProviderInfo) -> Option<Self> {

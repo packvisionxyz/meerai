@@ -90,30 +90,48 @@ enum ReadOutcome {
     Error(String),
 }
 
-fn image_mime_for_path(path: &Path) -> Option<&'static str> {
-    match path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => Some("image/png"),
-        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
-        Some("gif") => Some("image/gif"),
-        Some("webp") => Some("image/webp"),
-        _ => None,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
 }
 
-fn has_valid_image_header(mime: &str, bytes: &[u8]) -> bool {
-    match mime {
-        "image/png" => {
-            bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+impl ImageFormat {
+    fn from_path(path: &Path) -> Option<Self> {
+        match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("png") => Some(Self::Png),
+            Some("jpg") | Some("jpeg") => Some(Self::Jpeg),
+            Some("gif") => Some(Self::Gif),
+            Some("webp") => Some(Self::Webp),
+            _ => None,
         }
-        "image/jpeg" => bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF],
-        "image/gif" => bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
-        _ => false,
+    }
+
+    const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    fn has_valid_header(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Png => {
+                bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+            }
+            Self::Jpeg => bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF],
+            Self::Gif => bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"),
+            Self::Webp => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        }
     }
 }
 
@@ -145,7 +163,7 @@ impl CodeTools {
             }
         };
 
-        if let Some(mime) = image_mime_for_path(&path) {
+        if let Some(format) = ImageFormat::from_path(&path) {
             if metadata.len() > MAX_READ_IMAGE_BYTES {
                 return ReadOutcome::Error(format!(
                     "image {raw_path} is {} bytes (limit {MAX_READ_IMAGE_BYTES} bytes)",
@@ -158,11 +176,13 @@ impl CodeTools {
                     return ReadOutcome::Error(format!("cannot read {raw_path}: {error}"));
                 }
             };
-            if !has_valid_image_header(mime, &bytes) {
+            if !format.has_valid_header(&bytes) {
+                let mime = format.mime_type();
                 return ReadOutcome::Error(format!(
                     "invalid or corrupted {mime} image header: {raw_path}"
                 ));
             }
+            let mime = format.mime_type();
             let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
             return ReadOutcome::Ok {

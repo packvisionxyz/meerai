@@ -834,7 +834,7 @@ pub fn render_memories(memories: &[ProjectMemory]) -> String {
         out.push_str(&format!(
             "\n- {} [{}] {}{}\n  {}",
             memory.id,
-            kind_label(memory.kind),
+            memory.kind.as_str(),
             memory.title,
             if memory.pinned { " (pinned)" } else { "" },
             memory.body.replace('\n', " ")
@@ -943,16 +943,6 @@ pub fn render_definitions(diagnostics: &HostDefinitionsDiagnostics) -> String {
         }
     }
     out
-}
-
-fn kind_label(kind: ProjectMemoryKind) -> &'static str {
-    match kind {
-        ProjectMemoryKind::Decision => "decision",
-        ProjectMemoryKind::Progress => "progress",
-        ProjectMemoryKind::Fact => "fact",
-        ProjectMemoryKind::Convention => "convention",
-        ProjectMemoryKind::Notice => "notice",
-    }
 }
 
 pub fn route_task_type(route: &ModelRoute) -> String {

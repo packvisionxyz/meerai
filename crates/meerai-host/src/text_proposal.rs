@@ -8,13 +8,29 @@ use crate::checkpoints::{
 };
 use crate::diff::{UnifiedLine, build_edit_diff, validate_safe_git_rel_path};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalSource {
+    Llm,
+    Structured,
+}
+
+impl ProposalSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Llm => "llm",
+            Self::Structured => "structured",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceDocProposal {
     pub rel_path: String,
     pub base_sha256: String,
     pub proposed_content: String,
     pub diff_lines: Vec<UnifiedLine>,
-    pub generated_by: String,
+    pub generated_by: ProposalSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +70,7 @@ pub fn propose_document_update(
         .map(|s| s.trim_end().to_string())
         .filter(|s| !s.trim().is_empty())
     {
-        Some(text) => (format!("{text}\n"), "llm".to_string()),
+        Some(text) => (format!("{text}\n"), ProposalSource::Llm),
         None => {
             let base = if current_content.trim().is_empty() {
                 format!("# {heading}\n")
@@ -63,7 +79,7 @@ pub fn propose_document_update(
             };
             (
                 format!("{base}\n\n## {heading}\n\n- {trimmed}\n"),
-                "structured".to_string(),
+                ProposalSource::Structured,
             )
         }
     };

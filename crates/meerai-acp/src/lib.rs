@@ -8,8 +8,9 @@ mod worker;
 
 pub use client::{AcpHandshake, AcpSession, AcpStart, connect, connect_with};
 pub use events::{
-    AcpEvent, AcpPermissionKind, AcpPermissionOption, AcpPermissionRequest, AcpPlanStep,
-    AcpToolCall, AcpToolCallUpdate,
+    AcpEvent, AcpPermissionKind, AcpPermissionOption, AcpPermissionRequest, AcpPlanPriority,
+    AcpPlanStatus, AcpPlanStep, AcpStopReason, AcpToolCall, AcpToolCallUpdate, AcpToolKind,
+    AcpToolStatus,
 };
 pub use worker::{AcpWorkerConfig, spawn_acp_worker};
 
@@ -17,6 +18,7 @@ pub use worker::{AcpWorkerConfig, spawn_acp_worker};
 pub struct AcpPreset {
     pub id: &'static str,
     pub command: &'static str,
+    pub fallback_commands: &'static [&'static str],
     pub args: &'static [&'static str],
     pub npx_package: Option<&'static str>,
 }
@@ -24,6 +26,7 @@ pub struct AcpPreset {
 pub const AGY: AcpPreset = AcpPreset {
     id: "agy",
     command: "agy",
+    fallback_commands: &[],
     args: &["acp"],
     npx_package: None,
 };
@@ -31,6 +34,7 @@ pub const AGY: AcpPreset = AcpPreset {
 pub const CLAUDE: AcpPreset = AcpPreset {
     id: "claude",
     command: "claude-agent-acp",
+    fallback_commands: &["claude-code-acp"],
     args: &[],
     npx_package: Some("@agentclientprotocol/claude-agent-acp"),
 };
@@ -38,6 +42,7 @@ pub const CLAUDE: AcpPreset = AcpPreset {
 pub const CODEX: AcpPreset = AcpPreset {
     id: "codex",
     command: "codex-acp",
+    fallback_commands: &[],
     args: &[],
     npx_package: Some("@agentclientprotocol/codex-acp"),
 };

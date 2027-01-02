@@ -2774,30 +2774,37 @@ impl MultiTurnAgent {
         call_id: &CallId,
         event_tx: &mpsc::UnboundedSender<AgentEvent>,
     ) -> Option<String> {
-        let outcome = apply_spill(text, max_inline_tokens, blobs).await;
-        if let Some(warning) = outcome.warning {
-            self.log_event(
-                event_tx,
-                SessionEvent::Error {
-                    code: ErrorCode::Internal,
-                    message: warning,
-                    retryable: false,
-                },
-            )
-            .await;
-            return None;
-        }
-        let blob_key = outcome.blob_key?;
-        self.log_event(
-            event_tx,
-            SessionEvent::SpillApplied {
-                call_id: call_id.clone(),
-                bytes_omitted: outcome.bytes_omitted,
+        match apply_spill(text, max_inline_tokens, blobs).await {
+            meerai_session::SpillOutcome::Unchanged { .. } => None,
+            meerai_session::SpillOutcome::Failed { warning, .. } => {
+                self.log_event(
+                    event_tx,
+                    SessionEvent::Error {
+                        code: ErrorCode::Internal,
+                        message: warning,
+                        retryable: false,
+                    },
+                )
+                .await;
+                None
+            }
+            meerai_session::SpillOutcome::Spilled {
+                retained,
+                bytes_omitted,
                 blob_key,
-            },
-        )
-        .await;
-        Some(outcome.retained)
+            } => {
+                self.log_event(
+                    event_tx,
+                    SessionEvent::SpillApplied {
+                        call_id: call_id.clone(),
+                        bytes_omitted,
+                        blob_key,
+                    },
+                )
+                .await;
+                Some(retained)
+            }
+        }
     }
 }
 
@@ -3233,6 +3240,16 @@ impl DecisionCtx<'_> {
                     }
                     harness.config.temperature = temperature.and_then(|value| {
                         meerai_common::settings::Temperature::new(value).effective()
+                    });
+                    let next_effort = harness.config.effort;
+                    let next_temp = harness.config.temperature;
+                    let _ = harness
+                        .session
+                        .set_sampling(next_effort.map(|e| e.wire().to_string()), next_temp)
+                        .await;
+                    let _ = event_tx.send(AgentEvent::SamplingUpdated {
+                        effort: next_effort,
+                        temperature: next_temp,
                     });
                 }
             }

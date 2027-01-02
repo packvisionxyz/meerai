@@ -24,7 +24,6 @@ use zeroize::Zeroizing;
 pub use config::import_config;
 use config::{ZeroizeConfig, parse_config, read_config_file, unicast};
 
-const MISSING_CONFIG: &str = "no WireGuard configuration in this profile vault";
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -125,7 +124,7 @@ pub(crate) fn tunnel_for(
 
     let raw = match source {
         WireGuardSource::Vault => secrets.read_wireguard_config().map_err(|err| {
-            if err.to_string().contains(MISSING_CONFIG) {
+            if err.is::<crate::secrets::VaultMissingWireGuard>() {
                 WireGuardStartError::MissingConfig
             } else {
                 WireGuardStartError::InvalidConfig

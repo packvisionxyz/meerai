@@ -81,6 +81,27 @@ string_enum!(HubRunState {
     Interrupted => "interrupted",
 });
 
+impl HubRunState {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Done | Self::Failed | Self::Cancelled | Self::Interrupted
+        )
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::Parked)
+    }
+
+    pub fn is_failure(self) -> bool {
+        matches!(self, Self::Failed | Self::Interrupted | Self::Cancelled)
+    }
+
+    pub fn is_dismissable(self) -> bool {
+        self.is_terminal()
+    }
+}
+
 string_enum!(HubParkedReason {
     Approval => "approval",
     Question => "question",
@@ -89,33 +110,17 @@ string_enum!(HubParkedReason {
     Worker => "worker",
 });
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubCostWindow {
-    #[default]
-    Lifetime,
-    Daily,
-    Monthly,
-}
+string_enum!(
+    #[derive(Default)]
+    HubCostWindow {
+        #[default]
+        Lifetime => "lifetime",
+        Daily => "daily",
+        Monthly => "monthly",
+    }
+);
 
 impl HubCostWindow {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Lifetime => "lifetime",
-            Self::Daily => "daily",
-            Self::Monthly => "monthly",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "lifetime" => Ok(Self::Lifetime),
-            "daily" => Ok(Self::Daily),
-            "monthly" => Ok(Self::Monthly),
-            other => bail!("invalid HubCostWindow: {other}"),
-        }
-    }
-
     pub fn window_start_ms(self, now_ms: u64) -> Option<u64> {
         match self {
             Self::Lifetime => return None,
@@ -1433,58 +1438,11 @@ impl HubRepo {
         agent_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<HubRun>> {
-        let workspace = workspace.map(normalize_workspace).transpose()?;
-        let limit = i64::try_from(limit.clamp(1, 500))?;
-        self.store.read(|conn| {
-            let mut out = Vec::new();
-            match (workspace.as_deref(), agent_id) {
-                (Some(ws), Some(aid)) => {
-                    let mut stmt = conn.prepare(&format!(
-                        "SELECT {RUN_PREFIXED_COLUMNS} FROM hub_runs r
-                         JOIN hub_agents a ON a.id = r.agent_id
-                         WHERE a.workspace = ?1 AND r.agent_id = ?2
-                         ORDER BY r.started_at_ms DESC, r.id LIMIT ?3"
-                    ))?;
-                    let rows = stmt.query_map(params![ws, aid, limit], run_row)?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-                (Some(ws), None) => {
-                    let mut stmt = conn.prepare(&format!(
-                        "SELECT {RUN_PREFIXED_COLUMNS} FROM hub_runs r
-                         JOIN hub_agents a ON a.id = r.agent_id
-                         WHERE a.workspace = ?1
-                         ORDER BY r.started_at_ms DESC, r.id LIMIT ?2"
-                    ))?;
-                    let rows = stmt.query_map(params![ws, limit], run_row)?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-                (None, Some(aid)) => {
-                    let mut stmt = conn.prepare(&format!(
-                        "SELECT {RUN_COLUMNS} FROM hub_runs
-                         WHERE agent_id = ?1
-                         ORDER BY started_at_ms DESC, id LIMIT ?2"
-                    ))?;
-                    let rows = stmt.query_map(params![aid, limit], run_row)?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-                (None, None) => {
-                    let mut stmt = conn.prepare(&format!(
-                        "SELECT {RUN_COLUMNS} FROM hub_runs
-                         ORDER BY started_at_ms DESC, id LIMIT ?1"
-                    ))?;
-                    let rows = stmt.query_map(params![limit], run_row)?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-            }
-            Ok(out)
+        self.search_runs(&HubRunQuery {
+            workspace: workspace.map(str::to_string),
+            agent_id: agent_id.map(str::to_string),
+            limit: Some(limit.clamp(1, 500)),
+            ..Default::default()
         })
     }
 
@@ -1541,16 +1499,16 @@ impl HubRepo {
             ))?;
             let mut rows = stmt.query(rusqlite::params_from_iter(args.iter()))?;
             while let Some(row) = rows.next()? {
-                let state: String = row.get(0)?;
+                let state: HubRunState = row.get(0)?;
                 let count = usize::try_from(row.get::<_, i64>(3)?)?;
                 let cost: f64 = row.get(4)?;
                 let bucket = by_agent.entry(row.get(2)?).or_default();
-                if matches!(state.as_str(), "failed" | "interrupted" | "cancelled") {
+                if state.is_failure() {
                     bucket.failed += count;
                 }
                 bucket.runs += count;
                 bucket.cost_usd += cost;
-                *by_state.entry(state).or_default() += count;
+                *by_state.entry(state.as_str().to_string()).or_default() += count;
                 *by_origin.entry(row.get(1)?).or_default() += count;
                 total += count;
                 cost_total += cost;
@@ -2175,17 +2133,17 @@ impl HubRepo {
 
     pub fn check_ingress(
         &self,
-        kind: &str,
+        kind: HubIngressKind,
         source_id: &str,
         event_key: &str,
         payload_hash: &str,
     ) -> Result<Option<IngressAcceptance>> {
-        let existing: Option<(String, String, Option<String>, String)> =
+        let existing: Option<(String, HubIngressState, Option<String>, String)> =
             self.store.read(|conn| {
                 conn.query_row(
                     "SELECT payload_hash, state, run_id, id FROM hub_ingress
                  WHERE kind = ?1 AND source_id = ?2 AND event_key = ?3",
-                    params![kind, source_id, event_key],
+                    params![kind.as_str(), source_id, event_key],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()
@@ -2220,11 +2178,11 @@ impl HubRepo {
         let run_id = new_id()?;
         let ingress_id = new_id()?;
         let outcome = self.store.immediate(|tx| {
-            let existing: Option<(String, String, Option<String>, String)> = tx
+            let existing: Option<(String, HubIngressState, Option<String>, String)> = tx
                 .query_row(
                     "SELECT payload_hash, state, run_id, id FROM hub_ingress
                      WHERE kind = ?1 AND source_id = ?2 AND event_key = ?3",
-                    params![draft.kind, draft.source_id, draft.event_key],
+                    params![draft.kind.as_str(), draft.source_id, draft.event_key],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()?;
@@ -2267,12 +2225,12 @@ impl HubRepo {
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     ingress_id,
-                    draft.kind,
+                    draft.kind.as_str(),
                     draft.source_id,
                     draft.event_key,
                     draft.payload_hash,
                     run_id,
-                    INGRESS_STATE_ACCEPTED,
+                    HubIngressState::Accepted.as_str(),
                     ts,
                     ts,
                 ],
@@ -2295,7 +2253,7 @@ impl HubRepo {
         let updated = self.store.immediate(|tx| {
             tx.execute(
                 "UPDATE hub_ingress SET state = ?2, updated_at_ms = ?3 WHERE id = ?1",
-                params![ingress_id, INGRESS_STATE_DISPATCHED, ts],
+                params![ingress_id, HubIngressState::Dispatched.as_str(), ts],
             )
             .map_err(Into::into)
         })?;
@@ -2310,12 +2268,20 @@ impl HubRepo {
     }
 }
 
-pub const INGRESS_STATE_ACCEPTED: &str = "accepted";
-pub const INGRESS_STATE_DISPATCHED: &str = "dispatched";
+string_enum!(HubIngressKind {
+    Webhook => "webhook",
+    Schedule => "schedule",
+    Connector => "connector",
+});
+
+string_enum!(HubIngressState {
+    Accepted => "accepted",
+    Dispatched => "dispatched",
+});
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewHubIngress {
-    pub kind: String,
+    pub kind: HubIngressKind,
     pub source_id: String,
     pub event_key: String,
     pub payload_hash: String,
@@ -2330,7 +2296,7 @@ pub enum IngressOutcome {
     },
     Duplicate {
         ingress_id: String,
-        state: String,
+        state: HubIngressState,
         run_id: Option<String>,
     },
     KeyReused {

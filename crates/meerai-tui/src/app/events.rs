@@ -349,7 +349,7 @@ impl SessionTab {
                         agent,
                         status: map_item_status(status),
                         model,
-                        approval_mode: approval_mode.label().to_string(),
+                        approval_mode,
                         steps_used,
                         max_steps,
                         usage,
@@ -563,7 +563,7 @@ impl SessionTab {
                         entry.agent = agent;
                         entry.status = status;
                         entry.model = model;
-                        entry.approval_mode = approval_mode.label().to_string();
+                        entry.approval_mode = approval_mode;
                         entry.steps_used = steps_used;
                         entry.max_steps = max_steps;
                         entry.usage = usage;
@@ -584,7 +584,7 @@ impl SessionTab {
                                 agent,
                                 status,
                                 model,
-                                approval_mode: approval_mode.label().to_string(),
+                                approval_mode,
                                 steps_used,
                                 max_steps,
                                 usage,
@@ -909,7 +909,7 @@ impl From<ReplaySubagent> for SubagentEntry {
             agent: subagent.agent,
             status: subagent.status,
             model: None,
-            approval_mode: "ask".to_string(),
+            approval_mode: ApprovalMode::Ask,
             steps_used: 0,
             max_steps: 0,
             usage: meerai_session::Usage::default(),
@@ -942,12 +942,19 @@ impl From<ReplayEntry> for TranscriptEntry {
             },
             ReplayEntry::ToolCall(call) => TranscriptEntry::ToolCall(call.into()),
             ReplayEntry::Subagent(subagent) => TranscriptEntry::Subagent(Box::new(subagent.into())),
-            ReplayEntry::Question(question) => TranscriptEntry::Question {
-                request_id: question.request_id,
-                questions: question.questions,
-                answers: question.answers,
-                resolved: question.resolved,
-            },
+            ReplayEntry::Question(question) => {
+                let (answers, resolved) = match question.state {
+                    meerai_session::QuestionResolution::Pending => (None, false),
+                    meerai_session::QuestionResolution::Answered(list) => (Some(list), true),
+                    meerai_session::QuestionResolution::Dismissed => (None, true),
+                };
+                TranscriptEntry::Question {
+                    request_id: question.request_id,
+                    questions: question.questions,
+                    answers,
+                    resolved,
+                }
+            }
             ReplayEntry::System { text } => TranscriptEntry::System { text },
         }
     }

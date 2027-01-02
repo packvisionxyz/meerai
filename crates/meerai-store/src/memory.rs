@@ -13,15 +13,13 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_COMPACT_TITLE_CHARS: usize = 120;
 const MAX_COMPACT_BODY_BYTES: usize = 4 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectMemoryKind {
-    Decision,
-    Progress,
-    Fact,
-    Convention,
-    Notice,
-}
+string_enum!(ProjectMemoryKind {
+    Decision => "decision",
+    Progress => "progress",
+    Fact => "fact",
+    Convention => "convention",
+    Notice => "notice",
+});
 
 impl ProjectMemoryKind {
     pub const ALL: [Self; 5] = [
@@ -31,27 +29,6 @@ impl ProjectMemoryKind {
         Self::Convention,
         Self::Notice,
     ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Decision => "decision",
-            Self::Progress => "progress",
-            Self::Fact => "fact",
-            Self::Convention => "convention",
-            Self::Notice => "notice",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "decision" => Ok(Self::Decision),
-            "progress" => Ok(Self::Progress),
-            "fact" => Ok(Self::Fact),
-            "convention" => Ok(Self::Convention),
-            "notice" => Ok(Self::Notice),
-            other => anyhow::bail!("unknown memory kind: {other}"),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

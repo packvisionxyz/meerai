@@ -1313,8 +1313,8 @@ impl MultiTurnAgent {
             self.log_event(event_tx, firing.clone().into_session_event())
                 .await;
             let _ = event_tx.send(AgentEvent::HookCompleted {
-                event: firing.event.as_str().to_string(),
-                decision: firing.decision.as_str().to_string(),
+                event: firing.event,
+                decision: firing.decision,
                 reason: firing.reason.clone(),
             });
         }

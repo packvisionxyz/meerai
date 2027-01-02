@@ -117,11 +117,56 @@ impl BlobStore {
     }
 }
 
-pub struct SpillOutcome {
-    pub retained: String,
-    pub bytes_omitted: u64,
-    pub blob_key: Option<String>,
-    pub warning: Option<String>,
+pub enum SpillOutcome {
+    Unchanged {
+        text: String,
+    },
+    Spilled {
+        retained: String,
+        bytes_omitted: u64,
+        blob_key: String,
+    },
+    Failed {
+        text: String,
+        warning: String,
+    },
+}
+
+impl SpillOutcome {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Unchanged { text } | Self::Failed { text, .. } => text,
+            Self::Spilled { retained, .. } => retained,
+        }
+    }
+
+    pub fn into_text(self) -> String {
+        match self {
+            Self::Unchanged { text } | Self::Failed { text, .. } => text,
+            Self::Spilled { retained, .. } => retained,
+        }
+    }
+
+    pub fn bytes_omitted(&self) -> u64 {
+        match self {
+            Self::Spilled { bytes_omitted, .. } => *bytes_omitted,
+            Self::Unchanged { .. } | Self::Failed { .. } => 0,
+        }
+    }
+
+    pub fn blob_key(&self) -> Option<&str> {
+        match self {
+            Self::Spilled { blob_key, .. } => Some(blob_key),
+            Self::Unchanged { .. } | Self::Failed { .. } => None,
+        }
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        match self {
+            Self::Failed { warning, .. } => Some(warning),
+            Self::Unchanged { .. } | Self::Spilled { .. } => None,
+        }
+    }
 }
 
 pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
@@ -132,11 +177,8 @@ pub fn estimate_tokens(text: &str) -> u64 {
 
 pub async fn apply_spill(text: &str, budget_tokens: u64, blobs: &BlobStore) -> SpillOutcome {
     if estimate_tokens(text) <= budget_tokens {
-        return SpillOutcome {
-            retained: text.to_string(),
-            bytes_omitted: 0,
-            blob_key: None,
-            warning: None,
+        return SpillOutcome::Unchanged {
+            text: text.to_string(),
         };
     }
 
@@ -145,11 +187,8 @@ pub async fn apply_spill(text: &str, budget_tokens: u64, blobs: &BlobStore) -> S
     let tail_start = tail_boundary(text, budget_bytes - budget_bytes / 2).max(head_end);
     let middle = &text[head_end..tail_start];
     if middle.is_empty() {
-        return SpillOutcome {
-            retained: text.to_string(),
-            bytes_omitted: 0,
-            blob_key: None,
-            warning: None,
+        return SpillOutcome::Unchanged {
+            text: text.to_string(),
         };
     }
 
@@ -176,24 +215,19 @@ pub async fn apply_spill(text: &str, budget_tokens: u64, blobs: &BlobStore) -> S
             retained.push_str(&notice);
             retained.push('\n');
             retained.push_str(&text[tail_start..]);
-            SpillOutcome {
+            SpillOutcome::Spilled {
                 retained,
                 bytes_omitted,
-                blob_key: Some(key),
-                warning: None,
+                blob_key: key,
             }
         }
-        Ok(Err(err)) => SpillOutcome {
-            retained: text.to_string(),
-            bytes_omitted: 0,
-            blob_key: None,
-            warning: Some(format!("failed to store spilled output: {err}")),
+        Ok(Err(err)) => SpillOutcome::Failed {
+            text: text.to_string(),
+            warning: format!("failed to store spilled output: {err}"),
         },
-        Err(err) => SpillOutcome {
-            retained: text.to_string(),
-            bytes_omitted: 0,
-            blob_key: None,
-            warning: Some(format!("failed to store spilled output: {err}")),
+        Err(err) => SpillOutcome::Failed {
+            text: text.to_string(),
+            warning: format!("failed to store spilled output: {err}"),
         },
     }
 }

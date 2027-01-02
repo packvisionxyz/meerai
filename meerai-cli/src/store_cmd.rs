@@ -24,7 +24,7 @@ pub(crate) fn run_memory(command: MemoryCommand) -> Result<()> {
                 println!(
                     "{} [{}]{}\t{}",
                     memory.id,
-                    kind_label(memory.kind),
+                    memory.kind.as_str(),
                     if memory.pinned { " (pinned)" } else { "" },
                     memory.title
                 );
@@ -240,14 +240,4 @@ fn project_root(explicit: Option<String>) -> String {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         find_project_root(&cwd).display().to_string()
     })
-}
-
-fn kind_label(kind: ProjectMemoryKind) -> &'static str {
-    match kind {
-        ProjectMemoryKind::Decision => "decision",
-        ProjectMemoryKind::Progress => "progress",
-        ProjectMemoryKind::Fact => "fact",
-        ProjectMemoryKind::Convention => "convention",
-        ProjectMemoryKind::Notice => "notice",
-    }
 }

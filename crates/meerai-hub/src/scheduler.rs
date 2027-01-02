@@ -23,7 +23,6 @@ use crate::workspace_config::{
     save_cron_runtime_map, workspace_crons_trust_state,
 };
 
-const INGRESS_KIND_SCHEDULE: &str = "schedule";
 const INGRESS_PRUNE_INTERVAL_MS: u64 = 60 * 60 * 1000;
 const INGRESS_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const RETENTION_PRUNE_INTERVAL_MS: u64 = 6 * 60 * 60 * 1000;
@@ -345,7 +344,7 @@ impl HubScheduler {
                     cron.prompt.as_bytes(),
                 );
                 let acceptance = hub.accept_ingress(&NewHubIngress {
-                    kind: INGRESS_KIND_SCHEDULE.to_string(),
+                    kind: meerai_store::HubIngressKind::Schedule,
                     source_id: cron_id.clone(),
                     event_key: expected_due_ms.to_string(),
                     payload_hash,

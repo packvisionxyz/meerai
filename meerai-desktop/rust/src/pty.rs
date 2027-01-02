@@ -16,11 +16,15 @@ const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(200);
 const REAP_POLL_ATTEMPTS: usize = 5;
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+enum PtyLifecycle {
+    Running,
+    ChildExited { at: Instant, code: Option<i32> },
+    ReaderClosed { code: Option<i32> },
+}
+
 struct PtyReadState {
     buffer: Vec<u8>,
-    reader_done: bool,
-    child_exited_at: Option<Instant>,
-    exit_code: Option<i32>,
+    lifecycle: PtyLifecycle,
 }
 
 struct PtySession {
@@ -157,7 +161,10 @@ fn default_shell() -> (String, Vec<String>) {
             .ok()
             .filter(|s| !s.trim().is_empty() && Path::new(s).exists())
             .unwrap_or_else(|| fallback.to_string());
-        let args = if shell.ends_with("zsh") || shell.ends_with("bash") {
+        let args = if matches!(
+            Path::new(&shell).file_name().and_then(|n| n.to_str()),
+            Some("zsh" | "bash")
+        ) {
             vec!["-l".to_string()]
         } else {
             Vec::new()
@@ -207,9 +214,7 @@ pub fn spawn(cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
 
     let state = Arc::new(Mutex::new(PtyReadState {
         buffer: Vec::new(),
-        reader_done: false,
-        child_exited_at: None,
-        exit_code: None,
+        lifecycle: PtyLifecycle::Running,
     }));
     let reader_state = Arc::clone(&state);
 
@@ -233,7 +238,13 @@ pub fn spawn(cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
             }
         }
         if let Ok(mut guard) = reader_state.lock() {
-            guard.reader_done = true;
+            let code = match guard.lifecycle {
+                PtyLifecycle::Running => None,
+                PtyLifecycle::ChildExited { code, .. } | PtyLifecycle::ReaderClosed { code } => {
+                    code
+                }
+            };
+            guard.lifecycle = PtyLifecycle::ReaderClosed { code };
         }
     });
 
@@ -249,12 +260,11 @@ pub fn spawn(cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
         .map_err(|_| "pty session table poisoned".to_string())?
         .insert(id, session);
 
-    serde_json::to_string(&SpawnOutput {
+    crate::to_json(&SpawnOutput {
         id,
         shell,
         cwd: resolved_cwd,
     })
-    .map_err(|err| err.to_string())
 }
 
 pub fn read(id: u64) -> Result<String, String> {
@@ -272,24 +282,27 @@ pub fn read(id: u64) -> Result<String, String> {
             .state
             .lock()
             .map_err(|_| "pty read state poisoned".to_string())?;
-        if child_just_exited && guard.child_exited_at.is_none() {
-            guard.child_exited_at = Some(Instant::now());
-            guard.exit_code = waited_exit_code;
+        if child_just_exited && matches!(guard.lifecycle, PtyLifecycle::Running) {
+            guard.lifecycle = PtyLifecycle::ChildExited {
+                at: Instant::now(),
+                code: waited_exit_code,
+            };
         }
         let bytes = std::mem::take(&mut guard.buffer);
-        let grace_elapsed = guard
-            .child_exited_at
-            .is_some_and(|at| at.elapsed() >= EXIT_DRAIN_GRACE);
-        let exited = bytes.is_empty() && (guard.reader_done || grace_elapsed);
-        Ok((bytes, exited, guard.exit_code))
+        let (done, exit_code) = match guard.lifecycle {
+            PtyLifecycle::Running => (false, None),
+            PtyLifecycle::ChildExited { at, code } => (at.elapsed() >= EXIT_DRAIN_GRACE, code),
+            PtyLifecycle::ReaderClosed { code } => (true, code),
+        };
+        let exited = bytes.is_empty() && done;
+        Ok((bytes, exited, exit_code))
     })?;
 
-    serde_json::to_string(&ReadOutput {
+    crate::to_json(&ReadOutput {
         data: STANDARD.encode(bytes),
         exited,
         exit_code,
     })
-    .map_err(|err| err.to_string())
 }
 
 pub fn write(id: u64, bytes: &[u8]) -> Result<String, String> {
@@ -396,7 +409,7 @@ pub fn foreground_process(id: u64) -> Result<String, String> {
             .state
             .lock()
             .map_err(|_| "pty read state poisoned".to_string())
-            .map(|guard| guard.child_exited_at.is_some() || guard.reader_done)?;
+            .map(|guard| !matches!(guard.lifecycle, PtyLifecycle::Running))?;
         if exited_child || exited_state {
             return Ok(None);
         }

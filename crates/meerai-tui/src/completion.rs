@@ -13,7 +13,7 @@ pub use meerai_commands::{CommandGroup, CommandSpec as SlashCommand};
 pub fn slash_commands_for_tui() -> Vec<&'static SlashCommand> {
     meerai_commands::COMMANDS
         .iter()
-        .filter(|spec| spec.clients.has_tui() && spec.alias_of.is_none())
+        .filter(|spec| spec.clients.has_tui() && spec.alias_of().is_none())
         .collect()
 }
 

@@ -11,10 +11,15 @@ use crate::toolset::McpToolset;
 
 #[derive(Debug, Default)]
 struct RegistryState {
-    connections: BTreeMap<String, Arc<McpConnection>>,
-    failures: BTreeMap<String, String>,
-    needs_auth: BTreeMap<String, String>,
+    entries: BTreeMap<String, ServerEntry>,
     completed_attempts: BTreeMap<String, u64>,
+}
+
+#[derive(Debug)]
+enum ServerEntry {
+    Connected(Arc<McpConnection>),
+    NeedsAuth(String),
+    Failed(String),
 }
 
 type ConnectGuard = Arc<tokio::sync::Mutex<()>>;
@@ -87,7 +92,10 @@ impl McpRegistry {
         if self.is_retired() {
             return None;
         }
-        self.lock().connections.get(name).cloned()
+        match self.lock().entries.get(name) {
+            Some(ServerEntry::Connected(conn)) => Some(conn.clone()),
+            _ => None,
+        }
     }
 
     pub fn is_retired(&self) -> bool {
@@ -103,27 +111,40 @@ impl McpRegistry {
 
     fn drain(&self) -> Vec<Arc<McpConnection>> {
         let mut state = self.lock();
-        std::mem::take(&mut state.connections)
+        std::mem::take(&mut state.entries)
             .into_values()
+            .filter_map(|entry| match entry {
+                ServerEntry::Connected(conn) => Some(conn),
+                ServerEntry::NeedsAuth(_) | ServerEntry::Failed(_) => None,
+            })
             .collect()
     }
 
     pub fn failure(&self, name: &str) -> Option<String> {
-        self.lock().failures.get(name).cloned()
+        match self.lock().entries.get(name) {
+            Some(ServerEntry::Failed(error)) => Some(error.clone()),
+            _ => None,
+        }
     }
 
     pub fn needs_auth_detail(&self, name: &str) -> Option<String> {
-        self.lock().needs_auth.get(name).cloned()
+        match self.lock().entries.get(name) {
+            Some(ServerEntry::NeedsAuth(detail)) => Some(detail.clone()),
+            _ => None,
+        }
     }
 
     pub fn mark_unauthorized(&self, name: &str, detail: String) {
         let message = sanitize_diagnostic(&detail);
         let removed = {
             let mut state = self.lock();
-            let conn = state.connections.remove(name);
-            state.failures.remove(name);
-            state.needs_auth.insert(name.to_string(), message);
-            conn
+            state
+                .entries
+                .insert(name.to_string(), ServerEntry::NeedsAuth(message))
+                .and_then(|entry| match entry {
+                    ServerEntry::Connected(conn) => Some(conn),
+                    _ => None,
+                })
         };
         if let Some(conn) = removed {
             conn.invalidate();
@@ -196,8 +217,9 @@ impl McpRegistry {
             Err(McpError::AuthRequired(detail)) => {
                 let message = sanitize_diagnostic(&detail);
                 let mut state = self.lock();
-                state.failures.remove(name);
-                state.needs_auth.insert(name.to_string(), message.clone());
+                state
+                    .entries
+                    .insert(name.to_string(), ServerEntry::NeedsAuth(message.clone()));
                 *state
                     .completed_attempts
                     .entry(name.to_string())
@@ -207,8 +229,9 @@ impl McpRegistry {
             Err(error) => {
                 let message = sanitize_diagnostic(&error.to_string());
                 let mut state = self.lock();
-                state.needs_auth.remove(name);
-                state.failures.insert(name.to_string(), message.clone());
+                state
+                    .entries
+                    .insert(name.to_string(), ServerEntry::Failed(message.clone()));
                 *state
                     .completed_attempts
                     .entry(name.to_string())
@@ -221,19 +244,17 @@ impl McpRegistry {
             connection.invalidate();
             return Err(retired_error());
         }
-        state.failures.remove(name);
-        state.needs_auth.remove(name);
         *state
             .completed_attempts
             .entry(name.to_string())
             .or_insert(0) += 1;
-        if let Some(cached) = state.connections.get(name) {
+        if let Some(ServerEntry::Connected(cached)) = state.entries.get(name) {
             connection.invalidate();
             return Ok(cached.clone());
         }
         state
-            .connections
-            .insert(name.to_string(), connection.clone());
+            .entries
+            .insert(name.to_string(), ServerEntry::Connected(connection.clone()));
         Ok(connection)
     }
 
@@ -271,12 +292,14 @@ impl McpRegistry {
             match res {
                 Ok(connection) => results.push((idx, name, connection)),
                 Err(McpError::AuthRequired(detail)) => {
-                    let mut state = self.lock();
-                    state.failures.remove(&name);
-                    state.needs_auth.insert(name, detail);
+                    self.lock()
+                        .entries
+                        .insert(name, ServerEntry::NeedsAuth(detail));
                 }
                 Err(error) => {
-                    self.lock().failures.insert(name, error.to_string());
+                    self.lock()
+                        .entries
+                        .insert(name, ServerEntry::Failed(error.to_string()));
                 }
             }
         }
@@ -311,12 +334,17 @@ impl McpRegistry {
                     tools: Vec::new(),
                     detail: None,
                 };
-                if let Some(connection) = state.connections.get(&server.name) {
-                    crate::setup::apply_connection(&mut report, connection);
-                } else if let Some(detail) = state.needs_auth.get(&server.name) {
-                    crate::setup::mark_needs_auth(&mut report, detail);
-                } else if let Some(error) = state.failures.get(&server.name) {
-                    crate::setup::mark_failed(&mut report, error);
+                match state.entries.get(&server.name) {
+                    Some(ServerEntry::Connected(connection)) => {
+                        crate::setup::apply_connection(&mut report, connection);
+                    }
+                    Some(ServerEntry::NeedsAuth(detail)) => {
+                        crate::setup::mark_needs_auth(&mut report, detail);
+                    }
+                    Some(ServerEntry::Failed(error)) => {
+                        crate::setup::mark_failed(&mut report, error);
+                    }
+                    None => {}
                 }
                 report
             })

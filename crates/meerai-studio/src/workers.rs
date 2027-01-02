@@ -573,7 +573,7 @@ impl StudioEngine {
             current_version: project.constitution_version,
             proposed_content: proposal.proposed_content,
             diff_lines: proposal.diff_lines,
-            generated_by: proposal.generated_by,
+            generated_by: proposal.generated_by.as_str().to_string(),
         })
     }
 
@@ -627,7 +627,7 @@ impl StudioEngine {
             current_version: project.constitution_version,
             proposed_content: proposal.proposed_content,
             diff_lines: proposal.diff_lines,
-            generated_by: proposal.generated_by,
+            generated_by: proposal.generated_by.as_str().to_string(),
         })
     }
 

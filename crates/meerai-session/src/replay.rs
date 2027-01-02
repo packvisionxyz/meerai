@@ -37,11 +37,17 @@ pub struct ReplaySubagent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuestionResolution {
+    Pending,
+    Answered(Vec<QuestionAnswer>),
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayQuestion {
     pub request_id: String,
     pub questions: Vec<QuestionPrompt>,
-    pub answers: Option<Vec<QuestionAnswer>>,
-    pub resolved: bool,
+    pub state: QuestionResolution,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,8 +161,7 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
                 replay.push(ReplayEntry::Question(ReplayQuestion {
                     request_id: request_id.to_string(),
                     questions: questions.clone(),
-                    answers: None,
-                    resolved: false,
+                    state: QuestionResolution::Pending,
                 }));
             }
             SessionEvent::QuestionAnswered {
@@ -167,8 +172,10 @@ pub fn replay_from_events(events: &[LoggedEvent]) -> Vec<ReplayEntry> {
                 if let Some(ReplayEntry::Question(question)) = replay.iter_mut().rev().find(
                     |entry| matches!(entry, ReplayEntry::Question(q) if q.request_id == request_id),
                 ) {
-                    question.answers = answers.clone();
-                    question.resolved = true;
+                    question.state = match answers {
+                        Some(list) => QuestionResolution::Answered(list.clone()),
+                        None => QuestionResolution::Dismissed,
+                    };
                 }
             }
             _ => {}

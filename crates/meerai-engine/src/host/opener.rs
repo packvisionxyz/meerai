@@ -2628,7 +2628,7 @@ impl SessionOpener for SessionHost {
             .iter()
             .map(|shadow| HostShadowedDefinition {
                 id: shadow.id.clone(),
-                kind: shadow.kind.to_string(),
+                kind: shadow.kind.as_str().to_string(),
                 source: shadow.source.label().to_string(),
                 path: shadow.path.display().to_string(),
                 kept_source: shadow.kept_source.label().to_string(),

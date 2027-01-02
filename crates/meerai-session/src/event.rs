@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use meerai_core::{ApprovalPreview, GrantScope};
+pub use meerai_core::{ApprovalPreview, GrantScope, HookDecision, HookEvent};
 use meerai_core::{ToolCall, ToolObservation};
 
 use crate::ids::{CallId, CheckpointId, CompactionId, RequestId, StepId, TurnId};
@@ -422,8 +422,8 @@ pub enum SessionEvent {
         replaced: SeqRange,
     },
     HookFired {
-        event: String,
-        decision: String,
+        event: HookEvent,
+        decision: HookDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<HookDetail>,
     },

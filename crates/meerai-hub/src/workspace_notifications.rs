@@ -11,45 +11,7 @@ use crate::workspace_config::atomic_write;
 
 pub const WORKSPACE_NOTIFICATIONS_FILE: &str = ".meerai/notifications.jsonc";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceNotificationState {
-    Queued,
-    Running,
-    Parked,
-    Done,
-    Failed,
-    Cancelled,
-    Interrupted,
-}
-
-impl From<HubRunState> for WorkspaceNotificationState {
-    fn from(value: HubRunState) -> Self {
-        match value {
-            HubRunState::Queued => Self::Queued,
-            HubRunState::Running => Self::Running,
-            HubRunState::Parked => Self::Parked,
-            HubRunState::Done => Self::Done,
-            HubRunState::Failed => Self::Failed,
-            HubRunState::Cancelled => Self::Cancelled,
-            HubRunState::Interrupted => Self::Interrupted,
-        }
-    }
-}
-
-impl From<WorkspaceNotificationState> for HubRunState {
-    fn from(value: WorkspaceNotificationState) -> Self {
-        match value {
-            WorkspaceNotificationState::Queued => Self::Queued,
-            WorkspaceNotificationState::Running => Self::Running,
-            WorkspaceNotificationState::Parked => Self::Parked,
-            WorkspaceNotificationState::Done => Self::Done,
-            WorkspaceNotificationState::Failed => Self::Failed,
-            WorkspaceNotificationState::Cancelled => Self::Cancelled,
-            WorkspaceNotificationState::Interrupted => Self::Interrupted,
-        }
-    }
-}
+pub type WorkspaceNotificationState = HubRunState;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceNotificationEntry {
@@ -87,7 +49,7 @@ impl WorkspaceNotificationEntry {
             agent_id: self.agent_id,
             agent_name: self.agent_name,
             run_id: self.run_id,
-            state: self.state.into(),
+            state: self.state,
             est_cost_usd: self.est_cost_usd,
             summary: self.summary,
             created_at_ms: self.created_at_ms,

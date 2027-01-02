@@ -21,6 +21,36 @@ macro_rules! string_enum {
                 }
             }
         }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = anyhow::Error;
+
+            fn from_str(s: &str) -> anyhow::Result<Self> {
+                Self::parse(s)
+            }
+        }
+
+        impl rusqlite::types::FromSql for $name {
+            fn column_result(
+                value: rusqlite::types::ValueRef<'_>,
+            ) -> rusqlite::types::FromSqlResult<Self> {
+                let text = value.as_str()?;
+                Self::parse(text)
+                    .map_err(|err| rusqlite::types::FromSqlError::Other(err.into_boxed_dyn_error()))
+            }
+        }
+
+        impl rusqlite::ToSql for $name {
+            fn to_sql(&self, a: rusqlite::types::Assign<'_>) -> rusqlite::Result<()> {
+                self.as_str().to_sql(a)
+            }
+        }
     };
 }
 
@@ -46,19 +76,20 @@ pub use config::ConfigRepo;
 pub use db::Store;
 pub use hub::{
     HubAgent, HubAgentLifecycle, HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow,
-    HubNotifyMode, HubParkedReason, HubRepo, HubRun, HubRunAgentSummary, HubRunCount, HubRunOrigin,
-    HubRunQuery, HubRunState, HubRunSummary, HubTask, HubTaskPatch, HubTaskStatus,
-    HubThreadSummary, HubToolProfile, HubTrigger, HubTriggerKind, HubTriggerPatch,
-    HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink, IngressAcceptance, IngressOutcome,
-    NewHubAgent, NewHubIngress, NewHubRun, NewHubTask, NewHubTrigger, new_hub_thread_key,
+    HubIngressKind, HubIngressState, HubNotifyMode, HubParkedReason, HubRepo, HubRun,
+    HubRunAgentSummary, HubRunCount, HubRunOrigin, HubRunQuery, HubRunState, HubRunSummary,
+    HubTask, HubTaskPatch, HubTaskStatus, HubThreadSummary, HubToolProfile, HubTrigger,
+    HubTriggerKind, HubTriggerPatch, HubWebhookAuthMode, HubWorkspaceIsolation, HubWorkspaceLink,
+    IngressAcceptance, IngressOutcome, NewHubAgent, NewHubIngress, NewHubRun, NewHubTask,
+    NewHubTrigger, new_hub_thread_key,
 };
 pub use hub_audit::{
     HubAuditActorKind, HubAuditEntry, HubAuditOutcome, HubAuditQuery, HubAuditRepo,
     NewHubAuditEntry,
 };
 pub use hub_connector::{
-    HubConnectorItem, HubConnectorItemKind, HubConnectorItemStatus, HubConnectorState,
-    NewHubConnectorItem,
+    HubConnectorItem, HubConnectorItemKind, HubConnectorItemStatus, HubConnectorResolution,
+    HubConnectorState, NewHubConnectorItem,
 };
 pub use hub_env::{
     HubEnvEntry, HubEnvRequest, HubEnvRequestKind, HubEnvRequestStatus, NewHubEnvEntry,

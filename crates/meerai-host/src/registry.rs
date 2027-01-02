@@ -1138,12 +1138,19 @@ pub fn replay_entry_to_live(
             est_cost_usd: None,
             active_tool: None,
         },
-        ReplayEntry::Question(q) => LiveEntry::Question {
-            id: q.request_id,
-            questions: q.questions,
-            answers: q.answers,
-            resolved: q.resolved,
-        },
+        ReplayEntry::Question(q) => {
+            let (answers, resolved) = match q.state {
+                meerai_session::QuestionResolution::Pending => (None, false),
+                meerai_session::QuestionResolution::Answered(list) => (Some(list), true),
+                meerai_session::QuestionResolution::Dismissed => (None, true),
+            };
+            LiveEntry::Question {
+                id: q.request_id,
+                questions: q.questions,
+                answers,
+                resolved,
+            }
+        }
         ReplayEntry::System { text } => LiveEntry::System {
             id: next_id(),
             text,

@@ -15,8 +15,8 @@ use meerai_session::{
 use tokio::sync::mpsc;
 
 use crate::events::{
-    AcpEvent, AcpPermissionKind, AcpPermissionOption, AcpPermissionRequest, AcpPlanStep,
-    AcpToolCall, AcpToolCallUpdate,
+    AcpEvent, AcpPermissionKind, AcpPermissionOption, AcpPermissionRequest, AcpPlanStatus,
+    AcpPlanStep, AcpStopReason, AcpToolCall, AcpToolCallUpdate, AcpToolStatus,
 };
 use crate::{AcpPreset, AcpSession, AcpStart, connect_with};
 
@@ -183,7 +183,7 @@ async fn run(
                         }
                     },
                     AcpEvent::Finished { stop_reason } => {
-                        apply(&session, &events, state.finished(&stop_reason)).await;
+                        apply(&session, &events, state.finished(stop_reason)).await;
                         if let Some(prompt) = queued.pop_front() {
                             begin(&mut state, &acp, &session, &events, prompt).await;
                         }
@@ -246,12 +246,15 @@ struct AcpTurnState {
     permissions: HashMap<RequestId, PendingPermission>,
 }
 
+struct OpenStreamItem {
+    id: ItemId,
+    content: String,
+}
+
 struct ActiveTurn {
     turn_id: TurnId,
-    text: String,
-    text_item: Option<ItemId>,
-    reasoning: String,
-    reasoning_item: Option<ItemId>,
+    text: Option<OpenStreamItem>,
+    reasoning: Option<OpenStreamItem>,
     calls: HashMap<String, ToolItem>,
 }
 
@@ -344,10 +347,8 @@ impl AcpTurnState {
         let turn_id = TurnId::new();
         self.turn = Some(ActiveTurn {
             turn_id: turn_id.clone(),
-            text: String::new(),
-            text_item: None,
-            reasoning: String::new(),
-            reasoning_item: None,
+            text: None,
+            reasoning: None,
             calls: HashMap::new(),
         });
         let mut emission = TurnEmission::default();
@@ -371,23 +372,22 @@ impl AcpTurnState {
         let Some(turn) = self.turn.as_mut() else {
             return emission;
         };
-        let item_id = match turn.text_item.clone() {
-            Some(id) => id,
-            None => {
-                let id = ItemId::new();
-                turn.text_item = Some(id.clone());
-                emission.events.push(AgentEvent::ItemStarted {
-                    item: SessionItem::AgentMessage {
-                        id: id.clone(),
-                        text: String::new(),
-                    },
-                });
-                id
+        let item = turn.text.get_or_insert_with(|| {
+            let id = ItemId::new();
+            emission.events.push(AgentEvent::ItemStarted {
+                item: SessionItem::AgentMessage {
+                    id: id.clone(),
+                    text: String::new(),
+                },
+            });
+            OpenStreamItem {
+                id,
+                content: String::new(),
             }
-        };
-        turn.text.push_str(chunk);
+        });
+        item.content.push_str(chunk);
         emission.events.push(AgentEvent::ItemDelta {
-            item_id,
+            item_id: item.id.clone(),
             delta: ItemDelta::AgentText(chunk.to_string()),
         });
         emission
@@ -398,23 +398,22 @@ impl AcpTurnState {
         let Some(turn) = self.turn.as_mut() else {
             return emission;
         };
-        let item_id = match turn.reasoning_item.clone() {
-            Some(id) => id,
-            None => {
-                let id = ItemId::new();
-                turn.reasoning_item = Some(id.clone());
-                emission.events.push(AgentEvent::ItemStarted {
-                    item: SessionItem::Reasoning {
-                        id: id.clone(),
-                        summary: String::new(),
-                    },
-                });
-                id
+        let item = turn.reasoning.get_or_insert_with(|| {
+            let id = ItemId::new();
+            emission.events.push(AgentEvent::ItemStarted {
+                item: SessionItem::Reasoning {
+                    id: id.clone(),
+                    summary: String::new(),
+                },
+            });
+            OpenStreamItem {
+                id,
+                content: String::new(),
             }
-        };
-        turn.reasoning.push_str(chunk);
+        });
+        item.content.push_str(chunk);
         emission.events.push(AgentEvent::ItemDelta {
-            item_id,
+            item_id: item.id.clone(),
             delta: ItemDelta::ReasoningSummary(chunk.to_string()),
         });
         emission
@@ -448,7 +447,7 @@ impl AcpTurnState {
                 name: call.title.clone(),
                 args,
                 effect: EffectClass::External,
-                status: item_status(&call.status),
+                status: item_status(call.status),
                 output: None,
             },
         });
@@ -475,7 +474,7 @@ impl AcpTurnState {
                         name: record.name.clone(),
                         args: record.args.clone(),
                         effect: EffectClass::External,
-                        status: item_status(&update.status),
+                        status: item_status(update.status.unwrap_or(AcpToolStatus::Unknown)),
                         output: None,
                     },
                 });
@@ -495,7 +494,7 @@ impl AcpTurnState {
                 name: record.name.clone(),
                 args: record.args.clone(),
                 effect: EffectClass::External,
-                status: item_status(&update.status),
+                status: item_status(update.status.unwrap_or(AcpToolStatus::Unknown)),
                 output: update.output.clone(),
             },
         });
@@ -579,37 +578,38 @@ impl AcpTurnState {
         Some((emission, reply))
     }
 
-    fn finished(&mut self, stop_reason: &str) -> TurnEmission {
+    fn finished(&mut self, stop_reason: AcpStopReason) -> TurnEmission {
         let mut emission = TurnEmission::default();
         let Some(turn) = self.turn.take() else {
             return emission;
         };
-        if let Some(id) = turn.reasoning_item {
+        if let Some(reasoning) = turn.reasoning {
             emission.events.push(AgentEvent::ItemCompleted {
                 item: SessionItem::Reasoning {
-                    id,
-                    summary: turn.reasoning.clone(),
+                    id: reasoning.id,
+                    summary: reasoning.content,
                 },
             });
         }
-        if let Some(id) = turn.text_item {
+        if let Some(text) = turn.text {
+            let content = text.content;
             emission.events.push(AgentEvent::ItemCompleted {
                 item: SessionItem::AgentMessage {
-                    id,
-                    text: turn.text.clone(),
+                    id: text.id,
+                    text: content.clone(),
                 },
             });
-        }
-        if !turn.text.is_empty() {
-            emission.log.push(SessionEvent::AssistantMessage {
-                provider: self.harness(),
-                model: self.effective_log_model(),
-                content: vec![ContentBlock::Text(turn.text)],
-                tool_calls: Vec::new(),
-                call_signatures: Vec::new(),
-                usage: Usage::default(),
-                stream_digest: StreamDigest::default(),
-            });
+            if !content.is_empty() {
+                emission.log.push(SessionEvent::AssistantMessage {
+                    provider: self.harness(),
+                    model: self.effective_log_model(),
+                    content: vec![ContentBlock::Text(content)],
+                    tool_calls: Vec::new(),
+                    call_signatures: Vec::new(),
+                    usage: Usage::default(),
+                    stream_digest: StreamDigest::default(),
+                });
+            }
         }
         let reason = turn_end_reason(stop_reason);
         emission.log.push(SessionEvent::TurnEnded {
@@ -674,20 +674,20 @@ fn find_option(options: &[AcpPermissionOption], kind: AcpPermissionKind) -> Opti
         .map(|option| option.option_id.clone())
 }
 
-fn item_status(status: &str) -> ItemStatus {
+fn item_status(status: AcpToolStatus) -> ItemStatus {
     match status {
-        "pending" => ItemStatus::Proposed,
-        "in_progress" => ItemStatus::InProgress,
-        "completed" => ItemStatus::Succeeded,
-        "failed" => ItemStatus::Failed,
-        _ => ItemStatus::Pending,
+        AcpToolStatus::Pending => ItemStatus::Proposed,
+        AcpToolStatus::InProgress => ItemStatus::InProgress,
+        AcpToolStatus::Completed => ItemStatus::Succeeded,
+        AcpToolStatus::Failed => ItemStatus::Failed,
+        AcpToolStatus::Unknown => ItemStatus::Pending,
     }
 }
 
 fn observation(update: &AcpToolCallUpdate) -> ToolObservation {
     let output = update.output.clone().unwrap_or_default();
-    match update.status.as_str() {
-        "failed" => ToolObservation::error(output),
+    match update.status {
+        Some(AcpToolStatus::Failed) => ToolObservation::error(output),
         _ => ToolObservation::success(output),
     }
 }
@@ -695,28 +695,30 @@ fn observation(update: &AcpToolCallUpdate) -> ToolObservation {
 fn plan_step(step: &AcpPlanStep) -> PlanStep {
     PlanStep {
         text: step.content.clone(),
-        status: plan_status(&step.status),
+        status: plan_status(step.status),
     }
 }
 
-fn plan_status(status: &str) -> PlanStepStatus {
+fn plan_status(status: AcpPlanStatus) -> PlanStepStatus {
     match status {
-        "in_progress" => PlanStepStatus::InProgress,
-        "completed" => PlanStepStatus::Completed,
-        _ => PlanStepStatus::Pending,
+        AcpPlanStatus::InProgress => PlanStepStatus::InProgress,
+        AcpPlanStatus::Completed => PlanStepStatus::Completed,
+        AcpPlanStatus::Pending | AcpPlanStatus::Unknown => PlanStepStatus::Pending,
     }
 }
 
-fn turn_end_reason(stop_reason: &str) -> TurnEndReason {
+fn turn_end_reason(stop_reason: AcpStopReason) -> TurnEndReason {
     match stop_reason {
-        "max_tokens" => TurnEndReason::MaxTokens,
-        "cancelled" => TurnEndReason::Aborted {
+        AcpStopReason::MaxTokens => TurnEndReason::MaxTokens,
+        AcpStopReason::Cancelled => TurnEndReason::Aborted {
             cause: AbortCause::User,
         },
-        "refusal" => TurnEndReason::Failed {
+        AcpStopReason::Refusal => TurnEndReason::Failed {
             error: "agent refused".to_string(),
         },
-        _ => TurnEndReason::Completed,
+        AcpStopReason::EndTurn | AcpStopReason::MaxTurnRequests | AcpStopReason::Unknown => {
+            TurnEndReason::Completed
+        }
     }
 }
 
@@ -788,7 +790,7 @@ mod tests {
         assert_eq!(second.events.len(), 1);
         assert_eq!(text_of(&second.events[0]), Some("!"));
 
-        let done = state.finished("end_turn");
+        let done = state.finished(AcpStopReason::EndTurn);
         assert!(!state.is_active());
         match &done.events[0] {
             AgentEvent::ItemCompleted {

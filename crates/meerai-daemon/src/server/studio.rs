@@ -1774,8 +1774,8 @@ async fn dispatch_post(
                                 .map(|i| DesignAuditIssueDto {
                                     artboard_id: i.artboard_id,
                                     node_id: i.node_id,
-                                    rule: i.rule,
-                                    severity: i.severity,
+                                    rule: i.rule.as_str().to_string(),
+                                    severity: i.severity.as_str().to_string(),
                                     message: i.message,
                                 })
                                 .collect(),
@@ -3362,7 +3362,7 @@ async fn dispatch_post(
                                 .into_iter()
                                 .map(mapper::map_unified_line)
                                 .collect(),
-                            generated_by: prop.generated_by,
+                            generated_by: prop.generated_by.as_str().to_string(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -4811,12 +4811,6 @@ async fn dispatch_put(
                     .await;
                 json_response(StatusCode::OK, &map_worker(worker))
             }
-            Err(err) => studio_err_response(err),
-        };
-    }
-    if let Some((project_id, binary_id)) = extract_project_pair(path, "/binaries/", "") {
-        return match mount.engine.remove_project_binary(project_id, binary_id) {
-            Ok(status) => json_response(StatusCode::OK, &map_binary_status(status)),
             Err(err) => studio_err_response(err),
         };
     }

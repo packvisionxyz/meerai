@@ -142,12 +142,7 @@ fn read_supporting_file(skill: &SkillDefinition, file: &str) -> ToolOutput {
         ));
     }
     if let Some(text) = skill.embedded_files.get(file) {
-        let (text, truncated) = cap(text);
-        let mut out = format!("# {} (skill {})\n\n{}", file, skill.id, text);
-        if truncated {
-            out.push_str("\n... [file truncated]");
-        }
-        return ToolOutput::Text(out);
+        return ToolOutput::Text(format_supporting_file(file, &skill.id, text));
     }
     let path = skill.directory.join(file);
     match fs::symlink_metadata(&path) {
@@ -155,20 +150,22 @@ fn read_supporting_file(skill: &SkillDefinition, file: &str) -> ToolOutput {
             "supporting file '{file}' is a symlink and is not read"
         )),
         Ok(meta) if meta.is_file() => match fs::read_to_string(&path) {
-            Ok(text) => {
-                let (text, truncated) = cap(&text);
-                let mut out = format!("# {} (skill {})\n\n{}", file, skill.id, text);
-                if truncated {
-                    out.push_str("\n... [file truncated]");
-                }
-                ToolOutput::Text(out)
-            }
+            Ok(text) => ToolOutput::Text(format_supporting_file(file, &skill.id, &text)),
             Err(error) => {
                 ToolOutput::Fail(format!("could not read supporting file '{file}': {error}"))
             }
         },
         _ => ToolOutput::Fail(format!("supporting file '{file}' is not a regular file")),
     }
+}
+
+fn format_supporting_file(file: &str, skill_id: &str, text: &str) -> String {
+    let (text, truncated) = cap(text);
+    let mut out = format!("# {file} (skill {skill_id})\n\n{text}");
+    if truncated {
+        out.push_str("\n... [file truncated]");
+    }
+    out
 }
 
 fn cap(text: &str) -> (&str, bool) {

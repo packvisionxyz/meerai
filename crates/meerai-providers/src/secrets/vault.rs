@@ -579,11 +579,21 @@ fn write_entry(
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct VaultMissingWireGuard;
+
+impl std::fmt::Display for VaultMissingWireGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no WireGuard configuration in this profile vault")
+    }
+}
+
+impl std::error::Error for VaultMissingWireGuard {}
+
 impl SecretStore for VaultSecretStore {
     fn read_wireguard_config(&self) -> Result<Zeroizing<Vec<u8>>> {
         self.read(|conn, key| {
-            let missing = "no WireGuard configuration in this profile vault";
-            let key = key.context(missing)?;
+            let key = key.ok_or(VaultMissingWireGuard)?;
             let encoded: String = conn
                 .query_row(
                     "SELECT value FROM meta WHERE key = ?1",
@@ -591,7 +601,7 @@ impl SecretStore for VaultSecretStore {
                     |row| row.get(0),
                 )
                 .optional()?
-                .context(missing)?;
+                .ok_or(VaultMissingWireGuard)?;
             let invalid = "invalid encrypted WireGuard configuration";
             let payload = URL_SAFE_NO_PAD
                 .decode(encoded)

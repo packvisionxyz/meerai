@@ -179,6 +179,22 @@ fn runtime_name(tool: &str) -> String {
     format!("{TOOLSET_NAME}-{tool}")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebTool {
+    Fetch,
+    Search,
+}
+
+impl WebTool {
+    fn from_bare_name(name: &str) -> Option<Self> {
+        match name {
+            "fetch" => Some(Self::Fetch),
+            "search" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+
 fn bare_name(fn_name: &str) -> Option<&str> {
     fn_name.strip_prefix(TOOLSET_NAME)?.strip_prefix('-')
 }
@@ -202,7 +218,9 @@ impl Toolset for WebTools {
     }
 
     fn contain(&self, fn_name: &str) -> bool {
-        bare_name(fn_name).is_some_and(|name| TOOL_NAMES.contains(&name))
+        bare_name(fn_name)
+            .and_then(WebTool::from_bare_name)
+            .is_some()
     }
 
     fn effect_of(&self, _fn_name: &str) -> EffectClass {
@@ -210,30 +228,28 @@ impl Toolset for WebTools {
     }
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        match bare_name(fn_name)? {
-            "fetch" => Some(ToolPermissionSpec {
+        match bare_name(fn_name).and_then(WebTool::from_bare_name)? {
+            WebTool::Fetch => Some(ToolPermissionSpec {
                 action: PermissionAction::WebFetch,
                 resource_arg: Some("url"),
             }),
-            "search" => Some(ToolPermissionSpec {
+            WebTool::Search => Some(ToolPermissionSpec {
                 action: PermissionAction::WebFetch,
                 resource_arg: Some("query"),
             }),
-            _ => None,
         }
     }
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        match bare_name(fn_name)? {
-            "fetch" => {
+        match bare_name(fn_name).and_then(WebTool::from_bare_name)? {
+            WebTool::Fetch => {
                 let parsed: FetchArgs = serde_json::from_str(args).ok()?;
                 fetch::canonical_url(&parsed.url)
             }
-            "search" => {
+            WebTool::Search => {
                 let parsed: SearchArgs = serde_json::from_str(args).ok()?;
                 Some(parsed.query.trim().to_string())
             }
-            _ => None,
         }
     }
 
@@ -242,10 +258,10 @@ impl Toolset for WebTools {
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        match bare_name(fn_name) {
-            Some("fetch") => Ok(self.fetch(parse_args::<FetchArgs>(args)?).await),
-            Some("search") => Ok(self.search(parse_args::<SearchArgs>(args)?).await),
-            _ => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
+        match bare_name(fn_name).and_then(WebTool::from_bare_name) {
+            Some(WebTool::Fetch) => Ok(self.fetch(parse_args::<FetchArgs>(args)?).await),
+            Some(WebTool::Search) => Ok(self.search(parse_args::<SearchArgs>(args)?).await),
+            None => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
         }
     }
 }

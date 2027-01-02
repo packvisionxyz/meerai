@@ -157,6 +157,6 @@ pub(super) fn map_doc_proposal(
             .into_iter()
             .map(super::mapper::map_unified_line)
             .collect(),
-        generated_by: prop.generated_by,
+        generated_by: prop.generated_by.as_str().to_string(),
     }
 }

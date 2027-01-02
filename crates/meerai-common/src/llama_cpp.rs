@@ -10,32 +10,7 @@ pub const DEFAULT_LLAMA_CPP_HOST: &str = "127.0.0.1";
 pub const DEFAULT_LLAMA_CPP_PORT: u16 = 9931;
 pub const DEFAULT_LLAMA_CPP_BASE_URL: &str = "http://127.0.0.1:9931/v1/";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LlamaServerRunState {
-    #[default]
-    Stopped,
-    Starting,
-    RunningManaged,
-    RunningExternal,
-    Failed,
-}
-
-impl LlamaServerRunState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Starting => "starting",
-            Self::RunningManaged => "running_managed",
-            Self::RunningExternal => "running_external",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn is_running(self) -> bool {
-        matches!(self, Self::RunningManaged | Self::RunningExternal)
-    }
-}
+pub use crate::local_models::LocalServerRunState as LlamaServerRunState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -254,24 +229,13 @@ pub fn is_loopback_host(host: &str) -> bool {
 }
 
 pub fn loopback_bind_target(base_url: Option<&str>) -> Result<(String, u16)> {
-    let raw = base_url
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_LLAMA_CPP_BASE_URL);
-    let parsed = url::Url::parse(raw)
-        .map_err(|err| anyhow::anyhow!("Invalid llama.cpp base URL '{raw}': {err}"))?;
-    if parsed.scheme() != "http" {
-        bail!("Managed llama-server requires an http:// loopback base URL");
-    }
-    let Some(host_str) = parsed.host_str() else {
-        bail!("Managed llama-server base URL is missing a host");
-    };
-    if !is_loopback_host(host_str) {
-        bail!("Managed llama-server only binds to loopback hosts (127.0.0.1, localhost, ::1)");
-    }
-    let port = parsed.port().unwrap_or(DEFAULT_LLAMA_CPP_PORT);
-    let host = host_str.trim_matches(|c| c == '[' || c == ']').to_string();
-    Ok((host, port))
+    crate::local_models::loopback_bind_target_for(
+        "llama-server",
+        "llama.cpp",
+        base_url,
+        DEFAULT_LLAMA_CPP_BASE_URL,
+        DEFAULT_LLAMA_CPP_PORT,
+    )
 }
 
 fn parse_section_header(line: &str) -> Option<&str> {

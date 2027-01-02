@@ -20,15 +20,100 @@ use meerai_core::{
 
 use crate::world::{ExecutionWorld, HostWorld};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeTool {
+    ReadFile,
+    InspectVideo,
+    WriteFile,
+    EditFile,
+    ListDir,
+    Grep,
+    Glob,
+    Shell,
+}
+
+impl CodeTool {
+    pub const ALL: [Self; 8] = [
+        Self::ReadFile,
+        Self::InspectVideo,
+        Self::WriteFile,
+        Self::EditFile,
+        Self::ListDir,
+        Self::Grep,
+        Self::Glob,
+        Self::Shell,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadFile => "read_file",
+            Self::InspectVideo => "inspect_video",
+            Self::WriteFile => "write_file",
+            Self::EditFile => "edit_file",
+            Self::ListDir => "list_dir",
+            Self::Grep => "grep",
+            Self::Glob => "glob",
+            Self::Shell => "shell",
+        }
+    }
+
+    pub fn from_bare_name(name: &str) -> Option<Self> {
+        match name {
+            "read_file" => Some(Self::ReadFile),
+            "inspect_video" => Some(Self::InspectVideo),
+            "write_file" => Some(Self::WriteFile),
+            "edit_file" => Some(Self::EditFile),
+            "list_dir" => Some(Self::ListDir),
+            "grep" => Some(Self::Grep),
+            "glob" => Some(Self::Glob),
+            "shell" => Some(Self::Shell),
+            _ => None,
+        }
+    }
+
+    pub const fn effect(self) -> EffectClass {
+        match self {
+            Self::ReadFile | Self::InspectVideo | Self::ListDir | Self::Grep | Self::Glob => {
+                EffectClass::Read
+            }
+            Self::WriteFile | Self::EditFile => EffectClass::Write,
+            Self::Shell => EffectClass::Execute,
+        }
+    }
+
+    pub const fn permission_spec(self) -> ToolPermissionSpec {
+        match self {
+            Self::ReadFile | Self::InspectVideo | Self::ListDir | Self::Grep | Self::Glob => {
+                ToolPermissionSpec {
+                    action: PermissionAction::Read,
+                    resource_arg: Some("path"),
+                }
+            }
+            Self::WriteFile | Self::EditFile => ToolPermissionSpec {
+                action: PermissionAction::Edit,
+                resource_arg: Some("path"),
+            },
+            Self::Shell => ToolPermissionSpec {
+                action: PermissionAction::Shell,
+                resource_arg: Some("command"),
+            },
+        }
+    }
+
+    pub const fn should_spill_output(self) -> bool {
+        !matches!(self, Self::ReadFile | Self::InspectVideo)
+    }
+}
+
 pub const TOOL_NAMES: [&str; 8] = [
-    "read_file",
-    "inspect_video",
-    "write_file",
-    "edit_file",
-    "list_dir",
-    "grep",
-    "glob",
-    "shell",
+    CodeTool::ReadFile.as_str(),
+    CodeTool::InspectVideo.as_str(),
+    CodeTool::WriteFile.as_str(),
+    CodeTool::EditFile.as_str(),
+    CodeTool::ListDir.as_str(),
+    CodeTool::Grep.as_str(),
+    CodeTool::Glob.as_str(),
+    CodeTool::Shell.as_str(),
 ];
 
 const TOOLSET_NAME: &str = "code";
@@ -400,32 +485,15 @@ impl Toolset for CodeTools {
     }
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
-        match bare_name(fn_name).unwrap_or(fn_name) {
-            "read_file" | "inspect_video" | "list_dir" | "grep" | "glob" => EffectClass::Read,
-            "write_file" | "edit_file" => EffectClass::Write,
-            "shell" => EffectClass::Execute,
-            _ => EffectClass::Read,
-        }
+        bare_name(fn_name)
+            .and_then(CodeTool::from_bare_name)
+            .map_or(EffectClass::Read, CodeTool::effect)
     }
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
-        match bare_name(fn_name)? {
-            "read_file" | "inspect_video" | "list_dir" | "grep" | "glob" => {
-                Some(ToolPermissionSpec {
-                    action: PermissionAction::Read,
-                    resource_arg: Some("path"),
-                })
-            }
-            "write_file" | "edit_file" => Some(ToolPermissionSpec {
-                action: PermissionAction::Edit,
-                resource_arg: Some("path"),
-            }),
-            "shell" => Some(ToolPermissionSpec {
-                action: PermissionAction::Shell,
-                resource_arg: Some("command"),
-            }),
-            _ => None,
-        }
+        bare_name(fn_name)
+            .and_then(CodeTool::from_bare_name)
+            .map(CodeTool::permission_spec)
     }
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
@@ -528,7 +596,9 @@ impl Toolset for CodeTools {
     }
 
     fn should_spill_output(&self, fn_name: &str) -> bool {
-        !matches!(bare_name(fn_name), Some("read_file" | "inspect_video"))
+        bare_name(fn_name)
+            .and_then(CodeTool::from_bare_name)
+            .is_none_or(CodeTool::should_spill_output)
     }
 
     fn grant_path_root(&self, root: &std::path::Path) {
@@ -575,23 +645,25 @@ impl CodeTools {
         args: &str,
         unsandboxed: bool,
     ) -> Result<ToolRun, ToolError> {
-        let Some(tool) = bare_name(fn_name) else {
+        let Some(tool_name) = bare_name(fn_name) else {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         };
-        if !self.is_allowed(tool) {
+        if !self.is_allowed(tool_name) {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         }
+        let Some(tool) = CodeTool::from_bare_name(tool_name) else {
+            return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
+        };
 
         match tool {
-            "read_file" => Ok(self.read_file(read_file::parse_read_args(args)?).await),
-            "inspect_video" => Ok(self.inspect_video(parse_args(args)?).await),
-            "write_file" => Ok(self.write_file(parse_args(args)?).await),
-            "edit_file" => Ok(self.edit_file(parse_args(args)?).await),
-            "list_dir" => Ok(self.list_dir(parse_args(args)?).await),
-            "grep" => Ok(self.grep(parse_args(args)?).await),
-            "glob" => Ok(self.glob(parse_args(args)?).await),
-            "shell" => Ok(self.shell(parse_args(args)?, unsandboxed).await),
-            _ => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
+            CodeTool::ReadFile => Ok(self.read_file(read_file::parse_read_args(args)?).await),
+            CodeTool::InspectVideo => Ok(self.inspect_video(parse_args(args)?).await),
+            CodeTool::WriteFile => Ok(self.write_file(parse_args(args)?).await),
+            CodeTool::EditFile => Ok(self.edit_file(parse_args(args)?).await),
+            CodeTool::ListDir => Ok(self.list_dir(parse_args(args)?).await),
+            CodeTool::Grep => Ok(self.grep(parse_args(args)?).await),
+            CodeTool::Glob => Ok(self.glob(parse_args(args)?).await),
+            CodeTool::Shell => Ok(self.shell(parse_args(args)?, unsandboxed).await),
         }
     }
 }

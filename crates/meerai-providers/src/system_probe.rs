@@ -19,7 +19,11 @@ pub async fn probe_system_hardware(
     ollama_base_url: &str,
 ) -> SystemHardwareProfile {
     let root_owned = download_root.map(Path::to_path_buf);
-    let (
+    let snapshot =
+        tokio::task::spawn_blocking(move || collect_hardware_snapshot(root_owned.as_deref()))
+            .await
+            .unwrap_or_default();
+    let HardwareSnapshot {
         os,
         arch,
         cpu_brand,
@@ -29,23 +33,7 @@ pub async fn probe_system_hardware(
         available_ram_bytes,
         gpus,
         free_disk_bytes,
-    ) = tokio::task::spawn_blocking(move || collect_hardware_snapshot(root_owned.as_deref()))
-        .await
-        .unwrap_or_else(|_| {
-            (
-                std::env::consts::OS.to_string(),
-                std::env::consts::ARCH.to_string(),
-                None,
-                std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(1),
-                false,
-                0,
-                None,
-                Vec::new(),
-                None,
-            )
-        });
+    } = snapshot;
 
     let recommended_model_memory_bytes =
         compute_recommended_memory_budget(is_apple_silicon, total_ram_bytes, &gpus);
@@ -151,20 +139,37 @@ fn compute_recommended_memory_budget(
     total_ram_bytes.saturating_mul(60) / 100
 }
 
-#[allow(clippy::type_complexity)]
-fn collect_hardware_snapshot(
-    download_root: Option<&Path>,
-) -> (
-    String,
-    String,
-    Option<String>,
-    usize,
-    bool,
-    u64,
-    Option<u64>,
-    Vec<GpuDeviceInfo>,
-    Option<u64>,
-) {
+struct HardwareSnapshot {
+    os: String,
+    arch: String,
+    cpu_brand: Option<String>,
+    cpu_cores: usize,
+    is_apple_silicon: bool,
+    total_ram_bytes: u64,
+    available_ram_bytes: Option<u64>,
+    gpus: Vec<GpuDeviceInfo>,
+    free_disk_bytes: Option<u64>,
+}
+
+impl Default for HardwareSnapshot {
+    fn default() -> Self {
+        Self {
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            cpu_brand: None,
+            cpu_cores: std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+            is_apple_silicon: false,
+            total_ram_bytes: 0,
+            available_ram_bytes: None,
+            gpus: Vec::new(),
+            free_disk_bytes: None,
+        }
+    }
+}
+
+fn collect_hardware_snapshot(download_root: Option<&Path>) -> HardwareSnapshot {
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
     let cpu_cores = std::thread::available_parallelism()
@@ -176,7 +181,7 @@ fn collect_hardware_snapshot(
         platform_hardware_info(is_apple_silicon);
     let free_disk_bytes = download_root.and_then(probe_free_disk_bytes);
 
-    (
+    HardwareSnapshot {
         os,
         arch,
         cpu_brand,
@@ -186,7 +191,7 @@ fn collect_hardware_snapshot(
         available_ram_bytes,
         gpus,
         free_disk_bytes,
-    )
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -315,15 +315,7 @@ fn clamp_mode(
     if read_only {
         return ApprovalMode::Plan;
     }
-    let rank = |mode: ApprovalMode| match mode {
-        ApprovalMode::Plan => 0,
-        ApprovalMode::Ask => 1,
-        ApprovalMode::Auto => 2,
-    };
-    match requested {
-        Some(requested) if rank(requested) < rank(parent) => requested,
-        _ => parent,
-    }
+    requested.map_or(parent, |mode| mode.clamp_to(parent))
 }
 
 enum ResolvedAgent<'a> {

@@ -543,7 +543,7 @@ fn render_memory_titles(memories: &[ProjectMemory]) -> String {
         out.push_str(&format!(
             "\n- {} [{}] {}{}",
             memory.id,
-            kind_label(memory.kind),
+            memory.kind.as_str(),
             memory.title,
             if memory.pinned { " (pinned)" } else { "" },
         ));
@@ -566,7 +566,7 @@ fn render_memories(memories: &[ProjectMemory]) -> String {
         out.push_str(&format!(
             "\n- {} [{}] {}{}{}\n  {}",
             memory.id,
-            kind_label(memory.kind),
+            memory.kind.as_str(),
             memory.title,
             if memory.pinned { " (pinned)" } else { "" },
             session,
@@ -574,16 +574,6 @@ fn render_memories(memories: &[ProjectMemory]) -> String {
         ));
     }
     out
-}
-
-fn kind_label(kind: ProjectMemoryKind) -> &'static str {
-    match kind {
-        ProjectMemoryKind::Decision => "decision",
-        ProjectMemoryKind::Progress => "progress",
-        ProjectMemoryKind::Fact => "fact",
-        ProjectMemoryKind::Convention => "convention",
-        ProjectMemoryKind::Notice => "notice",
-    }
 }
 
 fn normalize_title(raw: &str) -> String {

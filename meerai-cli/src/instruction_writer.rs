@@ -56,6 +56,36 @@ impl ProviderInstructionWriter {
     }
 }
 
+impl ProviderInstructionWriter {
+    async fn complete_text(
+        &self,
+        provider: String,
+        model: String,
+        system: String,
+        user: String,
+        empty_model_err: &str,
+        empty_reply_err: &str,
+    ) -> Result<String, String> {
+        if model.trim().is_empty() {
+            return Err(empty_model_err.to_string());
+        }
+        let client = self.client(&provider)?;
+        let request = ChatRequest::new(vec![ChatMessage::system(system), ChatMessage::user(user)]);
+        let options =
+            apply_provider_chat_options(&self.runtime, &provider, &ChatOptions::default());
+        let response = client
+            .exec_chat(&model, request, Some(&options))
+            .await
+            .map_err(|err| inference_error(&self.runtime, &provider, err).to_string())?;
+        response
+            .first_text()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+            .ok_or_else(|| empty_reply_err.to_string())
+    }
+}
+
 impl OrchestratorInstructionWriter for ProviderInstructionWriter {
     fn write_instructions<'a>(&'a self, prompt: InstructionPrompt<'a>) -> InstructionFuture<'a> {
         let provider = prompt
@@ -63,33 +93,18 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
             .unwrap_or(&self.default_provider)
             .to_string();
         let model = prompt.model.unwrap_or(&self.default_model).to_string();
-        let system = instruction_system_prompt(prompt.worker_role);
+        let system = instruction_system_prompt(prompt.worker_role).to_string();
         let user = instruction_user_message_for(&prompt);
         Box::pin(async move {
-            if model.trim().is_empty() {
-                return Err(
-                    "no model is configured; choose a provider and model for the orchestrator"
-                        .to_string(),
-                );
-            }
-            let client = match self.client(&provider) {
-                Ok(client) => client,
-                Err(err) => return Err(err),
-            };
-            let request =
-                ChatRequest::new(vec![ChatMessage::system(system), ChatMessage::user(user)]);
-            let options =
-                apply_provider_chat_options(&self.runtime, &provider, &ChatOptions::default());
-            let response = client
-                .exec_chat(&model, request, Some(&options))
-                .await
-                .map_err(|err| inference_error(&self.runtime, &provider, err).to_string())?;
-            let text = response
-                .first_text()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| "the model returned no instructions".to_string())?;
-            Ok(text.to_string())
+            self.complete_text(
+                provider,
+                model,
+                system,
+                user,
+                "no model is configured; choose a provider and model for the orchestrator",
+                "the model returned no instructions",
+            )
+            .await
         })
     }
 
@@ -101,26 +116,15 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
         let model = prompt.model.unwrap_or(&self.default_model).to_string();
         let user = session_summary_user_message(&prompt);
         Box::pin(async move {
-            if model.trim().is_empty() {
-                return Err("no model is configured for session summarization".to_string());
-            }
-            let client = self.client(&provider)?;
-            let request = ChatRequest::new(vec![
-                ChatMessage::system(SESSION_SUMMARY_SYSTEM_PROMPT),
-                ChatMessage::user(user),
-            ]);
-            let options =
-                apply_provider_chat_options(&self.runtime, &provider, &ChatOptions::default());
-            let response = client
-                .exec_chat(&model, request, Some(&options))
-                .await
-                .map_err(|err| inference_error(&self.runtime, &provider, err).to_string())?;
-            let text = response
-                .first_text()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| "the model returned no summary".to_string())?;
-            Ok(text.to_string())
+            self.complete_text(
+                provider,
+                model,
+                SESSION_SUMMARY_SYSTEM_PROMPT.to_string(),
+                user,
+                "no model is configured for session summarization",
+                "the model returned no summary",
+            )
+            .await
         })
     }
 
@@ -132,26 +136,15 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
         let model = prompt.model.unwrap_or(&self.default_model).to_string();
         let user = brain_compact_user_message(&prompt);
         Box::pin(async move {
-            if model.trim().is_empty() {
-                return Err("no model is configured for brain compaction".to_string());
-            }
-            let client = self.client(&provider)?;
-            let request = ChatRequest::new(vec![
-                ChatMessage::system(MEMORY_COMPACT_SYSTEM_PROMPT),
-                ChatMessage::user(user),
-            ]);
-            let options =
-                apply_provider_chat_options(&self.runtime, &provider, &ChatOptions::default());
-            let response = client
-                .exec_chat(&model, request, Some(&options))
-                .await
-                .map_err(|err| inference_error(&self.runtime, &provider, err).to_string())?;
-            let text = response
-                .first_text()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .ok_or_else(|| "the model returned no compacted memories".to_string())?;
-            Ok(text.to_string())
+            self.complete_text(
+                provider,
+                model,
+                MEMORY_COMPACT_SYSTEM_PROMPT.to_string(),
+                user,
+                "no model is configured for brain compaction",
+                "the model returned no compacted memories",
+            )
+            .await
         })
     }
 }

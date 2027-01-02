@@ -5,29 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::Store;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PackSourceKind {
-    Git,
-    Local,
-}
-
-impl PackSourceKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Git => "git",
-            Self::Local => "local",
-        }
-    }
-
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "git" => Ok(Self::Git),
-            "local" => Ok(Self::Local),
-            other => anyhow::bail!("unknown pack source kind: {other}"),
-        }
-    }
-}
+string_enum!(PackSourceKind {
+    Git => "git",
+    Local => "local",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,11 +99,11 @@ impl PackRepo {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
-        self.set_flag(id, "enabled", enabled)
+        self.set_flag(id, PackFlag::Enabled, enabled)
     }
 
     pub fn set_trusted(&self, id: &str, trusted: bool) -> Result<bool> {
-        self.set_flag(id, "trusted", trusted)
+        self.set_flag(id, PackFlag::Trusted, trusted)
     }
 
     pub fn pin(&self, id: &str, rev: &str) -> Result<bool> {
@@ -145,15 +126,14 @@ impl PackRepo {
         })
     }
 
-    fn set_flag(&self, id: &str, column: &str, value: bool) -> Result<bool> {
-        let sql = match column {
-            "enabled" => {
+    fn set_flag(&self, id: &str, flag: PackFlag, value: bool) -> Result<bool> {
+        let sql = match flag {
+            PackFlag::Enabled => {
                 "UPDATE installed_packs SET enabled = ?1, updated_at_ms = ?2 WHERE id = ?3"
             }
-            "trusted" => {
+            PackFlag::Trusted => {
                 "UPDATE installed_packs SET trusted = ?1, updated_at_ms = ?2 WHERE id = ?3"
             }
-            other => anyhow::bail!("unknown pack flag: {other}"),
         };
         let now = i64::try_from(now_millis())?;
         self.store.immediate(|tx| {
@@ -161,6 +141,12 @@ impl PackRepo {
             Ok(updated == 1)
         })
     }
+}
+
+#[derive(Clone, Copy)]
+enum PackFlag {
+    Enabled,
+    Trusted,
 }
 
 fn validate_pack(pack: &InstalledPack) -> Result<()> {

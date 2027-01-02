@@ -123,6 +123,13 @@ pub extern "C" fn meerai_studio_audio_waveform(wav_ptr: *const u8, wav_len: usiz
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioMixBounceOutput {
+    wav_size_bytes: usize,
+    analysis: meerai_studio_core::audio::AudioAnalysisReport,
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn meerai_studio_audio_mix_bounce(daw_ptr: *const u8, daw_len: usize) -> BridgeBuf {
     guard_bridge(|| {
@@ -130,10 +137,10 @@ pub extern "C" fn meerai_studio_audio_mix_bounce(daw_ptr: *const u8, daw_len: us
         let daw = meerai_studio_core::audio::parse_daw_project(&raw).map_err(|e| e.to_string())?;
         let res = meerai_studio_core::audio::bounce_daw_to_wav(&daw, &BTreeMap::new())
             .map_err(|e| e.to_string())?;
-        to_json(&serde_json::json!({
-            "wavSizeBytes": res.wav_bytes.len(),
-            "analysis": res.analysis,
-        }))
+        to_json(&AudioMixBounceOutput {
+            wav_size_bytes: res.wav_bytes.len(),
+            analysis: res.analysis,
+        })
     })
 }
 
@@ -167,6 +174,14 @@ pub extern "C" fn meerai_studio_physics_world_step(
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Scene3dRenderOutput {
+    width: u32,
+    height: u32,
+    byte_len: usize,
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn meerai_studio_scene3d_render(
     spec_ptr: *const u8,
@@ -183,11 +198,11 @@ pub extern "C" fn meerai_studio_scene3d_render(
             width,
             height,
         );
-        to_json(&serde_json::json!({
-            "width": frame.width,
-            "height": frame.height,
-            "byteLen": frame.rgba8.len(),
-        }))
+        to_json(&Scene3dRenderOutput {
+            width: frame.width,
+            height: frame.height,
+            byte_len: frame.rgba8.len(),
+        })
     })
 }
 

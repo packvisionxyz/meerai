@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use meerai_core::env::now_millis;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -6,41 +6,14 @@ use serde::{Deserialize, Serialize};
 use crate::Store;
 use crate::hub::{new_id, normalize_nonempty, normalize_workspace};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubSignalKind {
-    WorkerTransition,
-    PermissionRequest,
-    Stall,
-    HubRestarted,
-    OrchestratorMessage,
-    ProgressCheck,
-}
-
-impl HubSignalKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WorkerTransition => "worker_transition",
-            Self::PermissionRequest => "permission_request",
-            Self::Stall => "stall",
-            Self::HubRestarted => "hub_restarted",
-            Self::OrchestratorMessage => "orchestrator_message",
-            Self::ProgressCheck => "progress_check",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "worker_transition" => Ok(Self::WorkerTransition),
-            "permission_request" => Ok(Self::PermissionRequest),
-            "stall" => Ok(Self::Stall),
-            "hub_restarted" => Ok(Self::HubRestarted),
-            "orchestrator_message" => Ok(Self::OrchestratorMessage),
-            "progress_check" => Ok(Self::ProgressCheck),
-            other => bail!("invalid HubSignalKind: {other}"),
-        }
-    }
-}
+string_enum!(HubSignalKind {
+    WorkerTransition => "worker_transition",
+    PermissionRequest => "permission_request",
+    Stall => "stall",
+    HubRestarted => "hub_restarted",
+    OrchestratorMessage => "orchestrator_message",
+    ProgressCheck => "progress_check",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubSignal {

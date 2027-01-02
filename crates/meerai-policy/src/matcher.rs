@@ -7,16 +7,6 @@ use crate::rule::{ActionSelector, PermissionAction};
 
 pub(crate) const MATCH_ALL: &str = "*";
 
-const ACTIONS: [PermissionAction; 7] = [
-    PermissionAction::Read,
-    PermissionAction::Edit,
-    PermissionAction::Shell,
-    PermissionAction::Subagent,
-    PermissionAction::WebFetch,
-    PermissionAction::ExternalDirectory,
-    PermissionAction::Mcp,
-];
-
 pub(crate) fn is_path_action(action: PermissionAction) -> bool {
     matches!(
         action,
@@ -66,11 +56,18 @@ impl<'a> Candidate<'a> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ResourcePattern {
-    pattern: String,
-    path_glob: Option<GlobMatcher>,
-    basename_glob: Option<GlobMatcher>,
-    text_glob: Option<GlobMatcher>,
+pub(crate) enum PathGlob {
+    FullPath(GlobMatcher),
+    Basename(GlobMatcher),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ResourcePattern {
+    MatchAll,
+    Compiled {
+        path: Option<PathGlob>,
+        text: Option<GlobMatcher>,
+    },
 }
 
 impl ResourcePattern {
@@ -79,20 +76,13 @@ impl ResourcePattern {
         workspace_root: &Path,
         pattern: &str,
     ) -> Result<Self, String> {
-        let mut compiled = Self {
-            pattern: pattern.to_string(),
-            path_glob: None,
-            basename_glob: None,
-            text_glob: None,
-        };
-
         if pattern == MATCH_ALL {
-            return Ok(compiled);
+            return Ok(Self::MatchAll);
         }
 
         let mut needs_path = false;
         let mut needs_text = false;
-        for action in ACTIONS {
+        for action in PermissionAction::ALL {
             if selector.matches(action) {
                 if is_path_action(action) {
                     needs_path = true;
@@ -102,37 +92,40 @@ impl ResourcePattern {
             }
         }
 
-        if needs_path {
+        let path = if needs_path {
             let normalized = normalize_path(workspace_root, pattern);
             if normalized.contains('/') {
-                compiled.path_glob = Some(compile_glob(&normalized, true)?);
+                Some(PathGlob::FullPath(compile_glob(&normalized, true)?))
             } else {
-                compiled.basename_glob = Some(compile_glob(&normalized, true)?);
+                Some(PathGlob::Basename(compile_glob(&normalized, true)?))
             }
-        }
-        if needs_text {
-            compiled.text_glob = Some(compile_glob(pattern, false)?);
-        }
+        } else {
+            None
+        };
+        let text = if needs_text {
+            Some(compile_glob(pattern, false)?)
+        } else {
+            None
+        };
 
-        Ok(compiled)
+        Ok(Self::Compiled { path, text })
     }
 
     pub(crate) fn matches(&self, candidate: &Candidate<'_>) -> bool {
-        if self.pattern == MATCH_ALL {
-            return true;
-        }
-        if is_path_action(candidate.action()) {
-            if let Some(glob) = &self.path_glob {
-                return glob.is_match(candidate.path());
+        match self {
+            Self::MatchAll => true,
+            Self::Compiled { path, text } => {
+                if is_path_action(candidate.action()) {
+                    return match path {
+                        Some(PathGlob::FullPath(glob)) => glob.is_match(candidate.path()),
+                        Some(PathGlob::Basename(glob)) => glob.is_match(candidate.basename()),
+                        None => false,
+                    };
+                }
+                text.as_ref()
+                    .is_some_and(|glob| glob.is_match(candidate.text()))
             }
-            return self
-                .basename_glob
-                .as_ref()
-                .is_some_and(|glob| glob.is_match(candidate.basename()));
         }
-        self.text_glob
-            .as_ref()
-            .is_some_and(|glob| glob.is_match(candidate.text()))
     }
 }
 

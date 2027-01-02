@@ -100,25 +100,30 @@ impl HeadlessApprovalAction {
     }
 }
 
-pub(crate) struct HeadlessExit {
-    pub(crate) code: i32,
-    pub(crate) approval_cancelled: bool,
-    failed: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeadlessExit {
+    Pending,
+    Completed,
+    Failed,
+    ApprovalRequired,
 }
 
 impl HeadlessExit {
     pub(crate) fn new() -> Self {
-        Self {
-            code: 1,
-            approval_cancelled: false,
-            failed: false,
+        Self::Pending
+    }
+
+    pub(crate) fn code(self) -> i32 {
+        match self {
+            Self::Completed => 0,
+            Self::Pending | Self::Failed => 1,
+            Self::ApprovalRequired => EXIT_APPROVAL_REQUIRED,
         }
     }
 
     pub(crate) fn mark_failed(&mut self) {
-        self.failed = true;
-        if !self.approval_cancelled {
-            self.code = 1;
+        if *self != Self::ApprovalRequired {
+            *self = Self::Failed;
         }
     }
 
@@ -129,21 +134,19 @@ impl HeadlessExit {
                 self.mark_failed();
             }
             HeadlessOutcome::ApprovalRequired => {
-                self.code = EXIT_APPROVAL_REQUIRED;
-                self.approval_cancelled = true;
+                *self = Self::ApprovalRequired;
             }
             HeadlessOutcome::Completed => {
-                if !self.approval_cancelled && !self.failed {
-                    self.code = 0;
+                if *self == Self::Pending {
+                    *self = Self::Completed;
                 }
             }
         }
     }
 
     pub(crate) fn reset_after_recovery(&mut self) {
-        self.failed = false;
-        if !self.approval_cancelled {
-            self.code = 1;
+        if *self != Self::ApprovalRequired {
+            *self = Self::Pending;
         }
     }
 }
@@ -440,5 +443,5 @@ pub(crate) async fn run_headless_channels(
         }
     }
 
-    Ok(exit.code)
+    Ok(exit.code())
 }

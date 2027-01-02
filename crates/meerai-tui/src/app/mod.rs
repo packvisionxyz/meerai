@@ -673,64 +673,57 @@ pub enum RunKind {
 pub struct McpServerView {
     pub name: String,
     pub kind: String,
-    pub status: String,
+    pub status: meerai_host::HostMcpStatus,
     pub tools: Vec<String>,
     pub error: Option<String>,
 }
 
 impl McpServerView {
     pub fn is_connected(&self) -> bool {
-        self.status == "connected"
+        self.status == meerai_host::HostMcpStatus::Connected
     }
 
     pub fn is_failed(&self) -> bool {
-        self.status == "failed"
+        self.status == meerai_host::HostMcpStatus::Failed
     }
 
     pub fn needs_trust(&self) -> bool {
-        matches!(self.status.as_str(), "needs trust" | "untrusted")
+        self.status == meerai_host::HostMcpStatus::Untrusted
     }
 
     pub fn needs_auth(&self) -> bool {
-        matches!(self.status.as_str(), "needs auth" | "needs_auth")
+        self.status == meerai_host::HostMcpStatus::NeedsAuth
     }
 
     pub fn is_undeclared(&self) -> bool {
-        self.status == "undeclared"
+        self.status == meerai_host::HostMcpStatus::Undeclared
     }
 
     pub fn is_pending(&self) -> bool {
         matches!(
-            self.status.as_str(),
-            "configured" | "untrusted" | "needs trust"
+            self.status,
+            meerai_host::HostMcpStatus::Configured | meerai_host::HostMcpStatus::Untrusted
         )
     }
 
     pub fn badge(&self) -> &str {
-        if self.status.is_empty() {
-            "unknown"
-        } else {
-            &self.status
-        }
+        self.status.label()
     }
 }
 
 pub(crate) fn ordered_mcp_views(servers: &[McpServerView]) -> Vec<&McpServerView> {
-    servers
-        .iter()
-        .filter(|s| s.is_failed())
-        .chain(servers.iter().filter(|s| s.is_undeclared()))
-        .chain(servers.iter().filter(|s| s.needs_trust()))
-        .chain(servers.iter().filter(|s| s.needs_auth()))
-        .chain(servers.iter().filter(|s| s.is_connected()))
-        .chain(servers.iter().filter(|s| {
-            !s.is_failed()
-                && !s.is_connected()
-                && !s.needs_trust()
-                && !s.needs_auth()
-                && !s.is_undeclared()
-        }))
-        .collect()
+    let mut out: Vec<&McpServerView> = servers.iter().collect();
+    out.sort_by_key(|s| match s.status {
+        meerai_host::HostMcpStatus::Failed => 0,
+        meerai_host::HostMcpStatus::Undeclared => 1,
+        meerai_host::HostMcpStatus::Untrusted => 2,
+        meerai_host::HostMcpStatus::NeedsAuth => 3,
+        meerai_host::HostMcpStatus::Connected => 4,
+        meerai_host::HostMcpStatus::Configured
+        | meerai_host::HostMcpStatus::Disabled
+        | meerai_host::HostMcpStatus::Unsupported => 5,
+    });
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -807,7 +800,7 @@ pub struct SubagentEntry {
     pub agent: String,
     pub status: ToolCallStatus,
     pub model: Option<String>,
-    pub approval_mode: String,
+    pub approval_mode: ApprovalMode,
     pub steps_used: usize,
     pub max_steps: usize,
     pub usage: meerai_session::Usage,
@@ -1773,7 +1766,7 @@ impl AppState {
             .map(|server| McpServerView {
                 name: server.name.clone(),
                 kind: server.kind.clone(),
-                status: server.status.label().to_string(),
+                status: server.status,
                 tools: server.tools.clone(),
                 error: server.detail.clone(),
             })

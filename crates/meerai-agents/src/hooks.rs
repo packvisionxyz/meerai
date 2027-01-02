@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::join_all;
 use meerai_common::hooks::{HookEntry, HookEvent};
+pub use meerai_core::HookDecision;
 use meerai_core::text::floor_char_boundary;
 use meerai_session::{HookDetail, SessionEvent};
 use serde::{Deserialize, Serialize};
@@ -17,38 +18,6 @@ pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 10_000;
 pub use meerai_common::hooks::MAX_HOOK_TIMEOUT_MS;
 pub const MAX_HOOK_OUTPUT_BYTES: usize = 64 * 1024;
 pub const MAX_HOOK_REASON_CHARS: usize = 8 * 1024;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HookDecision {
-    #[default]
-    Pass,
-    Allow,
-    Ask,
-    Deny,
-    Block,
-}
-
-impl HookDecision {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            HookDecision::Pass => "pass",
-            HookDecision::Allow => "allow",
-            HookDecision::Ask => "ask",
-            HookDecision::Deny => "deny",
-            HookDecision::Block => "block",
-        }
-    }
-
-    fn priority(self) -> u8 {
-        match self {
-            HookDecision::Pass => 0,
-            HookDecision::Allow => 1,
-            HookDecision::Ask => 2,
-            HookDecision::Block => 3,
-            HookDecision::Deny => 4,
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookFiring {
@@ -64,8 +33,8 @@ pub struct HookFiring {
 impl HookFiring {
     pub fn into_session_event(self) -> SessionEvent {
         SessionEvent::HookFired {
-            event: self.event.as_str().to_string(),
-            decision: self.decision.as_str().to_string(),
+            event: self.event,
+            decision: self.decision,
             detail: Some(HookDetail {
                 tool: self.tool,
                 reason: self.reason,

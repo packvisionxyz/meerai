@@ -27,3 +27,7 @@ pub fn is_http_unauthorized(detail: &str) -> bool {
         || lower.contains("invalid_token")
         || lower.contains("invalid_grant")
 }
+
+pub fn is_http_auth_error(detail: &str) -> bool {
+    is_http_unauthorized(detail) || detail.contains("403")
+}

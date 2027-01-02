@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use meerai_core::env::now_millis;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -6,68 +6,20 @@ use serde::{Deserialize, Serialize};
 use crate::Store;
 use crate::hub::new_id;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubAuditActorKind {
-    Operator,
-    Orchestrator,
-    Worker,
-    Scheduler,
-    Webhook,
-    System,
-}
+string_enum!(HubAuditActorKind {
+    Operator => "operator",
+    Orchestrator => "orchestrator",
+    Worker => "worker",
+    Scheduler => "scheduler",
+    Webhook => "webhook",
+    System => "system",
+});
 
-impl HubAuditActorKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Orchestrator => "orchestrator",
-            Self::Worker => "worker",
-            Self::Scheduler => "scheduler",
-            Self::Webhook => "webhook",
-            Self::System => "system",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "operator" => Ok(Self::Operator),
-            "orchestrator" => Ok(Self::Orchestrator),
-            "worker" => Ok(Self::Worker),
-            "scheduler" => Ok(Self::Scheduler),
-            "webhook" => Ok(Self::Webhook),
-            "system" => Ok(Self::System),
-            other => bail!("invalid HubAuditActorKind: {other}"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HubAuditOutcome {
-    Allowed,
-    Denied,
-    Failed,
-}
-
-impl HubAuditOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Allowed => "allowed",
-            Self::Denied => "denied",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "allowed" => Ok(Self::Allowed),
-            "denied" => Ok(Self::Denied),
-            "failed" => Ok(Self::Failed),
-            other => bail!("invalid HubAuditOutcome: {other}"),
-        }
-    }
-}
+string_enum!(HubAuditOutcome {
+    Allowed => "allowed",
+    Denied => "denied",
+    Failed => "failed",
+});
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAuditEntry {
@@ -183,31 +135,7 @@ impl HubAuditRepo<'_> {
             "SELECT id, at_ms, workspace, actor_kind, actor_id, action, target_kind, target_id, \
              outcome, detail, source_ip FROM hub_audit WHERE 1 = 1",
         );
-        let mut args: Vec<rusqlite::types::Value> = Vec::new();
-        if let Some(workspace) = query.workspace.as_deref() {
-            sql.push_str(" AND workspace = ?");
-            args.push(workspace.to_string().into());
-        }
-        if let Some(action) = query.action.as_deref() {
-            sql.push_str(" AND action = ?");
-            args.push(action.to_string().into());
-        }
-        if let Some(actor_kind) = query.actor_kind {
-            sql.push_str(" AND actor_kind = ?");
-            args.push(actor_kind.as_str().to_string().into());
-        }
-        if let Some(outcome) = query.outcome {
-            sql.push_str(" AND outcome = ?");
-            args.push(outcome.as_str().to_string().into());
-        }
-        if let Some(since_ms) = query.since_ms {
-            sql.push_str(" AND at_ms >= ?");
-            args.push(i64::try_from(since_ms)?.into());
-        }
-        if let Some(until_ms) = query.until_ms {
-            sql.push_str(" AND at_ms <= ?");
-            args.push(i64::try_from(until_ms)?.into());
-        }
+        let mut args = build_audit_where(query, &mut sql)?;
         sql.push_str(" ORDER BY at_ms DESC, id DESC LIMIT ?");
         args.push(limit.into());
 
@@ -224,31 +152,7 @@ impl HubAuditRepo<'_> {
 
     pub fn count(&self, query: &HubAuditQuery) -> Result<usize> {
         let mut sql = String::from("SELECT COUNT(*) FROM hub_audit WHERE 1 = 1");
-        let mut args: Vec<rusqlite::types::Value> = Vec::new();
-        if let Some(workspace) = query.workspace.as_deref() {
-            sql.push_str(" AND workspace = ?");
-            args.push(workspace.to_string().into());
-        }
-        if let Some(action) = query.action.as_deref() {
-            sql.push_str(" AND action = ?");
-            args.push(action.to_string().into());
-        }
-        if let Some(actor_kind) = query.actor_kind {
-            sql.push_str(" AND actor_kind = ?");
-            args.push(actor_kind.as_str().to_string().into());
-        }
-        if let Some(outcome) = query.outcome {
-            sql.push_str(" AND outcome = ?");
-            args.push(outcome.as_str().to_string().into());
-        }
-        if let Some(since_ms) = query.since_ms {
-            sql.push_str(" AND at_ms >= ?");
-            args.push(i64::try_from(since_ms)?.into());
-        }
-        if let Some(until_ms) = query.until_ms {
-            sql.push_str(" AND at_ms <= ?");
-            args.push(i64::try_from(until_ms)?.into());
-        }
+        let args = build_audit_where(query, &mut sql)?;
         self.store.read(|conn| {
             let count: i64 =
                 conn.query_row(&sql, rusqlite::params_from_iter(args.iter()), |row| {
@@ -275,21 +179,49 @@ impl HubAuditRepo<'_> {
     }
 }
 
+fn build_audit_where(
+    query: &HubAuditQuery,
+    sql: &mut String,
+) -> Result<Vec<rusqlite::types::Value>> {
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(workspace) = query.workspace.as_deref() {
+        sql.push_str(" AND workspace = ?");
+        args.push(workspace.to_string().into());
+    }
+    if let Some(action) = query.action.as_deref() {
+        sql.push_str(" AND action = ?");
+        args.push(action.to_string().into());
+    }
+    if let Some(actor_kind) = query.actor_kind {
+        sql.push_str(" AND actor_kind = ?");
+        args.push(actor_kind.as_str().to_string().into());
+    }
+    if let Some(outcome) = query.outcome {
+        sql.push_str(" AND outcome = ?");
+        args.push(outcome.as_str().to_string().into());
+    }
+    if let Some(since_ms) = query.since_ms {
+        sql.push_str(" AND at_ms >= ?");
+        args.push(i64::try_from(since_ms)?.into());
+    }
+    if let Some(until_ms) = query.until_ms {
+        sql.push_str(" AND at_ms <= ?");
+        args.push(i64::try_from(until_ms)?.into());
+    }
+    Ok(args)
+}
+
 fn audit_row(row: &Row<'_>) -> rusqlite::Result<HubAuditEntry> {
-    let actor_raw: String = row.get(3)?;
-    let outcome_raw: String = row.get(8)?;
     Ok(HubAuditEntry {
         id: row.get(0)?,
         at_ms: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
         workspace: row.get(2)?,
-        actor_kind: HubAuditActorKind::parse(&actor_raw)
-            .map_err(|err| crate::hub::sql_conv_error(3, err))?,
+        actor_kind: row.get(3)?,
         actor_id: row.get(4)?,
         action: row.get(5)?,
         target_kind: row.get(6)?,
         target_id: row.get(7)?,
-        outcome: HubAuditOutcome::parse(&outcome_raw)
-            .map_err(|err| crate::hub::sql_conv_error(8, err))?,
+        outcome: row.get(8)?,
         detail: row.get(9)?,
         source_ip: row.get(10)?,
     })

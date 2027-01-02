@@ -8,32 +8,7 @@ pub const DEFAULT_MLX_PORT: u16 = 11234;
 pub const DEFAULT_MLX_BASE_URL: &str = "http://127.0.0.1:11234/v1/";
 pub const MLX_INSTALL_HINT: &str = "scripts/install-mlx.sh";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MlxServerRunState {
-    #[default]
-    Stopped,
-    Starting,
-    RunningManaged,
-    RunningExternal,
-    Failed,
-}
-
-impl MlxServerRunState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stopped => "stopped",
-            Self::Starting => "starting",
-            Self::RunningManaged => "running_managed",
-            Self::RunningExternal => "running_external",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn is_running(self) -> bool {
-        matches!(self, Self::RunningManaged | Self::RunningExternal)
-    }
-}
+pub use crate::local_models::LocalServerRunState as MlxServerRunState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,24 +157,13 @@ pub struct MlxServerStatus {
 }
 
 pub fn mlx_loopback_bind_target(base_url: Option<&str>) -> Result<(String, u16)> {
-    let raw = base_url
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_MLX_BASE_URL);
-    let parsed = url::Url::parse(raw)
-        .map_err(|err| anyhow::anyhow!("Invalid mlx base URL '{raw}': {err}"))?;
-    if parsed.scheme() != "http" {
-        bail!("Managed mlx-serve requires an http:// loopback base URL");
-    }
-    let Some(host_str) = parsed.host_str() else {
-        bail!("Managed mlx-serve base URL is missing a host");
-    };
-    if !crate::llama_cpp::is_loopback_host(host_str) {
-        bail!("Managed mlx-serve only binds to loopback hosts (127.0.0.1, localhost, ::1)");
-    }
-    let port = parsed.port().unwrap_or(DEFAULT_MLX_PORT);
-    let host = host_str.trim_matches(|c| c == '[' || c == ']').to_string();
-    Ok((host, port))
+    crate::local_models::loopback_bind_target_for(
+        "mlx-serve",
+        "mlx",
+        base_url,
+        DEFAULT_MLX_BASE_URL,
+        DEFAULT_MLX_PORT,
+    )
 }
 
 pub fn validate_mlx_model(raw: &str) -> Result<String> {

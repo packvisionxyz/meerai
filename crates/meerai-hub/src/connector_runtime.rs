@@ -1360,7 +1360,8 @@ impl HubConnectorRuntime {
             }
         };
         if resolved {
-            let _ = hub.resolve_connector_item(short_id, HubConnectorItemStatus::Resolved);
+            let _ = hub
+                .resolve_connector_item(short_id, meerai_store::HubConnectorResolution::Resolved);
             self.clear_dispatch_error(workspace, &manifest.id);
             runner.record_audit(
                 AuditEvent::webhook(ACTION_CONNECTOR_ACTION)
@@ -1432,7 +1433,10 @@ impl HubConnectorRuntime {
                 resolve_question_answers(runner, workspace, session_id, request_id, raw_answers)
                     .await;
             if resolved {
-                let _ = hub.resolve_connector_item(short_id, HubConnectorItemStatus::Resolved);
+                let _ = hub.resolve_connector_item(
+                    short_id,
+                    meerai_store::HubConnectorResolution::Resolved,
+                );
                 runner.record_audit(
                     AuditEvent::webhook(ACTION_CONNECTOR_ACTION)
                         .workspace(workspace.to_string())
@@ -1525,7 +1529,8 @@ impl HubConnectorRuntime {
             HubConnectorItemKind::OrchestratorRun => false,
         };
         if resolved {
-            let _ = hub.resolve_connector_item(short_id, HubConnectorItemStatus::Resolved);
+            let _ = hub
+                .resolve_connector_item(short_id, meerai_store::HubConnectorResolution::Resolved);
             runner.record_audit(
                 AuditEvent::webhook(ACTION_CONNECTOR_ACTION)
                     .workspace(workspace.to_string())
@@ -1709,7 +1714,7 @@ impl HubConnectorRuntime {
         );
         let source_id = format!("{workspace}:{}", manifest.id);
         let acceptance = match hub.accept_ingress(&meerai_store::NewHubIngress {
-            kind: "connector".to_string(),
+            kind: meerai_store::HubIngressKind::Connector,
             source_id,
             event_key: event.event_key.clone(),
             payload_hash,
@@ -2187,7 +2192,7 @@ impl HubConnectorRuntime {
                     {
                         let _ = hub.resolve_connector_item(
                             &item.short_id,
-                            HubConnectorItemStatus::Expired,
+                            meerai_store::HubConnectorResolution::Expired,
                         );
                         continue;
                     }
@@ -2195,7 +2200,7 @@ impl HubConnectorRuntime {
                     else {
                         let _ = hub.resolve_connector_item(
                             &item.short_id,
-                            HubConnectorItemStatus::Expired,
+                            meerai_store::HubConnectorResolution::Expired,
                         );
                         continue;
                     };
@@ -2208,7 +2213,7 @@ impl HubConnectorRuntime {
                     {
                         let _ = hub.resolve_connector_item(
                             &item.short_id,
-                            HubConnectorItemStatus::Resolved,
+                            meerai_store::HubConnectorResolution::Resolved,
                         );
                         self.notify_resolved(
                             &item.workspace.clone(),
@@ -2221,7 +2226,7 @@ impl HubConnectorRuntime {
                     let Some(text) = reply_text.as_deref().filter(|t| !t.trim().is_empty()) else {
                         let _ = hub.resolve_connector_item(
                             &item.short_id,
-                            HubConnectorItemStatus::Resolved,
+                            meerai_store::HubConnectorResolution::Resolved,
                         );
                         self.notify_resolved(
                             &item.workspace.clone(),
@@ -2252,8 +2257,10 @@ impl HubConnectorRuntime {
                     let _ = self
                         .send_outbound(runner, &item.workspace, &manifest, &ctx)
                         .await;
-                    let _ = hub
-                        .resolve_connector_item(&item.short_id, HubConnectorItemStatus::Resolved);
+                    let _ = hub.resolve_connector_item(
+                        &item.short_id,
+                        meerai_store::HubConnectorResolution::Resolved,
+                    );
                 }
             }
             HubRunState::Failed | HubRunState::Cancelled | HubRunState::Interrupted => {
@@ -2262,7 +2269,7 @@ impl HubConnectorRuntime {
                     for item in items {
                         let _ = hub.resolve_connector_item(
                             &item.short_id,
-                            HubConnectorItemStatus::Expired,
+                            meerai_store::HubConnectorResolution::Expired,
                         );
                         by_ws.entry(item.workspace.clone()).or_default().push(item);
                     }

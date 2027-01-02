@@ -24,7 +24,7 @@ impl From<&CommandSpec> for CommandItem {
             insert: spec.insert(),
             description: spec.description(),
             takes_arg: spec.takes_arg,
-            alias_of: spec.alias_of,
+            alias_of: spec.alias_of(),
         }
     }
 }
@@ -60,7 +60,7 @@ pub fn parse_slash_command(input: &str) -> Option<ParsedSlashCommand> {
         .find(|item| item.clients.has_app() && item.name.eq_ignore_ascii_case(&lower));
 
     let (known, canonical) = match spec {
-        Some(item) => (true, Some(item.alias_of.unwrap_or(item.name).to_owned())),
+        Some(item) => (true, Some(item.alias_of().unwrap_or(item.name).to_owned())),
         None => (false, None),
     };
 
@@ -82,7 +82,7 @@ pub fn complete_command(prefix: &str) -> Vec<CommandItem> {
 
     for spec in COMMANDS
         .iter()
-        .filter(|item| item.clients.has_app() && item.alias_of.is_none())
+        .filter(|item| item.clients.has_app() && item.alias_of().is_none())
     {
         if query.is_empty() {
             prefix_matches.push(spec);
@@ -91,7 +91,7 @@ pub fn complete_command(prefix: &str) -> Vec<CommandItem> {
         let name_body = spec.name.strip_prefix('/').unwrap_or(spec.name);
         if name_body.starts_with(query) {
             prefix_matches.push(spec);
-        } else if name_body.contains(query) || spec.desc.to_ascii_lowercase().contains(query) {
+        } else if name_body.contains(query) || spec.desc().to_ascii_lowercase().contains(query) {
             substring_matches.push(spec);
         }
     }

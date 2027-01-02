@@ -362,10 +362,7 @@ impl meerai_core::Toolset for LoopToolset {
     }
 
     fn contain(&self, fn_name: &str) -> bool {
-        matches!(
-            fn_name,
-            LOOP_PLAN | LOOP_ACT | LOOP_OBSERVE | LOOP_ADJUST | LOOP_STATUS
-        )
+        LoopTool::from_name(fn_name).is_some()
     }
 
     fn effect_of(&self, _fn_name: &str) -> EffectClass {
@@ -377,13 +374,35 @@ impl meerai_core::Toolset for LoopToolset {
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        match fn_name {
-            LOOP_PLAN => Ok(self.plan(serde_json::from_str(args)?)),
-            LOOP_ACT => Ok(self.act(serde_json::from_str(args)?)),
-            LOOP_OBSERVE => Ok(self.observe(serde_json::from_str(args)?)),
-            LOOP_ADJUST => Ok(self.adjust(serde_json::from_str(args)?)),
-            LOOP_STATUS => Ok(self.status()),
-            _ => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
+        match LoopTool::from_name(fn_name) {
+            Some(LoopTool::Plan) => Ok(self.plan(serde_json::from_str(args)?)),
+            Some(LoopTool::Act) => Ok(self.act(serde_json::from_str(args)?)),
+            Some(LoopTool::Observe) => Ok(self.observe(serde_json::from_str(args)?)),
+            Some(LoopTool::Adjust) => Ok(self.adjust(serde_json::from_str(args)?)),
+            Some(LoopTool::Status) => Ok(self.status()),
+            None => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoopTool {
+    Plan,
+    Act,
+    Observe,
+    Adjust,
+    Status,
+}
+
+impl LoopTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            LOOP_PLAN => Some(Self::Plan),
+            LOOP_ACT => Some(Self::Act),
+            LOOP_OBSERVE => Some(Self::Observe),
+            LOOP_ADJUST => Some(Self::Adjust),
+            LOOP_STATUS => Some(Self::Status),
+            _ => None,
         }
     }
 }

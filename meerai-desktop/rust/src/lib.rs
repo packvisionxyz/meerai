@@ -78,25 +78,74 @@ fn reserialize<T: serde::de::DeserializeOwned + serde::Serialize>(
     to_json(&value)
 }
 
-pub fn validate_protocol_json(kind: &str, raw_json: &str) -> Result<String, String> {
-    match kind {
-        "snapshot" => reserialize::<SnapshotResponse>(raw_json),
-        "view_event" => reserialize::<ViewEvent>(raw_json),
-        "commands" => reserialize::<CommandsResponse>(raw_json),
-        "health" => reserialize::<HealthResponse>(raw_json),
-        "daemon_status" => reserialize::<DaemonStatusResponse>(raw_json),
-        "hub_workspace" => reserialize::<HubWorkspaceDto>(raw_json),
-        "hub_agent" => reserialize::<HubAgentDto>(raw_json),
-        "hub_worker_types" => reserialize::<WorkerTypesResponse>(raw_json),
-        "hub_run" => reserialize::<HubRunDto>(raw_json),
-        "hub_sse_event" => reserialize::<HubSseEvent>(raw_json),
-        "hub_memory" => reserialize::<HubMemoryDto>(raw_json),
-        "hub_memories" => reserialize::<HubMemoriesResponse>(raw_json),
-        "hub_trigger" => reserialize::<HubTriggerDto>(raw_json),
-        "inbox_item" => reserialize::<InboxItemDto>(raw_json),
-        "providers_response" => reserialize::<ProvidersResponse>(raw_json),
-        other => Err(format!("unknown protocol kind: {other}")),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolKind {
+    Snapshot,
+    ViewEvent,
+    Commands,
+    Health,
+    DaemonStatus,
+    HubWorkspace,
+    HubAgent,
+    HubWorkerTypes,
+    HubRun,
+    HubSseEvent,
+    HubMemory,
+    HubMemories,
+    HubTrigger,
+    InboxItem,
+    ProvidersResponse,
+}
+
+impl std::str::FromStr for ProtocolKind {
+    type Err = String;
+
+    fn from_str(kind: &str) -> Result<Self, Self::Err> {
+        match kind {
+            "snapshot" => Ok(Self::Snapshot),
+            "view_event" => Ok(Self::ViewEvent),
+            "commands" => Ok(Self::Commands),
+            "health" => Ok(Self::Health),
+            "daemon_status" => Ok(Self::DaemonStatus),
+            "hub_workspace" => Ok(Self::HubWorkspace),
+            "hub_agent" => Ok(Self::HubAgent),
+            "hub_worker_types" => Ok(Self::HubWorkerTypes),
+            "hub_run" => Ok(Self::HubRun),
+            "hub_sse_event" => Ok(Self::HubSseEvent),
+            "hub_memory" => Ok(Self::HubMemory),
+            "hub_memories" => Ok(Self::HubMemories),
+            "hub_trigger" => Ok(Self::HubTrigger),
+            "inbox_item" => Ok(Self::InboxItem),
+            "providers_response" => Ok(Self::ProvidersResponse),
+            other => Err(format!("unknown protocol kind: {other}")),
+        }
     }
+}
+
+impl ProtocolKind {
+    pub fn validate_json(self, raw_json: &str) -> Result<String, String> {
+        match self {
+            Self::Snapshot => reserialize::<SnapshotResponse>(raw_json),
+            Self::ViewEvent => reserialize::<ViewEvent>(raw_json),
+            Self::Commands => reserialize::<CommandsResponse>(raw_json),
+            Self::Health => reserialize::<HealthResponse>(raw_json),
+            Self::DaemonStatus => reserialize::<DaemonStatusResponse>(raw_json),
+            Self::HubWorkspace => reserialize::<HubWorkspaceDto>(raw_json),
+            Self::HubAgent => reserialize::<HubAgentDto>(raw_json),
+            Self::HubWorkerTypes => reserialize::<WorkerTypesResponse>(raw_json),
+            Self::HubRun => reserialize::<HubRunDto>(raw_json),
+            Self::HubSseEvent => reserialize::<HubSseEvent>(raw_json),
+            Self::HubMemory => reserialize::<HubMemoryDto>(raw_json),
+            Self::HubMemories => reserialize::<HubMemoriesResponse>(raw_json),
+            Self::HubTrigger => reserialize::<HubTriggerDto>(raw_json),
+            Self::InboxItem => reserialize::<InboxItemDto>(raw_json),
+            Self::ProvidersResponse => reserialize::<ProvidersResponse>(raw_json),
+        }
+    }
+}
+
+pub fn validate_protocol_json(kind: &str, raw_json: &str) -> Result<String, String> {
+    kind.parse::<ProtocolKind>()?.validate_json(raw_json)
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {

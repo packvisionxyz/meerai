@@ -18,6 +18,20 @@ string_enum!(HubConnectorItemStatus {
     Expired => "expired",
 });
 
+string_enum!(HubConnectorResolution {
+    Resolved => "resolved",
+    Expired => "expired",
+});
+
+impl From<HubConnectorResolution> for HubConnectorItemStatus {
+    fn from(resolution: HubConnectorResolution) -> Self {
+        match resolution {
+            HubConnectorResolution::Resolved => Self::Resolved,
+            HubConnectorResolution::Expired => Self::Expired,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubConnectorState {
     pub workspace: String,
@@ -553,11 +567,8 @@ impl HubRepo {
     pub fn resolve_connector_item(
         &self,
         short_id: &str,
-        status: HubConnectorItemStatus,
+        status: HubConnectorResolution,
     ) -> Result<bool> {
-        if status == HubConnectorItemStatus::Pending {
-            bail!("cannot resolve connector item to pending");
-        }
         let ts = i64::try_from(now_millis())?;
         let updated = self.store.immediate(|tx| {
             tx.execute(
@@ -602,11 +613,8 @@ impl HubRepo {
         kind: HubConnectorItemKind,
         session_id: &str,
         request_id: &str,
-        status: HubConnectorItemStatus,
+        status: HubConnectorResolution,
     ) -> Result<usize> {
-        if status == HubConnectorItemStatus::Pending {
-            bail!("cannot resolve connector item to pending");
-        }
         let connector_id = normalize_nonempty(connector_id, "connector id")?;
         let ts = i64::try_from(now_millis())?;
         self.store.immediate(|tx| {
@@ -631,11 +639,8 @@ impl HubRepo {
         &self,
         connector_id: &str,
         permission_request_id: &str,
-        status: HubConnectorItemStatus,
+        status: HubConnectorResolution,
     ) -> Result<usize> {
-        if status == HubConnectorItemStatus::Pending {
-            bail!("cannot resolve connector item to pending");
-        }
         let connector_id = normalize_nonempty(connector_id, "connector id")?;
         let ts = i64::try_from(now_millis())?;
         self.store.immediate(|tx| {
@@ -655,11 +660,8 @@ impl HubRepo {
         kind: HubConnectorItemKind,
         session_id: &str,
         request_id: &str,
-        status: HubConnectorItemStatus,
+        status: HubConnectorResolution,
     ) -> Result<usize> {
-        if status == HubConnectorItemStatus::Pending {
-            bail!("cannot resolve connector item to pending");
-        }
         let workspace = normalize_workspace(workspace)?;
         let ts = i64::try_from(now_millis())?;
         self.store.immediate(|tx| {
@@ -684,11 +686,8 @@ impl HubRepo {
         &self,
         workspace: &str,
         permission_request_id: &str,
-        status: HubConnectorItemStatus,
+        status: HubConnectorResolution,
     ) -> Result<usize> {
-        if status == HubConnectorItemStatus::Pending {
-            bail!("cannot resolve connector item to pending");
-        }
         let workspace = normalize_workspace(workspace)?;
         let ts = i64::try_from(now_millis())?;
         self.store.immediate(|tx| {

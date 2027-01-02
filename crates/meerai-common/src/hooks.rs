@@ -2,38 +2,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+pub use meerai_core::HookEvent;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HookEvent {
-    #[serde(rename = "SessionStart")]
-    SessionStart,
-    #[serde(rename = "UserPromptSubmit")]
-    UserPromptSubmit,
-    #[serde(rename = "PreToolUse")]
-    PreToolUse,
-    #[serde(rename = "PermissionRequest")]
-    PermissionRequest,
-    #[serde(rename = "PostToolUse")]
-    PostToolUse,
-    #[serde(rename = "PostToolUseFailure")]
-    PostToolUseFailure,
-    #[serde(rename = "Stop")]
-    Stop,
-    #[serde(rename = "PreCompact")]
-    PreCompact,
-    #[serde(rename = "PostCompact")]
-    PostCompact,
-    #[serde(rename = "SubagentStart")]
-    SubagentStart,
-    #[serde(rename = "SubagentStop")]
-    SubagentStop,
-    #[serde(rename = "SessionEnd")]
-    SessionEnd,
-    #[serde(rename = "TurnFailed")]
-    TurnFailed,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookEntry {
@@ -49,26 +20,6 @@ pub struct HookEntry {
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_closed: Option<bool>,
-}
-
-impl HookEvent {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            HookEvent::SessionStart => "SessionStart",
-            HookEvent::UserPromptSubmit => "UserPromptSubmit",
-            HookEvent::PreToolUse => "PreToolUse",
-            HookEvent::PermissionRequest => "PermissionRequest",
-            HookEvent::PostToolUse => "PostToolUse",
-            HookEvent::PostToolUseFailure => "PostToolUseFailure",
-            HookEvent::Stop => "Stop",
-            HookEvent::PreCompact => "PreCompact",
-            HookEvent::PostCompact => "PostCompact",
-            HookEvent::SubagentStart => "SubagentStart",
-            HookEvent::SubagentStop => "SubagentStop",
-            HookEvent::SessionEnd => "SessionEnd",
-            HookEvent::TurnFailed => "TurnFailed",
-        }
-    }
 }
 
 const PROJECT_HOOKS_HASH_SEP: &str = "::sha256:";

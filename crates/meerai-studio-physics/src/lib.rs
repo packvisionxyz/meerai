@@ -217,6 +217,18 @@ pub fn simulate_physics_ticks(spec: &PhysicsWorldSpec, ticks: u32, dt: f32) -> P
             }
         })
         .collect();
+    let resolved_joints: Vec<(usize, usize, &PhysicsJointSpec)> = spec
+        .joints
+        .iter()
+        .filter_map(|joint| {
+            let ia = spec.bodies.iter().position(|b| b.id == joint.body_a)?;
+            let ib = spec.bodies.iter().position(|b| b.id == joint.body_b)?;
+            if ia == ib || (inv_masses[ia] == 0.0 && inv_masses[ib] == 0.0) {
+                return None;
+            }
+            Some((ia, ib, joint))
+        })
+        .collect();
     let mut contacts_resolved = 0usize;
 
     for _ in 0..ticks {
@@ -264,16 +276,7 @@ pub fn simulate_physics_ticks(spec: &PhysicsWorldSpec, ticks: u32, dt: f32) -> P
                 }
             }
 
-            for joint in &spec.joints {
-                let Some(ia) = spec.bodies.iter().position(|b| b.id == joint.body_a) else {
-                    continue;
-                };
-                let Some(ib) = spec.bodies.iter().position(|b| b.id == joint.body_b) else {
-                    continue;
-                };
-                if ia == ib || (inv_masses[ia] == 0.0 && inv_masses[ib] == 0.0) {
-                    continue;
-                }
+            for &(ia, ib, joint) in &resolved_joints {
                 solve_joint(&mut states, &inv_masses, ia, ib, joint, sub_dt);
             }
 

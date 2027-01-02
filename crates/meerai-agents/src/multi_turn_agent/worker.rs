@@ -407,7 +407,14 @@ pub fn spawn_worker(
                         {
                             let planned = {
                                 let mut state = state.lock();
-                                meerai_skills::follow_up_turn(&mut state, budget_ended, turn_ok)
+                                let outcome = if budget_ended {
+                                    meerai_skills::TurnEndOutcome::BudgetEnded
+                                } else if turn_ok {
+                                    meerai_skills::TurnEndOutcome::Completed
+                                } else {
+                                    meerai_skills::TurnEndOutcome::Failed
+                                };
+                                meerai_skills::follow_up_turn(&mut state, outcome)
                             };
                             if let Some((turn, prompt)) = planned {
                                 agent.emit_loop_updated(&event_tx).await;

@@ -245,8 +245,8 @@ pub enum AgentEvent {
         message: String,
     },
     HookCompleted {
-        event: String,
-        decision: String,
+        event: meerai_core::HookEvent,
+        decision: meerai_core::HookDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },

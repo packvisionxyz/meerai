@@ -27,42 +27,33 @@ pub enum ScriptLanguage {
     Javascript,
 }
 
+pub type ScriptRuntime = ScriptLanguage;
+
 impl ScriptLanguage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ScriptLanguage::Python => "python",
+            ScriptLanguage::Javascript => "javascript",
+        }
+    }
+
     pub fn runtime(self) -> ScriptRuntime {
-        match self {
-            ScriptLanguage::Python => ScriptRuntime::Python,
-            ScriptLanguage::Javascript => ScriptRuntime::Javascript,
-        }
+        self
     }
 
-    pub fn program(self) -> &'static str {
-        self.runtime().program()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScriptRuntime {
-    Python,
-    Javascript,
-}
-
-impl ScriptRuntime {
     pub fn language(self) -> ScriptLanguage {
-        match self {
-            ScriptRuntime::Python => ScriptLanguage::Python,
-            ScriptRuntime::Javascript => ScriptLanguage::Javascript,
-        }
+        self
     }
 
     pub fn program(self) -> &'static str {
         match self {
-            ScriptRuntime::Python => "python3",
-            ScriptRuntime::Javascript => "node",
+            ScriptLanguage::Python => "python3",
+            ScriptLanguage::Javascript => "node",
         }
     }
 
     pub fn detect() -> Option<Self> {
-        static DETECTED: OnceLock<Option<ScriptRuntime>> = OnceLock::new();
+        static DETECTED: OnceLock<Option<ScriptLanguage>> = OnceLock::new();
         *DETECTED.get_or_init(|| {
             let probe = |program: &str| {
                 std::process::Command::new(program)
@@ -74,9 +65,9 @@ impl ScriptRuntime {
                     .is_ok_and(|status| status.success())
             };
             if probe("python3") {
-                Some(ScriptRuntime::Python)
+                Some(ScriptLanguage::Python)
             } else if probe("node") {
-                Some(ScriptRuntime::Javascript)
+                Some(ScriptLanguage::Javascript)
             } else {
                 None
             }

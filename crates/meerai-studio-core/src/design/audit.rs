@@ -24,12 +24,46 @@ impl WcagTarget {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignAuditRule {
+    LayoutOverflow,
+    TouchTarget,
+    WcagContrast,
+}
+
+impl DesignAuditRule {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LayoutOverflow => "layout_overflow",
+            Self::TouchTarget => "touch_target",
+            Self::WcagContrast => "wcag_contrast",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesignAuditSeverity {
+    Warning,
+    Error,
+}
+
+impl DesignAuditSeverity {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DesignAuditIssue {
     pub artboard_id: String,
     pub node_id: String,
-    pub rule: String,
-    pub severity: String,
+    pub rule: DesignAuditRule,
+    pub severity: DesignAuditSeverity,
     pub message: String,
 }
 
@@ -54,8 +88,8 @@ pub fn audit_design(
                 issues.push(DesignAuditIssue {
                     artboard_id: layout.artboard_id.clone(),
                     node_id: rect.id.clone(),
-                    rule: "layout_overflow".to_string(),
-                    severity: "warning".to_string(),
+                    rule: DesignAuditRule::LayoutOverflow,
+                    severity: DesignAuditSeverity::Warning,
                     message: format!("node '{}' overflows its parent bounds", rect.id),
                 });
             }
@@ -70,7 +104,9 @@ pub fn audit_design(
     DesignAuditReport {
         design_id: doc.id.clone(),
         wcag_target: target,
-        passed: !issues.iter().any(|i| i.severity == "error"),
+        passed: !issues
+            .iter()
+            .any(|i| i.severity == DesignAuditSeverity::Error),
         issues,
     }
 }
@@ -90,8 +126,8 @@ fn audit_node(
             issues.push(DesignAuditIssue {
                 artboard_id: artboard_id.to_string(),
                 node_id: node.id.clone(),
-                rule: "touch_target".to_string(),
-                severity: "error".to_string(),
+                rule: DesignAuditRule::TouchTarget,
+                severity: DesignAuditSeverity::Error,
                 message: format!(
                     "interactive node '{}' target {:.0}x{:.0} is smaller than 44x44",
                     node.id, w, h
@@ -120,8 +156,8 @@ fn audit_node(
                 issues.push(DesignAuditIssue {
                     artboard_id: artboard_id.to_string(),
                     node_id: node.id.clone(),
-                    rule: "wcag_contrast".to_string(),
-                    severity: "error".to_string(),
+                    rule: DesignAuditRule::WcagContrast,
+                    severity: DesignAuditSeverity::Error,
                     message: format!(
                         "contrast ratio {ratio:.2}:1 is below {min_ratio:.1}:1 target"
                     ),

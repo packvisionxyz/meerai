@@ -7,6 +7,119 @@ use agent_client_protocol::v1::schema::{
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpStopReason {
+    EndTurn,
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
+    Cancelled,
+    Unknown,
+}
+
+impl AcpStopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::MaxTurnRequests => "max_turn_requests",
+            Self::Refusal => "refusal",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpToolKind {
+    Read,
+    Edit,
+    Delete,
+    Move,
+    Search,
+    Execute,
+    Think,
+    Fetch,
+    SwitchMode,
+    Other,
+}
+
+impl AcpToolKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Delete => "delete",
+            Self::Move => "move",
+            Self::Search => "search",
+            Self::Execute => "execute",
+            Self::Think => "think",
+            Self::Fetch => "fetch",
+            Self::SwitchMode => "switch_mode",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpToolStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+    Unknown,
+}
+
+impl AcpToolStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpPlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Unknown,
+}
+
+impl AcpPlanStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpPlanPriority {
+    High,
+    Medium,
+    Low,
+    Unknown,
+}
+
+impl AcpPlanPriority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcpEvent {
     Connected {
@@ -27,7 +140,7 @@ pub enum AcpEvent {
     },
     PermissionRequest(AcpPermissionRequest),
     Finished {
-        stop_reason: String,
+        stop_reason: AcpStopReason,
     },
     Error(String),
 }
@@ -36,8 +149,8 @@ pub enum AcpEvent {
 pub struct AcpToolCall {
     pub id: String,
     pub title: String,
-    pub kind: String,
-    pub status: String,
+    pub kind: AcpToolKind,
+    pub status: AcpToolStatus,
     pub raw_input: Option<String>,
     pub locations: Vec<PathBuf>,
 }
@@ -45,15 +158,15 @@ pub struct AcpToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpToolCallUpdate {
     pub id: String,
-    pub status: String,
+    pub status: Option<AcpToolStatus>,
     pub output: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcpPlanStep {
     pub content: String,
-    pub status: String,
-    pub priority: String,
+    pub status: AcpPlanStatus,
+    pub priority: AcpPlanPriority,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,16 +261,15 @@ pub(crate) fn permission_request(
     }
 }
 
-pub(crate) fn stop_reason(reason: &StopReason) -> String {
+pub(crate) fn stop_reason(reason: &StopReason) -> AcpStopReason {
     match reason {
-        StopReason::EndTurn => "end_turn",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::MaxTurnRequests => "max_turn_requests",
-        StopReason::Refusal => "refusal",
-        StopReason::Cancelled => "cancelled",
-        _ => "unknown",
+        StopReason::EndTurn => AcpStopReason::EndTurn,
+        StopReason::MaxTokens => AcpStopReason::MaxTokens,
+        StopReason::MaxTurnRequests => AcpStopReason::MaxTurnRequests,
+        StopReason::Refusal => AcpStopReason::Refusal,
+        StopReason::Cancelled => AcpStopReason::Cancelled,
+        _ => AcpStopReason::Unknown,
     }
-    .to_string()
 }
 
 fn text_of(content: ContentBlock) -> Option<String> {
@@ -198,7 +310,7 @@ fn tool_call_from_update(update: ToolCallUpdate) -> AcpToolCall {
 fn tool_call_update(update: ToolCallUpdate) -> AcpToolCallUpdate {
     AcpToolCallUpdate {
         id: update.tool_call_id.to_string(),
-        status: update.fields.status.map(tool_status).unwrap_or_default(),
+        status: update.fields.status.map(tool_status),
         output: update
             .fields
             .content
@@ -244,51 +356,47 @@ fn permission_kind(kind: PermissionOptionKind) -> AcpPermissionKind {
     }
 }
 
-fn tool_kind(kind: ToolKind) -> String {
+fn tool_kind(kind: ToolKind) -> AcpToolKind {
     match kind {
-        ToolKind::Read => "read",
-        ToolKind::Edit => "edit",
-        ToolKind::Delete => "delete",
-        ToolKind::Move => "move",
-        ToolKind::Search => "search",
-        ToolKind::Execute => "execute",
-        ToolKind::Think => "think",
-        ToolKind::Fetch => "fetch",
-        ToolKind::SwitchMode => "switch_mode",
-        _ => "other",
+        ToolKind::Read => AcpToolKind::Read,
+        ToolKind::Edit => AcpToolKind::Edit,
+        ToolKind::Delete => AcpToolKind::Delete,
+        ToolKind::Move => AcpToolKind::Move,
+        ToolKind::Search => AcpToolKind::Search,
+        ToolKind::Execute => AcpToolKind::Execute,
+        ToolKind::Think => AcpToolKind::Think,
+        ToolKind::Fetch => AcpToolKind::Fetch,
+        ToolKind::SwitchMode => AcpToolKind::SwitchMode,
+        _ => AcpToolKind::Other,
     }
-    .to_string()
 }
 
-fn tool_status(status: ToolCallStatus) -> String {
+fn tool_status(status: ToolCallStatus) -> AcpToolStatus {
     match status {
-        ToolCallStatus::Pending => "pending",
-        ToolCallStatus::InProgress => "in_progress",
-        ToolCallStatus::Completed => "completed",
-        ToolCallStatus::Failed => "failed",
-        _ => "unknown",
+        ToolCallStatus::Pending => AcpToolStatus::Pending,
+        ToolCallStatus::InProgress => AcpToolStatus::InProgress,
+        ToolCallStatus::Completed => AcpToolStatus::Completed,
+        ToolCallStatus::Failed => AcpToolStatus::Failed,
+        _ => AcpToolStatus::Unknown,
     }
-    .to_string()
 }
 
-fn plan_status(status: &PlanEntryStatus) -> String {
+fn plan_status(status: &PlanEntryStatus) -> AcpPlanStatus {
     match status {
-        PlanEntryStatus::Pending => "pending",
-        PlanEntryStatus::InProgress => "in_progress",
-        PlanEntryStatus::Completed => "completed",
-        _ => "unknown",
+        PlanEntryStatus::Pending => AcpPlanStatus::Pending,
+        PlanEntryStatus::InProgress => AcpPlanStatus::InProgress,
+        PlanEntryStatus::Completed => AcpPlanStatus::Completed,
+        _ => AcpPlanStatus::Unknown,
     }
-    .to_string()
 }
 
-fn plan_priority(priority: &PlanEntryPriority) -> String {
+fn plan_priority(priority: &PlanEntryPriority) -> AcpPlanPriority {
     match priority {
-        PlanEntryPriority::High => "high",
-        PlanEntryPriority::Medium => "medium",
-        PlanEntryPriority::Low => "low",
-        _ => "unknown",
+        PlanEntryPriority::High => AcpPlanPriority::High,
+        PlanEntryPriority::Medium => AcpPlanPriority::Medium,
+        PlanEntryPriority::Low => AcpPlanPriority::Low,
+        _ => AcpPlanPriority::Unknown,
     }
-    .to_string()
 }
 
 #[cfg(test)]

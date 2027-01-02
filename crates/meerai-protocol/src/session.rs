@@ -167,7 +167,11 @@ pub struct SetSamplingRequest {
     pub effort: Option<EffortDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        alias = "clear_temperature",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     pub clear_temperature: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,6 +191,13 @@ pub struct ApplyDefinitionRequest {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompactSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompactReplaceSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
@@ -198,4 +209,23 @@ pub struct CompactReplaceSessionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_summary: Option<String>,
     pub memory_saved: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_sampling_request_accepts_camel_and_snake_clear_temperature() {
+        let camel: SetSamplingRequest =
+            serde_json::from_str(r#"{"clearTemperature":true}"#).unwrap();
+        let snake: SetSamplingRequest =
+            serde_json::from_str(r#"{"clear_temperature":true}"#).unwrap();
+        assert!(camel.clear_temperature);
+        assert!(snake.clear_temperature);
+        assert_eq!(
+            serde_json::to_string(&snake).unwrap(),
+            r#"{"clearTemperature":true}"#
+        );
+    }
 }

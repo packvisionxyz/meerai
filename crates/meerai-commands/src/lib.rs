@@ -53,24 +53,40 @@ impl CommandGroup {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKind {
+    Canonical { desc: &'static str },
+    Alias { target: &'static str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
     pub group: CommandGroup,
     pub name: &'static str,
     pub args: &'static str,
-    pub desc: &'static str,
+    pub kind: CommandKind,
     pub takes_arg: bool,
     pub clients: Clients,
-    /// Names an alias row: the completion palette hides it so aliases never crowd out the
-    /// canonical commands, while help can still show it beside `of`.
-    pub alias_of: Option<&'static str>,
 }
 
 impl CommandSpec {
-    /// Aliases carry no description of their own; help renders them from the canonical row.
     pub fn description(&self) -> String {
-        match self.alias_of {
-            Some(target) => format!("Alias for {target}"),
-            None => self.desc.to_owned(),
+        match self.kind {
+            CommandKind::Alias { target } => format!("Alias for {target}"),
+            CommandKind::Canonical { desc } => desc.to_owned(),
+        }
+    }
+
+    pub fn desc(&self) -> &'static str {
+        match self.kind {
+            CommandKind::Canonical { desc } => desc,
+            CommandKind::Alias { .. } => "",
+        }
+    }
+
+    pub fn alias_of(&self) -> Option<&'static str> {
+        match self.kind {
+            CommandKind::Alias { target } => Some(target),
+            CommandKind::Canonical { .. } => None,
         }
     }
 
@@ -112,10 +128,9 @@ const fn both(
         group,
         name,
         args,
-        desc,
+        kind: CommandKind::Canonical { desc },
         takes_arg,
         clients: Clients::Both,
-        alias_of: None,
     }
 }
 
@@ -130,10 +145,9 @@ const fn both_alias(
         group,
         name,
         args,
-        desc: "",
+        kind: CommandKind::Alias { target: of },
         takes_arg,
         clients: Clients::Both,
-        alias_of: Some(of),
     }
 }
 
@@ -148,10 +162,9 @@ const fn app(
         group,
         name,
         args,
-        desc,
+        kind: CommandKind::Canonical { desc },
         takes_arg,
         clients: Clients::App,
-        alias_of: None,
     }
 }
 
@@ -573,7 +586,7 @@ mod tests {
     #[test]
     fn aliases_share_the_group_of_their_target() {
         for spec in COMMANDS {
-            let Some(target) = spec.alias_of else {
+            let Some(target) = spec.alias_of() else {
                 continue;
             };
             let canonical = COMMANDS

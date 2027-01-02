@@ -192,10 +192,7 @@ async fn start(
                 }
                 Err(error) => {
                     let msg = error.to_string();
-                    if msg.contains("401")
-                        || msg.contains("403")
-                        || msg.to_ascii_lowercase().contains("unauthorized")
-                    {
+                    if crate::error::is_http_auth_error(&msg) {
                         return Err(McpError::AuthRequired(format!(
                             "connect {} over http: {msg}",
                             server.name

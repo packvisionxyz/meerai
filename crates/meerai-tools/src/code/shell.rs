@@ -199,16 +199,8 @@ fn looks_like_sandbox_denial(stderr: &str, succeeded: bool) -> bool {
             .any(|token| contains_ascii_word(&lowered, token))
 }
 
-fn mark_sandbox_denial(mut run: ToolRun) -> ToolRun {
-    run.observation.hint = Some(meerai_core::SANDBOX_DENIED_HINT.to_string());
-    match &mut run.output {
-        ToolOutput::Text(text) | ToolOutput::Fail(text) => {
-            text.push_str("\nHint: ");
-            text.push_str(meerai_core::SANDBOX_DENIED_HINT);
-        }
-        ToolOutput::Stop(_) => {}
-    }
-    run
+fn mark_sandbox_denial(run: ToolRun) -> ToolRun {
+    append_network_hint(run, meerai_core::SANDBOX_DENIED_HINT.to_string())
 }
 
 pub(crate) fn apply_network_hints(

@@ -462,6 +462,24 @@ fn format_diagnostic(path: &str, diag: &Diagnostic) -> String {
     format!("{path}:{line}:{col}: {severity}{source}: {}", diag.message)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LspTool {
+    GoToDefinition,
+    FindReferences,
+    GetDiagnostics,
+}
+
+impl LspTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            TOOL_GO_TO_DEFINITION => Some(Self::GoToDefinition),
+            TOOL_FIND_REFERENCES => Some(Self::FindReferences),
+            TOOL_GET_DIAGNOSTICS => Some(Self::GetDiagnostics),
+            _ => None,
+        }
+    }
+}
+
 #[async_trait]
 impl Toolset for LspToolset {
     fn name(&self) -> String {
@@ -491,10 +509,7 @@ impl Toolset for LspToolset {
     }
 
     fn contain(&self, fn_name: &str) -> bool {
-        matches!(
-            fn_name,
-            TOOL_GO_TO_DEFINITION | TOOL_FIND_REFERENCES | TOOL_GET_DIAGNOSTICS
-        )
+        LspTool::from_name(fn_name).is_some()
     }
 
     fn effect_of(&self, _fn_name: &str) -> EffectClass {
@@ -509,20 +524,19 @@ impl Toolset for LspToolset {
     }
 
     fn permission_resource(&self, fn_name: &str, args: &str) -> Option<String> {
-        match fn_name {
-            TOOL_GO_TO_DEFINITION => parse_args::<GoToDefinitionArgs>(args)
+        match LspTool::from_name(fn_name)? {
+            LspTool::GoToDefinition => parse_args::<GoToDefinitionArgs>(args)
                 .ok()
                 .map(|a| a.path)
                 .or_else(|| alias_field(args, &["path", "file", "file_path"])),
-            TOOL_FIND_REFERENCES => parse_args::<FindReferencesArgs>(args)
+            LspTool::FindReferences => parse_args::<FindReferencesArgs>(args)
                 .ok()
                 .map(|a| a.path)
                 .or_else(|| alias_field(args, &["path", "file", "file_path"])),
-            TOOL_GET_DIAGNOSTICS => parse_args::<GetDiagnosticsArgs>(args)
+            LspTool::GetDiagnostics => parse_args::<GetDiagnosticsArgs>(args)
                 .ok()
                 .map(|a| a.path)
                 .or_else(|| alias_field(args, &["path"])),
-            _ => None,
         }
     }
 
@@ -551,11 +565,11 @@ impl Toolset for LspToolset {
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
-        match fn_name {
-            TOOL_GO_TO_DEFINITION => Ok(self.go_to_definition(parse_args(args)?).await),
-            TOOL_FIND_REFERENCES => Ok(self.find_references(parse_args(args)?).await),
-            TOOL_GET_DIAGNOSTICS => Ok(self.get_diagnostics(parse_args(args)?).await),
-            _ => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
+        match LspTool::from_name(fn_name) {
+            Some(LspTool::GoToDefinition) => Ok(self.go_to_definition(parse_args(args)?).await),
+            Some(LspTool::FindReferences) => Ok(self.find_references(parse_args(args)?).await),
+            Some(LspTool::GetDiagnostics) => Ok(self.get_diagnostics(parse_args(args)?).await),
+            None => Err(ToolError::InvalidFunctionName(fn_name.to_string())),
         }
     }
 }

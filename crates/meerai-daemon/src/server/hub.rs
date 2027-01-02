@@ -2187,18 +2187,16 @@ async fn dispatch_hub_delete(
     not_found()
 }
 
-fn check_worker_session_guard(
-    req: &Request<Incoming>,
-    runner: &HubRunner,
-    method: &Method,
-    path: &str,
-) -> Option<Response<RespBody>> {
-    let is_restricted = if *method == Method::GET {
+fn is_worker_restricted_request(method: &Method, path: &str) -> bool {
+    if *method == Method::GET {
         path == "/api/hub/fs/dirs"
             || path == "/api/hub/workspaces/files"
             || path.starts_with("/api/hub/providers/llama-cpp/")
             || path.starts_with("/api/hub/hf/")
-    } else if *method == Method::POST || *method == Method::DELETE {
+    } else if matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
         path == "/api/hub/workspaces"
             || path.starts_with("/api/hub/workspaces/")
             || path == "/api/hub/agents"
@@ -2216,14 +2214,23 @@ fn check_worker_session_guard(
             || path.starts_with("/api/hub/runs/")
             || path == "/api/hub/tasks"
             || path.starts_with("/api/hub/notifications/")
+            || path.starts_with("/api/hub/defaults/")
             || path.starts_with("/api/hub/providers")
             || path.starts_with("/api/hub/hf/")
             || path == "/api/hub/vault/reset"
             || (*method == Method::DELETE && path.starts_with("/api/hub/tasks/"))
     } else {
         false
-    };
-    if !is_restricted {
+    }
+}
+
+fn check_worker_session_guard(
+    req: &Request<Incoming>,
+    runner: &HubRunner,
+    method: &Method,
+    path: &str,
+) -> Option<Response<RespBody>> {
+    if !is_worker_restricted_request(method, path) {
         return None;
     }
     let sid = req
@@ -2792,5 +2799,26 @@ async fn compact_hub_workspace_memories(
             },
         ),
         Err(err) => hub_err_response(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_guard_blocks_put_and_patch_on_hub_defaults_and_providers() {
+        assert!(is_worker_restricted_request(
+            &Method::PUT,
+            "/api/hub/defaults/model"
+        ));
+        assert!(is_worker_restricted_request(
+            &Method::PATCH,
+            "/api/hub/providers/openai"
+        ));
+        assert!(!is_worker_restricted_request(
+            &Method::GET,
+            "/api/hub/health"
+        ));
     }
 }

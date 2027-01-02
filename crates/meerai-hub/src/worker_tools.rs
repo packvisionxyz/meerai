@@ -227,7 +227,7 @@ impl Toolset for HubWorkerToolset {
                     )
                     .await
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
-                let denied = outcome.status == "denied";
+                let denied = outcome.status == crate::env::HubEnvGetStatus::Denied;
                 let text = serde_json::to_string_pretty(&outcome)
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 if denied {
@@ -258,7 +258,7 @@ impl Toolset for HubWorkerToolset {
                     )
                     .await
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
-                let denied = outcome.status == "denied";
+                let denied = outcome.status == crate::env::HubEnvSetStatus::Denied;
                 let text = serde_json::to_string_pretty(&outcome)
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 if denied {

@@ -120,10 +120,26 @@ pub struct SkillDefinition {
     pub embedded_files: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefinitionKind {
+    Agent,
+    Skill,
+}
+
+impl DefinitionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Skill => "skill",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShadowedDefinition {
     pub id: String,
-    pub kind: &'static str,
+    pub kind: DefinitionKind,
     pub source: DefinitionSource,
     pub path: PathBuf,
     pub kept_source: DefinitionSource,
@@ -286,7 +302,7 @@ fn insert_agent(
     if let Some(kept) = agents.get(&agent.id) {
         catalog.shadows.push(ShadowedDefinition {
             id: agent.id.clone(),
-            kind: "agent",
+            kind: DefinitionKind::Agent,
             source: agent.source.clone(),
             path: agent.path.clone(),
             kept_source: kept.source.clone(),
@@ -312,7 +328,7 @@ fn insert_skill(
     if let Some(kept) = skills.get(&skill.id) {
         catalog.shadows.push(ShadowedDefinition {
             id: skill.id.clone(),
-            kind: "skill",
+            kind: DefinitionKind::Skill,
             source: skill.source.clone(),
             path: skill.path.clone(),
             kept_source: kept.source.clone(),

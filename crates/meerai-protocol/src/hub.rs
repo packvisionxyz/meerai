@@ -1104,11 +1104,7 @@ pub struct RewindSessionRequest {
     pub scope: HubRewindScope,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompactSessionRequest {
-    #[serde(default)]
-    pub focus: Option<String>,
-}
+pub use crate::session::CompactSessionRequest;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SetHubSessionModelRequest {

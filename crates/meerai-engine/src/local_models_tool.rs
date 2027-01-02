@@ -252,29 +252,42 @@ impl LocalModelToolset {
 
     async fn handle_manage_server(&self, args: &str) -> Result<String> {
         #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LocalServerBackend {
+            #[serde(alias = "llama-cpp", alias = "llama")]
+            LlamaCpp,
+            Mlx,
+        }
+        #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+        #[serde(rename_all = "snake_case")]
+        enum LocalServerAction {
+            Start,
+            Restart,
+            Stop,
+            Status,
+        }
+        #[derive(Deserialize)]
         struct Args {
-            backend: String,
-            action: String,
+            backend: LocalServerBackend,
+            action: LocalServerAction,
             #[serde(default)]
             model: Option<String>,
             #[serde(default)]
             mlx_options: Option<MlxServerOptions>,
         }
         let parsed: Args = serde_json::from_str(args)?;
-        let backend = parsed.backend.trim().to_ascii_lowercase();
-        let action = parsed.action.trim().to_ascii_lowercase();
 
-        match backend.as_str() {
-            "llama_cpp" | "llama-cpp" | "llama" => {
+        match parsed.backend {
+            LocalServerBackend::LlamaCpp => {
                 let Some(config_dir) = self.local_models.config_dir.as_deref() else {
                     bail!("no config directory available for llama-cpp models.ini");
                 };
                 let ini_path = models_ini_path_for_dir(config_dir);
                 let base_url = self.base_url_for("llama-cpp", DEFAULT_LLAMA_CPP_BASE_URL);
                 let cache_override = self.llama_cache_override();
-                let status = match action.as_str() {
-                    "start" | "restart" => {
-                        if action == "restart" {
+                let status = match parsed.action {
+                    LocalServerAction::Start | LocalServerAction::Restart => {
+                        if parsed.action == LocalServerAction::Restart {
                             let _ = self
                                 .local_models
                                 .llama_server
@@ -286,25 +299,22 @@ impl LocalModelToolset {
                             .start(&base_url, &ini_path, cache_override.as_deref())
                             .await?
                     }
-                    "stop" => {
+                    LocalServerAction::Stop => {
                         self.local_models
                             .llama_server
                             .stop(&base_url, Some(&ini_path), cache_override.as_deref())
                             .await?
                     }
-                    "status" => {
+                    LocalServerAction::Status => {
                         self.local_models
                             .llama_server
                             .status(&base_url, Some(&ini_path), cache_override.as_deref())
                             .await
                     }
-                    other => bail!(
-                        "unsupported action '{other}' (expected start, restart, stop, status)"
-                    ),
                 };
                 Ok(serde_json::to_string_pretty(&status)?)
             }
-            "mlx" => {
+            LocalServerBackend::Mlx => {
                 let base_url = self.base_url_for("mlx", DEFAULT_MLX_BASE_URL);
                 let dir_override = self.hf_dir_override();
                 let (download_root, _) = resolve_hf_download_root(None, dir_override.as_deref());
@@ -314,9 +324,9 @@ impl LocalModelToolset {
                     Some(opts) => self.save_mlx_options(&opts)?,
                     None => self.mlx_options(),
                 };
-                let status = match action.as_str() {
-                    "start" | "restart" => {
-                        if action == "restart" {
+                let status = match parsed.action {
+                    LocalServerAction::Start | LocalServerAction::Restart => {
+                        if parsed.action == LocalServerAction::Restart {
                             let _ = self
                                 .local_models
                                 .mlx_server
@@ -334,25 +344,21 @@ impl LocalModelToolset {
                             )
                             .await?
                     }
-                    "stop" => {
+                    LocalServerAction::Stop => {
                         self.local_models
                             .mlx_server
                             .stop(&base_url, hf_home.as_deref(), &options)
                             .await?
                     }
-                    "status" => {
+                    LocalServerAction::Status => {
                         self.local_models
                             .mlx_server
                             .status(&base_url, hf_home.as_deref(), &options)
                             .await
                     }
-                    other => bail!(
-                        "unsupported action '{other}' (expected start, restart, stop, status)"
-                    ),
                 };
                 Ok(serde_json::to_string_pretty(&status)?)
             }
-            other => bail!("unsupported backend '{other}' (expected llama_cpp or mlx)"),
         }
     }
 }

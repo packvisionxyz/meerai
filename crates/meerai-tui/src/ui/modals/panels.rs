@@ -505,9 +505,9 @@ pub(super) fn render_panels_modal(
                     ("needs trust", theme::p().warning)
                 } else if server.needs_auth() {
                     ("needs auth", theme::p().warning)
-                } else if server.status == "disabled" {
+                } else if server.status == meerai_host::HostMcpStatus::Disabled {
                     ("disabled", theme::p().faint)
-                } else if server.status == "unsupported" {
+                } else if server.status == meerai_host::HostMcpStatus::Unsupported {
                     ("unsupported", theme::p().warning)
                 } else {
                     (server.badge(), theme::p().faint)

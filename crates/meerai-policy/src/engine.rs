@@ -11,53 +11,9 @@ const DENY_REASON: &str = "denied by permission rule";
 const PLAN_READ_ONLY_REASON: &str = "plan mode is read-only";
 const APPROVAL_TITLE_LIMIT: usize = 200;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ApprovalMode {
-    Plan,
-    #[default]
-    Ask,
-    Auto,
-}
-
-impl ApprovalMode {
-    pub fn parse(raw: &str) -> Option<Self> {
-        parse_approval_mode(raw)
-    }
-
-    pub fn label(self) -> &'static str {
-        approval_mode_label(self)
-    }
-
-    pub fn badge(self) -> &'static str {
-        approval_mode_badge(self)
-    }
-}
-
-pub fn parse_approval_mode(raw: &str) -> Option<ApprovalMode> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "plan" => Some(ApprovalMode::Plan),
-        "ask" => Some(ApprovalMode::Ask),
-        "auto" => Some(ApprovalMode::Auto),
-        _ => None,
-    }
-}
-
-pub fn approval_mode_label(mode: ApprovalMode) -> &'static str {
-    match mode {
-        ApprovalMode::Plan => "plan",
-        ApprovalMode::Ask => "ask",
-        ApprovalMode::Auto => "auto",
-    }
-}
-
-pub fn approval_mode_badge(mode: ApprovalMode) -> &'static str {
-    match mode {
-        ApprovalMode::Plan => "PLAN",
-        ApprovalMode::Ask => "ASK",
-        ApprovalMode::Auto => "AUTO",
-    }
-}
+pub use meerai_core::{
+    ApprovalMode, approval_mode_badge, approval_mode_label, parse_approval_mode,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -869,7 +825,7 @@ pub fn approval_preview_for(check: &PermissionCheck) -> ApprovalPreview {
         detail: format!(
             "tool: {}\neffect: {}\nresource: {}",
             check.tool_name,
-            effect_class_label(check.effect),
+            check.effect.as_str(),
             check.resource
         ),
     }
@@ -885,12 +841,133 @@ fn title_for(check: &PermissionCheck) -> String {
     truncated
 }
 
-fn effect_class_label(effect: EffectClass) -> &'static str {
-    match effect {
-        EffectClass::Read => "read",
-        EffectClass::Write => "write",
-        EffectClass::Execute => "execute",
-        EffectClass::External => "external",
+pub struct PolicyEngineBuilder {
+    mode: ApprovalMode,
+    workspace_root: PathBuf,
+    default_sensitive_rules: bool,
+    extra_roots: Vec<DirPermissionRule>,
+    session_artifact_owner: Option<String>,
+    rules: Vec<PermissionRule>,
+    agent_rules: Vec<PermissionRule>,
+    capability_allows: Vec<PermissionRule>,
+    tool_rules: Vec<ToolPermissionRule>,
+    dir_rules: Vec<DirPermissionRule>,
+}
+
+impl PolicyEngineBuilder {
+    pub fn new(mode: ApprovalMode) -> Self {
+        Self {
+            mode,
+            workspace_root: PathBuf::from("."),
+            default_sensitive_rules: true,
+            extra_roots: Vec::new(),
+            session_artifact_owner: None,
+            rules: Vec::new(),
+            agent_rules: Vec::new(),
+            capability_allows: Vec::new(),
+            tool_rules: Vec::new(),
+            dir_rules: Vec::new(),
+        }
+    }
+
+    pub fn workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = workspace_root.into();
+        self
+    }
+
+    pub fn default_sensitive_rules(mut self, enabled: bool) -> Self {
+        self.default_sensitive_rules = enabled;
+        self
+    }
+
+    pub fn session_artifact_owner(mut self, session_id: impl Into<String>) -> Self {
+        let raw = session_id.into();
+        let trimmed = raw.trim();
+        self.session_artifact_owner = (!trimmed.is_empty()
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\'))
+        .then(|| trimmed.to_string());
+        self
+    }
+
+    pub fn rules(mut self, rules: Vec<PermissionRule>) -> Self {
+        self.rules = rules;
+        self
+    }
+
+    pub fn agent_rules(mut self, rules: Vec<PermissionRule>) -> Self {
+        self.agent_rules = rules;
+        self
+    }
+
+    pub fn capability_allows(mut self, rules: Vec<PermissionRule>) -> Self {
+        self.capability_allows = rules
+            .into_iter()
+            .filter(|rule| rule.effect == Effect::Allow)
+            .collect();
+        self
+    }
+
+    pub fn tool_rules(mut self, rules: Vec<ToolPermissionRule>) -> Self {
+        self.tool_rules = rules;
+        self
+    }
+
+    pub fn dir_rules(mut self, rules: Vec<DirPermissionRule>) -> Self {
+        self.dir_rules = rules;
+        self
+    }
+
+    pub fn extra_roots(mut self, roots: Vec<DirPermissionRule>) -> Self {
+        self.extra_roots = roots;
+        self
+    }
+
+    pub fn extra_read_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra_roots
+            .retain(|entry| entry.level != DirAccessLevel::Read);
+        self.extra_roots
+            .extend(roots.into_iter().map(|path| DirPermissionRule {
+                path,
+                level: DirAccessLevel::Read,
+            }));
+        self
+    }
+
+    pub fn extra_workspace_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.extra_roots
+            .retain(|entry| entry.level != DirAccessLevel::ReadWrite);
+        self.extra_roots
+            .extend(roots.into_iter().map(|path| DirPermissionRule {
+                path,
+                level: DirAccessLevel::ReadWrite,
+            }));
+        self
+    }
+
+    pub fn build(self) -> PolicyEngine {
+        let mut engine = PolicyEngine {
+            mode: self.mode,
+            workspace_root: self.workspace_root,
+            extra_roots: self.extra_roots,
+            session_artifact_owner: self.session_artifact_owner,
+            default_rules: RuleLayer::new(if self.default_sensitive_rules {
+                default_sensitive_rules()
+            } else {
+                Vec::new()
+            }),
+            rules: RuleLayer::new(self.rules),
+            agent_rules: RuleLayer::new(self.agent_rules),
+            capability_allows: RuleLayer::new(self.capability_allows),
+            tool_rules: RuleLayer::new(self.tool_rules),
+            dir_rules: RuleLayer::new(self.dir_rules),
+            grants: RwLock::new(Vec::new()),
+            warnings: RwLock::new(Vec::new()),
+        };
+        engine.recompile();
+        engine
     }
 }
 

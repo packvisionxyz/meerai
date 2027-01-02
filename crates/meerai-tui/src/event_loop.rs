@@ -1937,7 +1937,7 @@ fn apply_mcp_server_views(app: &mut AppState, servers: &[HostMcpServerInfo]) {
         .map(|server| crate::app::McpServerView {
             name: server.name.clone(),
             kind: server.kind.clone(),
-            status: server.status.label().to_string(),
+            status: server.status,
             tools: server.tools.clone(),
             error: server.detail.clone(),
         })
@@ -2070,7 +2070,7 @@ fn live_to_transcript(entry: LiveEntry) -> TranscriptEntry {
             report,
             child_session_id,
             model: None,
-            approval_mode: "ask".to_string(),
+            approval_mode: meerai_policy::ApprovalMode::Ask,
             steps_used: 0,
             max_steps: 0,
             usage: Default::default(),
