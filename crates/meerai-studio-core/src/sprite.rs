@@ -150,13 +150,34 @@ pub fn slice_alpha_islands(width: u32, height: u32, alpha_mask: &[u8]) -> Vec<Sp
     out
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsepriteDirection {
+    #[default]
+    Forward,
+    Reverse,
+    Pingpong,
+    PingpongReverse,
+}
+
+impl AsepriteDirection {
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "reverse" => Self::Reverse,
+            "pingpong" => Self::Pingpong,
+            "pingpong_reverse" => Self::PingpongReverse,
+            _ => Self::Forward,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsepriteFrameTag {
     pub name: String,
     pub from: u32,
     pub to: u32,
     #[serde(default)]
-    pub direction: String,
+    pub direction: AsepriteDirection,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,8 +230,8 @@ pub fn parse_aseprite_json(raw: &str) -> Result<AsepriteSheetSummary, KernelErro
                         direction: tag
                             .get("direction")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("forward")
-                            .to_string(),
+                            .map(AsepriteDirection::parse_lossy)
+                            .unwrap_or_default(),
                     })
                 })
                 .collect()

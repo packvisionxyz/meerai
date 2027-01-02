@@ -9,8 +9,134 @@ use meerai_mcp::{MCP_CONFIG_FILE, WORKSPACE_MCP_CONFIG_FILE, load_workspace_only
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
+pub(crate) const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
 const HUB_TRUSTED_TOOLS_KEY: &str = "hub_trusted_tools";
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex_digest(&digest)
+}
+
+pub(crate) fn hex_digest(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+pub(crate) struct HashTrustStore {
+    key: &'static str,
+}
+
+impl HashTrustStore {
+    pub(crate) const fn new(key: &'static str) -> Self {
+        Self { key }
+    }
+
+    pub(crate) fn is_trusted_multi(
+        &self,
+        store: Option<&meerai_store::Store>,
+        primary_key: &str,
+        fallback_key: Option<&str>,
+        current_hash: &str,
+    ) -> bool {
+        let trusted = store
+            .and_then(|s| {
+                s.config()
+                    .get::<std::collections::BTreeMap<String, String>>(self.key)
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|map| {
+                map.get(primary_key)
+                    .or_else(|| fallback_key.and_then(|fb| map.get(fb)))
+                    .cloned()
+            });
+        trusted.as_deref() == Some(current_hash)
+    }
+
+    pub(crate) fn is_trusted(
+        &self,
+        store: Option<&meerai_store::Store>,
+        entry_key: &str,
+        current_hash: &str,
+    ) -> bool {
+        self.is_trusted_multi(store, entry_key, None, current_hash)
+    }
+
+    pub(crate) fn set(
+        &self,
+        store: &meerai_store::Store,
+        entry_key: String,
+        hash: String,
+    ) -> Result<bool> {
+        let mut map: std::collections::BTreeMap<String, String> =
+            store.config().get(self.key)?.unwrap_or_default();
+        let changed = map.get(&entry_key).map(String::as_str) != Some(hash.as_str());
+        if changed {
+            map.insert(entry_key, hash);
+            store.config().set(self.key, &map)?;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn sync(
+        &self,
+        store: &meerai_store::Store,
+        entry_key: String,
+        hash: Option<String>,
+    ) -> Result<bool> {
+        match hash {
+            Some(digest) => self.set(store, entry_key, digest),
+            None => self.remove(store, &entry_key),
+        }
+    }
+
+    pub(crate) fn remove(&self, store: &meerai_store::Store, entry_key: &str) -> Result<bool> {
+        let mut map: std::collections::BTreeMap<String, String> =
+            store.config().get(self.key)?.unwrap_or_default();
+        let changed = map.remove(entry_key).is_some();
+        if changed {
+            store.config().set(self.key, &map)?;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn remove_with_fallback(
+        &self,
+        store: &meerai_store::Store,
+        primary_key: &str,
+        fallback_key: &str,
+    ) -> Result<bool> {
+        let mut map: std::collections::BTreeMap<String, String> =
+            store.config().get(self.key)?.unwrap_or_default();
+        let mut changed = map.remove(primary_key).is_some();
+        if fallback_key != primary_key {
+            changed |= map.remove(fallback_key).is_some();
+        }
+        if changed {
+            store.config().set(self.key, &map)?;
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn remove_prefix(&self, store: &meerai_store::Store, prefix: &str) -> Result<bool> {
+        let mut map: std::collections::BTreeMap<String, String> =
+            store.config().get(self.key)?.unwrap_or_default();
+        let before = map.len();
+        map.retain(|key, _| !key.starts_with(prefix));
+        let changed = map.len() != before;
+        if changed {
+            store.config().set(self.key, &map)?;
+        }
+        Ok(changed)
+    }
+}
+
+const BLUEPRINTS_TRUST: HashTrustStore = HashTrustStore::new(HUB_BLUEPRINTS_KEY);
+const TOOLS_TRUST: HashTrustStore = HashTrustStore::new(HUB_TRUSTED_TOOLS_KEY);
 
 const WORKSPACE_INSTRUCTIONS: &str = meerai_core::prompt::WORKSPACE_INSTRUCTIONS_SCAFFOLD;
 
@@ -216,15 +342,7 @@ pub fn inspect_workspace(
         None => TrustState::Absent,
         Some(current_hash) => {
             let key = canonical_trust_key(workspace);
-            let trusted = store
-                .and_then(|s| {
-                    s.config()
-                        .get::<std::collections::BTreeMap<String, String>>(HUB_BLUEPRINTS_KEY)
-                        .ok()
-                        .flatten()
-                })
-                .and_then(|map| map.get(&key).or_else(|| map.get(&workspace_str)).cloned());
-            if trusted.as_deref() == Some(current_hash.as_str()) {
+            if BLUEPRINTS_TRUST.is_trusted_multi(store, &key, Some(&workspace_str), &current_hash) {
                 TrustState::Trusted
             } else {
                 TrustState::NeedsTrust
@@ -289,12 +407,7 @@ pub fn workspace_tools_sha256(workspace: &Path) -> Option<String> {
         hasher.update(&bytes);
     }
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Some(out)
+    Some(hex_digest(&digest))
 }
 
 pub(crate) fn canonical_trust_key(workspace: &Path) -> String {
@@ -316,15 +429,7 @@ pub fn workspace_tools_trust_state(
         return TrustState::Absent;
     };
     let ws_key = canonical_trust_key(workspace);
-    let trusted = store
-        .and_then(|s| {
-            s.config()
-                .get::<std::collections::BTreeMap<String, String>>(HUB_TRUSTED_TOOLS_KEY)
-                .ok()
-                .flatten()
-        })
-        .and_then(|map| map.get(&ws_key).cloned());
-    if trusted.as_deref() == Some(current_hash.as_str()) {
+    if TOOLS_TRUST.is_trusted(store, &ws_key, &current_hash) {
         TrustState::Trusted
     } else {
         TrustState::NeedsTrust
@@ -343,24 +448,7 @@ pub fn trust_workspace_tools_in_store(
     store: &meerai_store::Store,
 ) -> Result<bool> {
     let ws_key = canonical_trust_key(workspace);
-    let mut map: std::collections::BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_TOOLS_KEY)?
-        .unwrap_or_default();
-    let changed = match workspace_tools_sha256(workspace) {
-        Some(hash) => {
-            let diff = map.get(&ws_key).map(String::as_str) != Some(hash.as_str());
-            if diff {
-                map.insert(ws_key, hash);
-            }
-            diff
-        }
-        None => map.remove(&ws_key).is_some(),
-    };
-    if changed {
-        store.config().set(HUB_TRUSTED_TOOLS_KEY, &map)?;
-    }
-    Ok(changed)
+    TOOLS_TRUST.sync(store, ws_key, workspace_tools_sha256(workspace))
 }
 
 fn validate_workspace_mcp_files(workspace: &Path) -> Result<()> {
@@ -409,14 +497,7 @@ pub fn trust_workspace_hub_yml_in_store(
         return Ok(false);
     };
     let key = canonical_trust_key(workspace);
-    let mut map: std::collections::BTreeMap<String, String> =
-        store.config().get(HUB_BLUEPRINTS_KEY)?.unwrap_or_default();
-    let changed = map.get(&key).map(String::as_str) != Some(hash.as_str());
-    if changed {
-        map.insert(key, hash);
-        store.config().set(HUB_BLUEPRINTS_KEY, &map)?;
-    }
-    Ok(changed)
+    BLUEPRINTS_TRUST.set(store, key, hash)
 }
 
 pub fn untrust_workspace_mcp_in_store(
@@ -455,15 +536,7 @@ pub fn untrust_workspace_tools_in_store(
     store: &meerai_store::Store,
 ) -> Result<bool> {
     let ws_key = canonical_trust_key(workspace);
-    let mut map: std::collections::BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_TOOLS_KEY)?
-        .unwrap_or_default();
-    let changed = map.remove(&ws_key).is_some();
-    if changed {
-        store.config().set(HUB_TRUSTED_TOOLS_KEY, &map)?;
-    }
-    Ok(changed)
+    TOOLS_TRUST.remove(store, &ws_key)
 }
 
 pub fn untrust_workspace_hub_yml_in_store(
@@ -475,16 +548,7 @@ pub fn untrust_workspace_hub_yml_in_store(
         .to_string_lossy()
         .trim_end_matches(['/', '\\'])
         .to_string();
-    let mut map: std::collections::BTreeMap<String, String> =
-        store.config().get(HUB_BLUEPRINTS_KEY)?.unwrap_or_default();
-    let mut changed = map.remove(&ws_key).is_some();
-    if raw_key != ws_key {
-        changed |= map.remove(&raw_key).is_some();
-    }
-    if changed {
-        store.config().set(HUB_BLUEPRINTS_KEY, &map)?;
-    }
-    Ok(changed)
+    BLUEPRINTS_TRUST.remove_with_fallback(store, &ws_key, &raw_key)
 }
 
 pub fn trust_workspace_mcp(workspace: &Path, config_dir: Option<&Path>) -> Result<bool> {
@@ -522,13 +586,7 @@ pub fn trust_workspace_hooks(workspace: &Path, config_dir: Option<&Path>) -> Res
 
 pub fn file_sha256(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
-    let digest = Sha256::digest(&bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Some(out)
+    Some(sha256_hex(&bytes))
 }
 
 pub fn default_orchestrator_name(workspace: &Path) -> String {

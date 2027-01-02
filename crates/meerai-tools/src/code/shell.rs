@@ -138,18 +138,15 @@ impl CodeTools {
                 blocked_network_hosts,
             }) => {
                 let run = complete(output, MAX_OUTPUT_BYTES, "command");
-                let sandboxed = self.execution_world().is_sandboxed();
-                let succeeded = run.observation.status == ObservationStatus::Success;
-                let run = apply_network_hints(
-                    run,
-                    &effective_network,
-                    &blocked_network_hosts,
-                    sandboxed,
+                let execution = SandboxExecution::from_flags(
+                    self.execution_world().is_sandboxed(),
                     unsandboxed,
                 );
+                let succeeded = run.observation.status == ObservationStatus::Success;
+                let run =
+                    apply_network_hints(run, &effective_network, &blocked_network_hosts, execution);
                 if run.observation.hint.is_none()
-                    && sandboxed
-                    && !unsandboxed
+                    && execution.is_enforced()
                     && !self.require_sandbox()
                     && looks_like_sandbox_denial(&run.observation.stderr, succeeded)
                 {
@@ -203,18 +200,39 @@ fn mark_sandbox_denial(run: ToolRun) -> ToolRun {
     append_network_hint(run, meerai_core::SANDBOX_DENIED_HINT.to_string())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxExecution {
+    Host,
+    Sandboxed,
+    UnsandboxedOverride,
+}
+
+impl SandboxExecution {
+    pub const fn from_flags(sandboxed: bool, unsandboxed: bool) -> Self {
+        if unsandboxed {
+            Self::UnsandboxedOverride
+        } else if sandboxed {
+            Self::Sandboxed
+        } else {
+            Self::Host
+        }
+    }
+
+    pub const fn is_enforced(self) -> bool {
+        matches!(self, Self::Sandboxed)
+    }
+}
+
 pub(crate) fn apply_network_hints(
     run: ToolRun,
     effective_network: &meerai_core::network::NetworkPolicy,
     blocked_network_hosts: &[String],
-    sandboxed: bool,
-    unsandboxed: bool,
+    execution: SandboxExecution,
 ) -> ToolRun {
     let succeeded = run.observation.status == ObservationStatus::Success;
     if !blocked_network_hosts.is_empty() {
         mark_blocked_network_hosts(run, blocked_network_hosts)
-    } else if sandboxed
-        && !unsandboxed
+    } else if execution.is_enforced()
         && effective_network.is_denied()
         && looks_like_network_denial(&run.observation.stdout, &run.observation.stderr, succeeded)
     {

@@ -44,7 +44,7 @@ pub fn models_endpoint(base_url: &str) -> Result<Url> {
         .with_context(|| format!("Failed to build models URL from '{base_url}'"))
 }
 
-pub fn props_endpoint(base_url: &str, model: Option<&str>) -> Result<Url> {
+fn root_relative_endpoint(base_url: &str, suffix: &str) -> Result<Url> {
     let mut parsed =
         Url::parse(base_url.trim()).with_context(|| format!("Invalid base URL '{base_url}'"))?;
     let trimmed_path = parsed.path().trim_end_matches('/');
@@ -53,13 +53,18 @@ pub fn props_endpoint(base_url: &str, model: Option<&str>) -> Result<Url> {
         .unwrap_or(trimmed_path)
         .trim_end_matches('/');
     let target_path = if root_path.is_empty() {
-        "/props".to_string()
+        suffix.to_string()
     } else {
-        format!("{root_path}/props")
+        format!("{root_path}{suffix}")
     };
     parsed.set_path(&target_path);
     parsed.set_query(None);
     parsed.set_fragment(None);
+    Ok(parsed)
+}
+
+pub fn props_endpoint(base_url: &str, model: Option<&str>) -> Result<Url> {
+    let mut parsed = root_relative_endpoint(base_url, "/props")?;
     if let Some(model_id) = model.map(str::trim).filter(|id| !id.is_empty()) {
         parsed.query_pairs_mut().append_pair("model", model_id);
     }
@@ -67,22 +72,7 @@ pub fn props_endpoint(base_url: &str, model: Option<&str>) -> Result<Url> {
 }
 
 pub fn ollama_tags_endpoint(base_url: &str) -> Result<Url> {
-    let mut parsed =
-        Url::parse(base_url.trim()).with_context(|| format!("Invalid base URL '{base_url}'"))?;
-    let trimmed_path = parsed.path().trim_end_matches('/');
-    let root_path = trimmed_path
-        .strip_suffix("/v1")
-        .unwrap_or(trimmed_path)
-        .trim_end_matches('/');
-    let target_path = if root_path.is_empty() {
-        "/api/tags".to_string()
-    } else {
-        format!("{root_path}/api/tags")
-    };
-    parsed.set_path(&target_path);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    Ok(parsed)
+    root_relative_endpoint(base_url, "/api/tags")
 }
 
 fn parse_ctx_from_args(args: &[Value]) -> Option<u64> {

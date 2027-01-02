@@ -176,8 +176,5 @@ impl StudioEngine {
 }
 
 fn new_prefixed_id(prefix: &str) -> Result<String, StudioError> {
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|e| StudioError::Internal(e.to_string()))?;
-    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("{prefix}_{hex}"))
+    crate::ids::new_prefixed_id::<8>(prefix)
 }

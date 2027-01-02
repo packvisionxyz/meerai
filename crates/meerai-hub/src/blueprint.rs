@@ -20,7 +20,7 @@ use crate::profile::{ORCHESTRATOR_DELEGATE_ONLY_TOOLS, is_non_writing_tool_patte
 use crate::schedule::{ScheduleSpec, parse_timezone};
 use crate::workspace_config::atomic_write;
 
-const HUB_BLUEPRINTS_KEY: &str = "hub_trusted_blueprints";
+use crate::discovery::{HUB_BLUEPRINTS_KEY, HashTrustStore};
 const DEFAULT_BLUEPRINT_DEADLINE_SECS: u64 = 1_800;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -488,10 +488,8 @@ pub fn import_workspace_blueprint(
         }
     }
 
-    let mut trusted: BTreeMap<String, String> =
-        store.config().get(HUB_BLUEPRINTS_KEY)?.unwrap_or_default();
-    trusted.insert(canonical.clone(), sha256.clone());
-    store.config().set(HUB_BLUEPRINTS_KEY, &trusted)?;
+    let _ =
+        HashTrustStore::new(HUB_BLUEPRINTS_KEY).set(store, canonical.clone(), sha256.clone())?;
 
     Ok(BlueprintImportResponse {
         workspace: canonical,

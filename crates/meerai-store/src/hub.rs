@@ -35,6 +35,25 @@ string_enum!(HubToolProfile {
     Readonly => "readonly",
 });
 
+impl HubToolProfile {
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Readonly => 0,
+            Self::Support => 1,
+            Self::Content => 2,
+            Self::Full => 3,
+        }
+    }
+
+    pub fn clamp_to(self, ceiling: Self) -> Self {
+        if self.rank() <= ceiling.rank() {
+            self
+        } else {
+            ceiling
+        }
+    }
+}
+
 string_enum!(HubWorkspaceIsolation {
     SharedLock => "shared_lock",
     GitWorktree => "git_worktree",

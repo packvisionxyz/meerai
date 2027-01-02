@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use anyhow::Result;
@@ -210,33 +209,47 @@ pub fn resolve_session_model(
 }
 
 pub fn open_browser(url: &str) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(url);
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]).arg(url);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(url);
-        command
-    };
-    let mut child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    #[cfg(feature = "host")]
+    {
+        meerai_host::open_external_url(url)
+    }
+    #[cfg(not(feature = "host"))]
+    {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "external URL must use http:// or https://",
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = std::process::Command::new("open");
+            command.arg(trimmed);
+            command
+        };
+        #[cfg(target_os = "windows")]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "start", ""]).arg(trimmed);
+            command
+        };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let mut command = {
+            let mut command = std::process::Command::new("xdg-open");
+            command.arg(trimmed);
+            command
+        };
+        let mut child = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
 }
 
 pub struct SessionHost {
@@ -1997,33 +2010,41 @@ impl SessionHost {
             allowed.retain(|id| !settings.disabled_subagents.iter().any(|d| d == id));
             (!allowed.is_empty()).then_some(Some(allowed))
         } else {
-            allowlist_permits_subagent
-                .then(|| {
-                    resolve_subagent_access(
-                        is_hub_worker,
-                        structurally_read_only,
-                        effective_caps.as_ref(),
-                    )
-                })
-                .flatten()
-                .and_then(|allowed_types| {
-                    if settings.disabled_subagents.is_empty() {
-                        return Some(allowed_types);
+            if allowlist_permits_subagent {
+                match resolve_subagent_access(
+                    is_hub_worker,
+                    structurally_read_only,
+                    effective_caps.as_ref(),
+                ) {
+                    SubagentAccess::Denied => None,
+                    SubagentAccess::All => {
+                        if settings.disabled_subagents.is_empty() {
+                            Some(None)
+                        } else {
+                            let filtered: Vec<String> = meerai_agents::builtin_agents()
+                                .iter()
+                                .map(|a| a.id.to_string())
+                                .chain(custom_agents.iter().map(|a| a.id.clone()))
+                                .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                                .collect();
+                            (!filtered.is_empty()).then_some(Some(filtered))
+                        }
                     }
-                    let filtered: Vec<String> = match allowed_types {
-                        Some(list) => list
-                            .into_iter()
-                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                            .collect(),
-                        None => meerai_agents::builtin_agents()
-                            .iter()
-                            .map(|a| a.id.to_string())
-                            .chain(custom_agents.iter().map(|a| a.id.clone()))
-                            .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
-                            .collect(),
-                    };
-                    (!filtered.is_empty()).then_some(Some(filtered))
-                })
+                    SubagentAccess::Allowed(list) => {
+                        if settings.disabled_subagents.is_empty() {
+                            Some(Some(list))
+                        } else {
+                            let filtered: Vec<String> = list
+                                .into_iter()
+                                .filter(|id| !settings.disabled_subagents.iter().any(|d| d == id))
+                                .collect();
+                            (!filtered.is_empty()).then_some(Some(filtered))
+                        }
+                    }
+                }
+            } else {
+                None
+            }
         };
         if let Some(allowed_types) = subagent_access {
             let pricing_runtime = Arc::clone(&self.runtime);
@@ -2219,18 +2240,24 @@ fn mcp_server_allowed(caps: &HubAgentCapabilities, server: &str) -> bool {
     )
 }
 
+enum SubagentAccess {
+    Denied,
+    All,
+    Allowed(Vec<String>),
+}
+
 fn resolve_subagent_access(
     is_hub_worker: bool,
     effective_read_only: bool,
     caps: Option<&HubAgentCapabilities>,
-) -> Option<Option<Vec<String>>> {
+) -> SubagentAccess {
     let grants = caps.map(|c| c.subagents.as_slice()).unwrap_or(&[]);
     if !is_hub_worker {
         if effective_read_only {
-            return None;
+            return SubagentAccess::Denied;
         }
         if grants.is_empty() {
-            return Some(None);
+            return SubagentAccess::All;
         }
         let mut wildcard = false;
         let mut allowed = Vec::new();
@@ -2245,12 +2272,16 @@ fn resolve_subagent_access(
             }
         }
         if wildcard {
-            return Some(None);
+            return SubagentAccess::All;
         }
-        return (!allowed.is_empty()).then_some(Some(allowed));
+        return if allowed.is_empty() {
+            SubagentAccess::Denied
+        } else {
+            SubagentAccess::Allowed(allowed)
+        };
     }
     if grants.is_empty() {
-        return None;
+        return SubagentAccess::Denied;
     }
     let mut wildcard = false;
     let mut allowed = Vec::new();
@@ -2276,16 +2307,20 @@ fn resolve_subagent_access(
     }
     if wildcard {
         if effective_read_only {
-            return Some(Some(vec![
+            return SubagentAccess::Allowed(vec![
                 "explore".into(),
                 "plan".into(),
                 "research".into(),
                 "review".into(),
-            ]));
+            ]);
         }
-        return Some(None);
+        return SubagentAccess::All;
     }
-    (!allowed.is_empty()).then_some(Some(allowed))
+    if allowed.is_empty() {
+        SubagentAccess::Denied
+    } else {
+        SubagentAccess::Allowed(allowed)
+    }
 }
 
 fn acp_tool_granted_by_caps(caps: &HubAgentCapabilities) -> bool {

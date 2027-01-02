@@ -265,14 +265,41 @@ pub fn render_mesh_6_angle_turntable_pngs_with_mode(
     Ok(out)
 }
 
-fn colorway_rgb(colorway: &str) -> [u8; 3] {
-    match colorway.trim().to_ascii_lowercase().as_str() {
-        "obsidian" => [72, 78, 92],
-        "amber" => [226, 162, 72],
-        "emerald" => [68, 196, 134],
-        "cobalt" => [82, 146, 255],
-        _ => [186, 198, 218],
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderColorway {
+    #[default]
+    Slate,
+    Obsidian,
+    Amber,
+    Emerald,
+    Cobalt,
+}
+
+impl RenderColorway {
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "obsidian" => Self::Obsidian,
+            "amber" => Self::Amber,
+            "emerald" => Self::Emerald,
+            "cobalt" => Self::Cobalt,
+            _ => Self::Slate,
+        }
     }
+
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Obsidian => [72, 78, 92],
+            Self::Amber => [226, 162, 72],
+            Self::Emerald => [68, 196, 134],
+            Self::Cobalt => [82, 146, 255],
+            Self::Slate => [186, 198, 218],
+        }
+    }
+}
+
+fn colorway_rgb(colorway: &str) -> [u8; 3] {
+    RenderColorway::parse_lossy(colorway).rgb()
 }
 
 pub fn render_mesh3d_rgba8(

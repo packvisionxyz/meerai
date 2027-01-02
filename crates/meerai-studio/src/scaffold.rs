@@ -956,10 +956,7 @@ pub fn manifest_path(root: &Path) -> PathBuf {
 }
 
 pub fn new_project_id() -> Result<String, StudioError> {
-    let mut bytes = [0u8; 12];
-    getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("stu_{hex}"))
+    crate::ids::new_prefixed_id::<12>("stu")
 }
 
 #[cfg(test)]

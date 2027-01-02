@@ -375,8 +375,10 @@ impl SearchAsCodeToolset {
                     run,
                     &effective_network,
                     &blocked_network_hosts,
-                    self.execution_world.is_sandboxed(),
-                    false,
+                    crate::code::shell::SandboxExecution::from_flags(
+                        self.execution_world.is_sandboxed(),
+                        false,
+                    ),
                 )
             }
             Err(error) => failure_run(format!("cannot start {program}: {error}")),

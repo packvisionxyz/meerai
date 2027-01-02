@@ -143,33 +143,20 @@ impl CostBudget {
 struct RunDeadline {
     limit: Duration,
     active_elapsed: Duration,
-    active_since: Option<Instant>,
-    task: Option<JoinHandle<()>>,
     exceeded: bool,
 }
 
 impl RunDeadline {
-    fn new(limit: Duration, task: Option<JoinHandle<()>>) -> Self {
+    fn new(limit: Duration) -> Self {
         Self {
             limit,
             active_elapsed: Duration::ZERO,
-            active_since: Some(Instant::now()),
-            task,
             exceeded: false,
         }
     }
 
-    fn abort_task(&mut self) {
-        if let Some(handle) = self.task.take() {
-            handle.abort();
-        }
-    }
-
-    fn pause(&mut self) {
-        self.abort_task();
-        if let Some(since) = self.active_since.take() {
-            self.active_elapsed += since.elapsed();
-        }
+    fn pause(&mut self, active_since: Instant) {
+        self.active_elapsed += active_since.elapsed();
     }
 
     fn remaining(&self) -> Duration {
@@ -177,12 +164,122 @@ impl RunDeadline {
     }
 }
 
-#[derive(Default)]
-struct ParkState {
-    parked: bool,
-    notified_reason: Option<HubParkedReason>,
-    pending_inputs: VecDeque<ParkedInput>,
-    wait_requests: HashSet<String>,
+enum RunExecutionPhase {
+    Running {
+        permit: Option<OwnedSemaphorePermit>,
+        write_guard: Option<WriteLockGuard>,
+        active_since: Instant,
+        deadline_task: Option<JoinHandle<()>>,
+    },
+    Parked {
+        notified_reason: Option<HubParkedReason>,
+        pending_inputs: VecDeque<ParkedInput>,
+    },
+}
+
+impl RunExecutionPhase {
+    fn is_parked(&self) -> bool {
+        matches!(self, Self::Parked { .. })
+    }
+
+    fn abort_deadline(&mut self) {
+        if let Self::Running { deadline_task, .. } = self
+            && let Some(handle) = deadline_task.take()
+        {
+            handle.abort();
+        }
+    }
+
+    fn take_write_guard(&mut self) -> Option<WriteLockGuard> {
+        match self {
+            Self::Running { write_guard, .. } => write_guard.take(),
+            Self::Parked { .. } => None,
+        }
+    }
+
+    fn release_resources(&mut self) {
+        self.abort_deadline();
+        if let Self::Running {
+            permit,
+            write_guard,
+            ..
+        } = self
+        {
+            drop(write_guard.take());
+            drop(permit.take());
+        }
+    }
+}
+
+impl Drop for RunExecutionPhase {
+    fn drop(&mut self) {
+        self.abort_deadline();
+    }
+}
+
+pub struct EnqueueRunRequest<'a> {
+    pub agent: &'a HubAgent,
+    pub session_id: SessionId,
+    pub prompt: String,
+    pub display: Option<String>,
+    pub images: Vec<meerai_agents::PromptImage>,
+    pub origin: HubRunOrigin,
+    pub trigger_id: Option<String>,
+    pub task_id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub chain_depth: u32,
+}
+
+impl<'a> EnqueueRunRequest<'a> {
+    pub fn new(
+        agent: &'a HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        origin: HubRunOrigin,
+    ) -> Self {
+        Self {
+            agent,
+            session_id,
+            prompt,
+            display: None,
+            images: Vec::new(),
+            origin,
+            trigger_id: None,
+            task_id: None,
+            parent_run_id: None,
+            chain_depth: 0,
+        }
+    }
+
+    pub fn display(mut self, display: Option<String>) -> Self {
+        self.display = display;
+        self
+    }
+
+    pub fn images(mut self, images: Vec<meerai_agents::PromptImage>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn trigger_id(mut self, trigger_id: Option<String>) -> Self {
+        self.trigger_id = trigger_id;
+        self
+    }
+
+    pub fn task_id(mut self, task_id: Option<String>) -> Self {
+        self.task_id = task_id;
+        self
+    }
+
+    pub fn parent_run_id(mut self, parent_run_id: Option<String>) -> Self {
+        self.parent_run_id = parent_run_id;
+        self
+    }
+
+    pub fn chain_depth(mut self, chain_depth: u32) -> Self {
+        self.chain_depth = chain_depth;
+        self
+    }
 }
 
 struct ActiveRunState {
@@ -196,9 +293,8 @@ struct ActiveRunState {
     workspace_budget: CostBudget,
     live_cost_usd: f64,
     deadline: RunDeadline,
-    park: ParkState,
-    active_permit: Option<OwnedSemaphorePermit>,
-    write_guard: Option<WriteLockGuard>,
+    phase: RunExecutionPhase,
+    wait_requests: HashSet<String>,
     pre_run_checkpoint_id: Option<String>,
     budget_exceeded: Option<String>,
     latest_prompt_tokens: Option<u64>,
@@ -264,7 +360,7 @@ impl SupervisorState {
     fn active_for_agent(&self, agent_id: &str) -> usize {
         self.active
             .values()
-            .filter(|run| run.agent_id == agent_id && !run.park.parked)
+            .filter(|run| run.agent_id == agent_id && !run.phase.is_parked())
             .count()
     }
 }
@@ -348,7 +444,7 @@ impl HubSupervisor {
         }
         if let Ok(mut state) = self.state.lock() {
             for (_, mut active) in state.active.drain() {
-                active.deadline.abort_task();
+                active.phase.abort_deadline();
             }
             state.queue.clear();
         }
@@ -414,7 +510,7 @@ impl HubSupervisor {
                 .collect();
             for sid in active_sids {
                 if let Some(mut active) = state.active.remove(&sid) {
-                    active.deadline.abort_task();
+                    active.phase.abort_deadline();
                 }
             }
             state.last_terminal_at_ms.remove(agent_id);
@@ -528,10 +624,8 @@ impl HubSupervisor {
                     .collect();
                 for sid in sids {
                     if let Some(mut active) = state.active.remove(&sid) {
-                        active.deadline.abort_task();
+                        active.phase.release_resources();
                         active_run_ids.push(active.run_id);
-                        drop(active.write_guard.take());
-                        drop(active.active_permit.take());
                         active_sids.push(sid);
                     }
                 }
@@ -792,93 +886,41 @@ impl HubSupervisor {
             .is_some_and(|mut state| state.policy_dirty_sessions.remove(session_id))
     }
 
-    pub fn enqueue_run(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        origin: HubRunOrigin,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_images(agent, session_id, prompt, Vec::new(), origin)
-    }
+    pub fn enqueue(&self, req: EnqueueRunRequest<'_>) -> Result<HubRun, HubError> {
+        if req.agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is {}",
+                req.agent.name,
+                req.agent.state.as_str()
+            )));
+        }
+        check_agent_and_workspace_budget(&self.store, req.agent, now_millis())?;
 
-    pub fn enqueue_run_with_images(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_images_and_display(agent, session_id, prompt, None, images, origin)
-    }
-
-    pub fn enqueue_run_with_images_and_display(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        display: Option<String>,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_details_and_display(
-            agent, session_id, prompt, display, images, origin, None, None, None, 0,
-        )
-    }
-
-    pub fn enqueue_run_with_trigger(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_full(agent, session_id, prompt, origin, trigger_id, None)
-    }
-
-    pub fn enqueue_run_full(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        parent_run_id: Option<String>,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_full_with_images(
-            agent,
-            session_id,
-            prompt,
-            Vec::new(),
-            origin,
-            trigger_id,
-            parent_run_id,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_run_full_with_images(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        parent_run_id: Option<String>,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_depth_and_images(
-            agent,
-            session_id,
-            prompt,
-            images,
-            origin,
-            trigger_id,
-            parent_run_id,
-            0,
-        )
+        let hub = self.store.hub();
+        let queued = hub.create_run(&NewHubRun {
+            agent_id: req.agent.id.clone(),
+            trigger_id: req.trigger_id,
+            task_id: req.task_id,
+            parent_run_id: req.parent_run_id,
+            chain_depth: req.chain_depth,
+            session_id: req.session_id.to_string(),
+            prompt: req.prompt,
+            origin: req.origin,
+            state: HubRunState::Queued,
+        })?;
+        self.emit_sse(HubSseEvent::RunUpdated {
+            run: queued.clone(),
+        });
+        self.push_queued_with_details(
+            &queued,
+            req.agent.id.clone(),
+            req.chain_depth,
+            req.images,
+            req.display,
+            QueuedPromptKind::User,
+        )?;
+        self.dispatch_notify.notify_one();
+        Ok(queued)
     }
 
     pub fn adopt_persisted_run(&self, run: HubRun) -> Result<HubRun, HubError> {
@@ -1014,131 +1056,6 @@ impl HubSupervisor {
             prompt_kind,
         });
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_run_with_depth(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        parent_run_id: Option<String>,
-        chain_depth: u32,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_depth_and_images(
-            agent,
-            session_id,
-            prompt,
-            Vec::new(),
-            origin,
-            trigger_id,
-            parent_run_id,
-            chain_depth,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_run_with_depth_and_images(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        parent_run_id: Option<String>,
-        chain_depth: u32,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_details(
-            agent,
-            session_id,
-            prompt,
-            images,
-            origin,
-            trigger_id,
-            None,
-            parent_run_id,
-            chain_depth,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_run_with_details(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        task_id: Option<String>,
-        parent_run_id: Option<String>,
-        chain_depth: u32,
-    ) -> Result<HubRun, HubError> {
-        self.enqueue_run_with_details_and_display(
-            agent,
-            session_id,
-            prompt,
-            None,
-            images,
-            origin,
-            trigger_id,
-            task_id,
-            parent_run_id,
-            chain_depth,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn enqueue_run_with_details_and_display(
-        &self,
-        agent: &HubAgent,
-        session_id: SessionId,
-        prompt: String,
-        display: Option<String>,
-        images: Vec<meerai_agents::PromptImage>,
-        origin: HubRunOrigin,
-        trigger_id: Option<String>,
-        task_id: Option<String>,
-        parent_run_id: Option<String>,
-        chain_depth: u32,
-    ) -> Result<HubRun, HubError> {
-        if agent.state != HubAgentState::Active {
-            return Err(HubError::Conflict(format!(
-                "agent '{}' is {}",
-                agent.name,
-                agent.state.as_str()
-            )));
-        }
-        check_agent_and_workspace_budget(&self.store, agent, now_millis())?;
-
-        let hub = self.store.hub();
-        let queued = hub.create_run(&NewHubRun {
-            agent_id: agent.id.clone(),
-            trigger_id,
-            task_id,
-            parent_run_id,
-            chain_depth,
-            session_id: session_id.to_string(),
-            prompt: prompt.clone(),
-            origin,
-            state: HubRunState::Queued,
-        })?;
-        self.emit_sse(HubSseEvent::RunUpdated {
-            run: queued.clone(),
-        });
-        self.push_queued_with_details(
-            &queued,
-            agent.id.clone(),
-            chain_depth,
-            images,
-            display,
-            QueuedPromptKind::User,
-        )?;
-        self.dispatch_notify.notify_one();
-        Ok(queued)
     }
 
     pub(crate) fn enqueue_or_coalesce_operator_notice(
@@ -1377,14 +1294,10 @@ impl HubSupervisor {
         .ok()?;
 
         let run = self
-            .enqueue_run_with_depth(
-                &orchestrator,
-                session_id,
-                combined,
-                HubRunOrigin::Chain,
-                None,
-                parent_run_id,
-                effective_depth,
+            .enqueue(
+                EnqueueRunRequest::new(&orchestrator, session_id, combined, HubRunOrigin::Chain)
+                    .parent_run_id(parent_run_id)
+                    .chain_depth(effective_depth),
             )
             .ok()?;
         let ids: Vec<String> = pending.iter().map(|signal| signal.id.clone()).collect();
@@ -1400,7 +1313,7 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock() {
             state.queue.retain(|q| &q.session_id != session_id);
             if let Some(mut active) = state.active.remove(session_id) {
-                active.deadline.abort_task();
+                active.phase.abort_deadline();
             }
         }
         self.dispatch_notify.notify_one();
@@ -1867,10 +1780,14 @@ impl HubSupervisor {
                     baseline_workspace_cost_usd,
                 ),
                 live_cost_usd: 0.0,
-                deadline: RunDeadline::new(run_deadline, deadline_task),
-                park: ParkState::default(),
-                active_permit: Some(permit),
-                write_guard,
+                deadline: RunDeadline::new(run_deadline),
+                phase: RunExecutionPhase::Running {
+                    permit: Some(permit),
+                    write_guard,
+                    active_since: Instant::now(),
+                    deadline_task,
+                },
+                wait_requests: HashSet::new(),
                 pre_run_checkpoint_id,
                 budget_exceeded: None,
                 latest_prompt_tokens: None,
@@ -1911,7 +1828,7 @@ impl HubSupervisor {
         };
         if let Err(err) = submit {
             if let Some(mut active) = state.active.remove(&queued.session_id) {
-                active.deadline.abort_task();
+                active.phase.abort_deadline();
             }
             drop(state);
             self.clear_task_active_run(&queued.run_id);
@@ -1944,7 +1861,7 @@ impl HubSupervisor {
                 };
                 if let Some(active) = state.active.get_mut(&session_id)
                     && active.run_id == run_id
-                    && !active.park.parked
+                    && !active.phase.is_parked()
                 {
                     active.deadline.exceeded = true;
                     true
@@ -2078,14 +1995,17 @@ impl HubSupervisor {
             if matches!(
                 reason,
                 HubParkedReason::Env | HubParkedReason::Permission | HubParkedReason::Worker
-            ) && active.park.wait_requests.is_empty()
+            ) && active.wait_requests.is_empty()
             {
                 return;
             }
-            active.deadline.pause();
-            active.active_permit.take();
-            active.write_guard.take();
-            active.park.parked = true;
+            if let RunExecutionPhase::Running { active_since, .. } = &mut active.phase {
+                active.deadline.pause(*active_since);
+                active.phase = RunExecutionPhase::Parked {
+                    notified_reason: None,
+                    pending_inputs: VecDeque::new(),
+                };
+            }
             if let Ok(Some(updated)) = self.store.hub().update_run_state(
                 &active.run_id,
                 HubRunState::Parked,
@@ -2095,8 +2015,14 @@ impl HubSupervisor {
             ) {
                 self.emit_sse(HubSseEvent::RunUpdated { run: updated });
             }
+            let RunExecutionPhase::Parked {
+                notified_reason, ..
+            } = &mut active.phase
+            else {
+                unreachable!();
+            };
             if reason == HubParkedReason::Question {
-                active.park.notified_reason = Some(reason);
+                *notified_reason = Some(reason);
                 Some((
                     Some((
                         active.run_id.clone(),
@@ -2106,8 +2032,8 @@ impl HubSupervisor {
                     active.agent_id.clone(),
                     active.workspace.clone(),
                 ))
-            } else if active.park.notified_reason != Some(reason) {
-                active.park.notified_reason = Some(reason);
+            } else if *notified_reason != Some(reason) {
+                *notified_reason = Some(reason);
                 Some((None, active.agent_id.clone(), active.workspace.clone()))
             } else {
                 None
@@ -2155,7 +2081,7 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.park.wait_requests.insert(wait_key.to_owned());
+            active.wait_requests.insert(wait_key.to_owned());
         }
         self.park_active_run(session_id, reason, Some(detail));
     }
@@ -2167,15 +2093,15 @@ impl HubSupervisor {
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         let mut state = self.state.lock().ok()?;
         let active = state.active.get_mut(session_id)?;
-        active.park.wait_requests.remove(wait_key);
-        if !active.park.wait_requests.is_empty() || !active.park.parked {
+        active.wait_requests.remove(wait_key);
+        if !active.wait_requests.is_empty() {
             return None;
         }
+        let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase else {
+            return None;
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        active
-            .park
-            .pending_inputs
-            .push_back(ParkedInput::WaitResume(tx));
+        pending_inputs.push_back(ParkedInput::WaitResume(tx));
         self.dispatch_notify.notify_one();
         Some(rx)
     }
@@ -2184,13 +2110,12 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock()
             && let Some(active) = state.active.get_mut(session_id)
         {
-            active.park.wait_requests.remove(wait_key);
-            if active.park.wait_requests.is_empty() && active.park.parked {
+            active.wait_requests.remove(wait_key);
+            if active.wait_requests.is_empty()
+                && let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase
+            {
                 let (tx, _rx) = tokio::sync::oneshot::channel();
-                active
-                    .park
-                    .pending_inputs
-                    .push_back(ParkedInput::WaitResume(tx));
+                pending_inputs.push_back(ParkedInput::WaitResume(tx));
                 self.dispatch_notify.notify_one();
             }
         }
@@ -2203,11 +2128,13 @@ impl HubSupervisor {
     ) -> bool {
         self.state.lock().ok().is_some_and(|state| {
             state.active.get(session_id).is_some_and(|active| {
-                active
-                    .park
-                    .pending_inputs
-                    .iter()
-                    .any(|item| matches!(item, ParkedInput::Approval(id, _, _) if id == request_id))
+                matches!(
+                    &active.phase,
+                    RunExecutionPhase::Parked { pending_inputs, .. }
+                        if pending_inputs
+                            .iter()
+                            .any(|item| matches!(item, ParkedInput::Approval(id, _, _) if id == request_id))
+                )
             })
         })
     }
@@ -2219,11 +2146,13 @@ impl HubSupervisor {
     ) -> bool {
         self.state.lock().ok().is_some_and(|state| {
             state.active.get(session_id).is_some_and(|active| {
-                active
-                    .park
-                    .pending_inputs
-                    .iter()
-                    .any(|item| matches!(item, ParkedInput::Question(id, _) if id == request_id))
+                matches!(
+                    &active.phase,
+                    RunExecutionPhase::Parked { pending_inputs, .. }
+                        if pending_inputs
+                            .iter()
+                            .any(|item| matches!(item, ParkedInput::Question(id, _) if id == request_id))
+                )
             })
         })
     }
@@ -2240,7 +2169,7 @@ impl HubSupervisor {
             .active
             .get_mut(session_id)
             .ok_or_else(|| HubError::Conflict("the run is no longer active".into()))?;
-        if !active.park.parked {
+        let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase else {
             drop(state);
             let res = match input {
                 ParkedInput::Approval(id, decision, scope) => self
@@ -2266,25 +2195,23 @@ impl HubSupervisor {
                 ) => Err(HubError::Conflict("the run is no longer active".into())),
                 Err(err) => Err(HubError::Conflict(err.to_string())),
             };
-        }
-        if let Some(existing) = active
-            .park
-            .pending_inputs
+        };
+        if let Some(existing) = pending_inputs
             .iter_mut()
             .find(|existing| existing.matches_request(&input))
         {
             *existing = input;
         } else {
-            active.park.pending_inputs.push_back(input);
+            pending_inputs.push_back(input);
         }
-        let ready_to_resume = if active.park.wait_requests.is_empty() {
+        let ready_to_resume = if active.wait_requests.is_empty() {
             let uncovered = self.registry.session_detail(session_id).is_some_and(|detail| {
                 detail.pending_approvals.iter().any(|req| {
-                    !active.park.pending_inputs.iter().any(
+                    !pending_inputs.iter().any(
                         |item| matches!(item, ParkedInput::Approval(id, _, _) if id == &req.request_id),
                     )
                 }) || detail.pending_questions.iter().any(|req| {
-                    !active.park.pending_inputs.iter().any(
+                    !pending_inputs.iter().any(
                         |item| matches!(item, ParkedInput::Question(id, _) if id == &req.request_id),
                     )
                 })
@@ -2328,7 +2255,13 @@ impl HubSupervisor {
             let ready: Vec<_> = state
                 .active
                 .iter()
-                .filter(|(_, run)| run.park.parked && !run.park.pending_inputs.is_empty())
+                .filter(|(_, run)| {
+                    matches!(
+                        &run.phase,
+                        RunExecutionPhase::Parked { pending_inputs, .. }
+                            if !pending_inputs.is_empty()
+                    )
+                })
                 .map(|(sid, run)| (sid.clone(), run.agent_id.clone()))
                 .collect();
             for (sid, agent_id) in ready {
@@ -2354,15 +2287,16 @@ impl HubSupervisor {
                     )
                 {
                     if let Some(active) = state.active.get_mut(&sid) {
-                        active.park.pending_inputs.clear();
+                        if let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase
+                        {
+                            pending_inputs.clear();
+                        }
                         active.budget_exceeded = Some(msg.clone());
                     }
                     if self.registry.cancel_turn(&sid).is_err()
                         && let Some(mut failed) = state.active.remove(&sid)
                     {
-                        failed.deadline.abort_task();
-                        failed.write_guard.take();
-                        failed.active_permit.take();
+                        failed.phase.release_resources();
                         failed_runs.push((sid, failed, msg));
                     }
                     continue;
@@ -2382,13 +2316,20 @@ impl HubSupervisor {
                 };
                 let remaining = active.deadline.remaining();
                 if !active.deadline.limit.is_zero() && remaining.is_zero() {
-                    active.park.pending_inputs.clear();
+                    if let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase {
+                        pending_inputs.clear();
+                    }
                     active.deadline.exceeded = true;
                     drop(write_guard);
                     let _ = self.registry.cancel_turn(&sid);
                     continue;
                 }
-                let queued_inputs: Vec<_> = active.park.pending_inputs.drain(..).collect();
+                let queued_inputs: Vec<_> =
+                    if let RunExecutionPhase::Parked { pending_inputs, .. } = &mut active.phase {
+                        pending_inputs.drain(..).collect()
+                    } else {
+                        Vec::new()
+                    };
                 if queued_inputs.is_empty() {
                     drop(write_guard);
                     continue;
@@ -2415,9 +2356,7 @@ impl HubSupervisor {
                 if worker_failed {
                     drop(write_guard);
                     if let Some(mut failed) = state.active.remove(&sid) {
-                        failed.deadline.abort_task();
-                        failed.write_guard.take();
-                        failed.active_permit.take();
+                        failed.phase.release_resources();
                         failed_runs.push((
                             sid,
                             failed,
@@ -2426,9 +2365,10 @@ impl HubSupervisor {
                     }
                     continue;
                 }
-                let still_waiting = state.active.get(&sid).is_some_and(|active| {
-                    self.has_pending_live_input(&sid, &active.park.wait_requests)
-                });
+                let still_waiting = state
+                    .active
+                    .get(&sid)
+                    .is_some_and(|active| self.has_pending_live_input(&sid, &active.wait_requests));
                 if still_waiting {
                     drop(write_guard);
                     self.emit_sse(HubSseEvent::InboxUpdated);
@@ -2438,16 +2378,15 @@ impl HubSupervisor {
                     drop(write_guard);
                     continue;
                 };
-                active.active_permit = remaining_permit.take();
-                active.write_guard = write_guard;
-                active.park.parked = false;
-                active.park.notified_reason = None;
+                let deadline_task = (!active.deadline.limit.is_zero())
+                    .then(|| self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
+                active.phase = RunExecutionPhase::Running {
+                    permit: remaining_permit.take(),
+                    write_guard,
+                    active_since: Instant::now(),
+                    deadline_task,
+                };
                 active.last_event_at_ms = now;
-                active.deadline.active_since = Some(Instant::now());
-                if !active.deadline.limit.is_zero() {
-                    active.deadline.task =
-                        Some(self.spawn_deadline_timer(sid, active.run_id.clone(), remaining));
-                }
                 if let Ok(Some(run)) = self.store.hub().update_run_state(
                     &active.run_id,
                     HubRunState::Running,
@@ -2473,7 +2412,7 @@ impl HubSupervisor {
         mut active: ActiveRunState,
         error: String,
     ) {
-        active.deadline.abort_task();
+        active.phase.abort_deadline();
         if let Ok(mut set) = self.stalled_notified.lock() {
             set.remove(&active.run_id);
         }
@@ -2481,8 +2420,7 @@ impl HubSupervisor {
             set.remove(&active.run_id);
         }
         self.registry.clear_pending_inputs(session_id);
-        drop(active.write_guard.take());
-        drop(active.active_permit.take());
+        active.phase.release_resources();
 
         if let Ok(Some(updated)) = self.store.hub().update_run_state(
             &active.run_id,
@@ -2645,7 +2583,7 @@ impl HubSupervisor {
         let Some(mut active) = removed else {
             return;
         };
-        active.deadline.abort_task();
+        active.phase.abort_deadline();
         if let Ok(mut set) = self.stalled_notified.lock() {
             set.remove(&active.run_id);
         }
@@ -2653,8 +2591,8 @@ impl HubSupervisor {
             set.remove(&active.run_id);
         }
         self.registry.clear_pending_inputs(session_id);
-        let deferred_write_guard = active.write_guard.take();
-        drop(active.active_permit.take());
+        let deferred_write_guard = active.phase.take_write_guard();
+        active.phase.release_resources();
 
         let (final_state, error) = if let Some(msg) = active.budget_exceeded {
             (HubRunState::Failed, Some(msg))
@@ -2839,7 +2777,7 @@ impl HubSupervisor {
             state.active.remove(session_id)
         };
         if let Some(mut active) = removed {
-            active.deadline.abort_task();
+            active.phase.release_resources();
             if let Ok(mut set) = self.stalled_notified.lock() {
                 set.remove(&active.run_id);
             }
@@ -2847,8 +2785,6 @@ impl HubSupervisor {
                 set.remove(&active.run_id);
             }
             self.registry.clear_pending_inputs(session_id);
-            drop(active.write_guard.take());
-            drop(active.active_permit.take());
 
             if let Ok(Some(updated)) = self.store.hub().update_run_state(
                 &active.run_id,
@@ -3043,7 +2979,7 @@ impl HubSupervisor {
                 .active
                 .values()
                 .filter(|run| {
-                    !run.park.parked
+                    !run.phase.is_parked()
                         && run.origin != HubRunOrigin::Chain
                         && now_ms.saturating_sub(run.last_event_at_ms) >= progress_ms
                 })
@@ -3106,7 +3042,8 @@ impl HubSupervisor {
                 .active
                 .values()
                 .filter(|run| {
-                    !run.park.parked && now_ms.saturating_sub(run.last_event_at_ms) >= stall_ms
+                    !run.phase.is_parked()
+                        && now_ms.saturating_sub(run.last_event_at_ms) >= stall_ms
                 })
                 .map(|run| (run.run_id.clone(), run.agent_id.clone(), run.chain_depth))
                 .collect()

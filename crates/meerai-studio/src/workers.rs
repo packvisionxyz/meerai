@@ -4850,17 +4850,11 @@ pub(crate) fn parse_effort_level(raw: &str) -> Option<EffortLevel> {
 }
 
 fn new_job_id() -> Result<String, StudioError> {
-    let mut bytes = [0u8; 10];
-    getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("sjob_{hex}"))
+    crate::ids::new_prefixed_id::<10>("sjob")
 }
 
 pub(crate) fn new_prefixed_subtask_id() -> String {
-    let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sst_{hex}")
+    crate::ids::new_prefixed_id_lossy::<8>("sst")
 }
 
 pub(crate) fn parse_review_verdict_token(
@@ -5922,10 +5916,7 @@ pub fn parse_custom_tool_effect(raw: &str) -> CustomToolEffect {
 }
 
 fn new_asset_id() -> Result<String, StudioError> {
-    let mut bytes = [0u8; 10];
-    getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("sast_{hex}"))
+    crate::ids::new_prefixed_id::<10>("sast")
 }
 
 #[cfg(test)]

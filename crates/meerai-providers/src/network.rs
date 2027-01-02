@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use genai::{Client, ClientBuilder};
-use meerai_common::llm_network::{InferenceBlocked, LlmNetwork, LoopbackProxy, WireGuardSource};
+use meerai_common::llm_network::{InferenceBlocked, LlmNetwork, WireGuardSource};
 use meerai_common::profile::RuntimeProfile;
 use meerai_common::providers::{LocalServerKind, RuntimeProviderState};
 use meerai_common::secrets::SecretStore;
@@ -30,37 +30,23 @@ fn is_loopback_base_url(base_url: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn probe_http_client(
+fn build_network_client<F>(
     runtime: &Arc<RwLock<RuntimeProviderState>>,
     secrets: &Arc<dyn SecretStore>,
+    network: LlmNetwork,
     provider: &str,
-    base_url: &str,
-) -> Result<ProbeHttpClient> {
-    let loopback = is_loopback_base_url(base_url);
-    let network = if loopback {
-        LlmNetwork::Default
-    } else {
-        let state = runtime
-            .read()
-            .map_err(|_| anyhow!("provider runtime poisoned"))?;
-        effective_llm_network(&state, provider)
-    };
-    let build_base = || {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(4))
-            .gzip(false)
-            .http1_only()
-    };
+    build_base: F,
+    default_err_label: &str,
+) -> Result<(reqwest::Client, Option<Arc<WireGuardTunnel>>)>
+where
+    F: Fn() -> reqwest::ClientBuilder,
+{
     match network {
         LlmNetwork::Default => {
             let client = build_base().build().map_err(|_| {
-                anyhow!("provider '{provider}' could not initialize the probe HTTP client")
+                anyhow!("provider '{provider}' could not initialize the {default_err_label}")
             })?;
-            Ok(ProbeHttpClient {
-                client,
-                _wireguard: None,
-            })
+            Ok((client, None))
         }
         LlmNetwork::Blocked { profile, reason } => Err(InferenceBlocked {
             profile,
@@ -82,10 +68,7 @@ pub(crate) fn probe_http_client(
                         profile.label()
                     )
                 })?;
-            Ok(ProbeHttpClient {
-                client,
-                _wireguard: None,
-            })
+            Ok((client, None))
         }
         LlmNetwork::WireGuard { profile, source } => {
             let tunnel =
@@ -130,12 +113,41 @@ pub(crate) fn probe_http_client(
                         profile.label()
                     )
                 })?;
-            Ok(ProbeHttpClient {
-                client,
-                _wireguard: Some(tunnel),
-            })
+            Ok((client, Some(tunnel)))
         }
     }
+}
+
+pub(crate) fn probe_http_client(
+    runtime: &Arc<RwLock<RuntimeProviderState>>,
+    secrets: &Arc<dyn SecretStore>,
+    provider: &str,
+    base_url: &str,
+) -> Result<ProbeHttpClient> {
+    let loopback = is_loopback_base_url(base_url);
+    let network = if loopback {
+        LlmNetwork::Default
+    } else {
+        let state = runtime
+            .read()
+            .map_err(|_| anyhow!("provider runtime poisoned"))?;
+        effective_llm_network(&state, provider)
+    };
+    let (client, _wireguard) = build_network_client(
+        runtime,
+        secrets,
+        network,
+        provider,
+        || {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(4))
+                .gzip(false)
+                .http1_only()
+        },
+        "probe HTTP client",
+    )?;
+    Ok(ProbeHttpClient { client, _wireguard })
 }
 
 fn default_http_builder() -> reqwest::ClientBuilder {
@@ -147,24 +159,6 @@ fn default_http_builder() -> reqwest::ClientBuilder {
         .pool_idle_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(4)
         .http1_only()
-}
-
-fn configured_proxy_builder(proxy: reqwest::Proxy) -> reqwest::ClientBuilder {
-    default_http_builder()
-        .proxy(proxy)
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-}
-
-fn proxy_builder(proxy: LoopbackProxy) -> reqwest::Result<reqwest::ClientBuilder> {
-    let proxy = reqwest::Proxy::all(format!("http://{proxy}"))?;
-    Ok(configured_proxy_builder(proxy))
-}
-
-pub(crate) fn wireguard_builder(
-    tunnel: &WireGuardTunnel,
-) -> reqwest::Result<reqwest::ClientBuilder> {
-    Ok(configured_proxy_builder(tunnel.reqwest_proxy()?))
 }
 
 fn effective_llm_network(state: &RuntimeProviderState, provider: &str) -> LlmNetwork {
@@ -186,82 +180,18 @@ pub(crate) fn inference_builder(
         let provider = provider.unwrap_or(&state.active_provider).to_string();
         (effective_llm_network(&state, &provider), provider)
     };
-    match network {
-        LlmNetwork::Default => {
-            let client = default_http_builder().build().map_err(|_| {
-                anyhow!("provider '{provider}' could not initialize the HTTP client")
-            })?;
-            Ok(InferenceBuilder {
-                builder: Client::builder().with_reqwest(client),
-                _wireguard: None,
-            })
-        }
-        LlmNetwork::Blocked { profile, reason } => Err(InferenceBlocked {
-            profile,
-            provider,
-            reason,
-        }
-        .into()),
-        LlmNetwork::RequireProxy { profile, proxy } => {
-            let client = proxy_builder(proxy)
-                .and_then(reqwest::ClientBuilder::build)
-                .map_err(|_| {
-                    anyhow!(
-                        "{} provider '{provider}' could not initialize the required proxy",
-                        profile.label()
-                    )
-                })?;
-            Ok(InferenceBuilder {
-                builder: Client::builder().with_reqwest(client),
-                _wireguard: None,
-            })
-        }
-        LlmNetwork::WireGuard { profile, source } => {
-            let tunnel =
-                tunnel_for(runtime, secrets.as_ref(), &source).map_err(|err| match err {
-                    WireGuardStartError::MissingConfig => anyhow::Error::new(InferenceBlocked {
-                        profile,
-                        provider: provider.clone(),
-                        reason: match &source {
-                            WireGuardSource::Vault => {
-                                "no WireGuard configuration in this profile vault"
-                            }
-                            WireGuardSource::File(_) => {
-                                "cannot read WireGuard config file in config.yml"
-                            }
-                        },
-                    }),
-                    WireGuardStartError::InvalidConfig => anyhow::Error::new(InferenceBlocked {
-                        profile,
-                        provider: provider.clone(),
-                        reason: match &source {
-                            WireGuardSource::Vault => {
-                                "invalid WireGuard configuration in this profile vault"
-                            }
-                            WireGuardSource::File(_) => {
-                                "invalid WireGuard config file in config.yml"
-                            }
-                        },
-                    }),
-                    WireGuardStartError::Runtime => anyhow!(
-                        "{} provider '{provider}' could not initialize WireGuard",
-                        profile.label()
-                    ),
-                })?;
-            let client = wireguard_builder(&tunnel)
-                .and_then(reqwest::ClientBuilder::build)
-                .map_err(|_| {
-                    anyhow!(
-                        "{} provider '{provider}' could not initialize WireGuard",
-                        profile.label()
-                    )
-                })?;
-            Ok(InferenceBuilder {
-                builder: Client::builder().with_reqwest(client),
-                _wireguard: Some(tunnel),
-            })
-        }
-    }
+    let (client, _wireguard) = build_network_client(
+        runtime,
+        secrets,
+        network,
+        &provider,
+        default_http_builder,
+        "HTTP client",
+    )?;
+    Ok(InferenceBuilder {
+        builder: Client::builder().with_reqwest(client),
+        _wireguard,
+    })
 }
 
 enum PolicyKind {

@@ -8,33 +8,23 @@ use meerai_common::mlx::{
     MLX_INSTALL_HINT, MlxServerOptions, MlxServerRunState, MlxServerStatus,
     mlx_loopback_bind_target, validate_mlx_model, validate_mlx_server_options,
 };
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use crate::process_util::{
-    LogBuffer, find_binary, format_exit_error_for, push_log_line, snapshot_logs, spawn_log_reader,
-    terminate_child,
+    LogBuffer, ManagedLocalServer, ManagedServerRuntime, find_binary, push_log_line, snapshot_logs,
+    spawn_log_reader, terminate_child,
 };
 
 const START_POLL_ATTEMPTS: usize = 20;
 const START_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-struct ManagedMlxProcess {
-    child: Child,
-    pid: u32,
-    host: String,
-    port: u16,
+struct MlxProcessMeta {
     model: Option<String>,
     model_dirs: Vec<PathBuf>,
     options: MlxServerOptions,
-    logs: Arc<Mutex<LogBuffer>>,
 }
 
-#[derive(Default)]
-struct MlxServerRuntime {
-    managed: Option<ManagedMlxProcess>,
-    last_error: Option<String>,
-    last_logs: Vec<String>,
-}
+type MlxServerRuntime = ManagedServerRuntime<MlxProcessMeta>;
 
 pub struct MlxServerManager {
     inner: tokio::sync::Mutex<MlxServerRuntime>,
@@ -60,32 +50,7 @@ impl MlxServerManager {
     }
 
     fn reap_if_exited(state: &mut MlxServerRuntime) {
-        let Some(managed) = state.managed.as_mut() else {
-            return;
-        };
-        match managed.child.try_wait() {
-            Ok(Some(status)) => {
-                let exit_note = match status.code() {
-                    Some(code) => format!("[meerai] mlx-serve exited with status {code}"),
-                    None => "[meerai] mlx-serve terminated by signal".to_string(),
-                };
-                push_log_line(&managed.logs, exit_note);
-                let logs = snapshot_logs(&managed.logs);
-                let error = if status.success() {
-                    None
-                } else {
-                    Some(format_exit_error_for("mlx-serve", status.code(), &logs))
-                };
-                state.last_logs = logs;
-                state.last_error = error;
-                state.managed = None;
-            }
-            Ok(None) => {}
-            Err(err) => {
-                state.last_error = Some(format!("Failed to check mlx-serve status: {err}"));
-                state.managed = None;
-            }
-        }
+        state.reap_if_exited("mlx-serve");
     }
 
     pub async fn status(
@@ -108,8 +73,8 @@ impl MlxServerManager {
                 };
                 (
                     run_state,
-                    managed.model.clone(),
-                    managed.options.clone(),
+                    managed.meta.model.clone(),
+                    managed.meta.options.clone(),
                     Some(managed.pid),
                     None,
                     snapshot_logs(&managed.logs),
@@ -200,9 +165,9 @@ impl MlxServerManager {
                 && managed.host == host
                 && managed.port == port
             {
-                let same_model = managed.model == clean_model;
-                let same_dirs = managed.model_dirs == effective_dirs;
-                let same_options = managed.options == clean_options;
+                let same_model = managed.meta.model == clean_model;
+                let same_dirs = managed.meta.model_dirs == effective_dirs;
+                let same_options = managed.meta.options == clean_options;
                 if same_model && same_dirs && same_options {
                     let reachable = probe_reachable(&host, port).await;
                     return Ok(MlxServerStatus {
@@ -213,12 +178,12 @@ impl MlxServerManager {
                         },
                         base_url: base_url.to_string(),
                         binary_found: true,
-                        model: managed.model.clone(),
+                        model: managed.meta.model.clone(),
                         pid: Some(managed.pid),
                         last_error: None,
                         recent_logs: snapshot_logs(&managed.logs),
                         hf_home: hf_home_str,
-                        options: managed.options.clone(),
+                        options: managed.meta.options.clone(),
                     });
                 }
                 true
@@ -326,15 +291,17 @@ impl MlxServerManager {
             }
             state.last_error = None;
             state.last_logs.clear();
-            state.managed = Some(ManagedMlxProcess {
+            state.managed = Some(ManagedLocalServer {
                 child,
                 pid,
                 host: host.clone(),
                 port,
-                model: clean_model,
-                model_dirs: effective_dirs,
-                options: clean_options.clone(),
                 logs,
+                meta: MlxProcessMeta {
+                    model: clean_model,
+                    model_dirs: effective_dirs,
+                    options: clean_options.clone(),
+                },
             });
         }
 

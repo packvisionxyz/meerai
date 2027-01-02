@@ -14,13 +14,26 @@ pub struct ConnectorPackFile {
     pub contents: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectorPackRuntime {
+    Uv,
+}
+
+impl ConnectorPackRuntime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uv => "uv",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectorPackSpec {
     pub id: &'static str,
     pub version: &'static str,
     pub title: &'static str,
     pub description: &'static str,
-    pub runtime: &'static str,
+    pub runtime: ConnectorPackRuntime,
     pub manifest_yaml: &'static str,
     pub files: &'static [ConnectorPackFile],
 }
@@ -45,7 +58,7 @@ const OFFICIAL_CONNECTOR_PACKS: &[ConnectorPackSpec] = &[ConnectorPackSpec {
     version: "1.0.0",
     title: "Telegram",
     description: "Official Telegram bridge (uv + python-telegram-bot) for alerts, inline approvals, and orchestrator chat.",
-    runtime: "uv",
+    runtime: ConnectorPackRuntime::Uv,
     manifest_yaml: include_str!("../packs/connectors/telegram/manifest.yml"),
     files: TELEGRAM_FILES,
 }];
@@ -148,7 +161,7 @@ pub fn install_connector_pack(
     }
 
     save_workspace_connector(workspace, &normalized)?;
-    if overwrite && pack.runtime == "uv" {
+    if overwrite && pack.runtime == ConnectorPackRuntime::Uv {
         for stale in ["uv.lock", "pyproject.toml"] {
             if pack.files.iter().any(|f| f.rel_path == stale) {
                 continue;

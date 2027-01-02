@@ -14,6 +14,33 @@ pub const TOOL_LIST_BINARIES: &str = "hub-list_binaries";
 pub const TOOL_ENV_GET: &str = "hub-env_get";
 pub const TOOL_ENV_SET: &str = "hub-env_set";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HubWorkerTool {
+    RequestPermission,
+    ListBinaries,
+    EnvGet,
+    EnvSet,
+}
+
+impl HubWorkerTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            TOOL_REQUEST_PERMISSION => Some(Self::RequestPermission),
+            TOOL_LIST_BINARIES => Some(Self::ListBinaries),
+            TOOL_ENV_GET => Some(Self::EnvGet),
+            TOOL_ENV_SET => Some(Self::EnvSet),
+            _ => None,
+        }
+    }
+
+    fn effect(self) -> EffectClass {
+        match self {
+            Self::EnvSet => EffectClass::Write,
+            Self::RequestPermission | Self::ListBinaries | Self::EnvGet => EffectClass::Read,
+        }
+    }
+}
+
 pub struct HubWorkerToolset {
     runner: Arc<HubRunner>,
     worker_id: String,
@@ -121,17 +148,13 @@ impl Toolset for HubWorkerToolset {
     }
 
     fn contain(&self, fn_name: &str) -> bool {
-        matches!(
-            fn_name,
-            TOOL_REQUEST_PERMISSION | TOOL_LIST_BINARIES | TOOL_ENV_GET | TOOL_ENV_SET
-        )
+        HubWorkerTool::from_name(fn_name).is_some()
     }
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
-        match fn_name {
-            TOOL_ENV_SET => EffectClass::Write,
-            _ => EffectClass::Read,
-        }
+        HubWorkerTool::from_name(fn_name)
+            .map(HubWorkerTool::effect)
+            .unwrap_or(EffectClass::Read)
     }
 
     fn permission_spec(&self, _fn_name: &str) -> Option<ToolPermissionSpec> {
@@ -139,8 +162,10 @@ impl Toolset for HubWorkerToolset {
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        match fn_name {
-            TOOL_REQUEST_PERMISSION => {
+        let tool = HubWorkerTool::from_name(fn_name)
+            .ok_or_else(|| ToolError::InvalidFunctionName(fn_name.to_string()))?;
+        match tool {
+            HubWorkerTool::RequestPermission => {
                 #[derive(Deserialize)]
                 struct Args {
                     kind: HubPermissionRequestKind,
@@ -191,7 +216,7 @@ impl Toolset for HubWorkerToolset {
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 Ok(ToolOutput::Text(text))
             }
-            TOOL_LIST_BINARIES => {
+            HubWorkerTool::ListBinaries => {
                 let worker = self
                     .runner
                     .store()
@@ -209,7 +234,7 @@ impl Toolset for HubWorkerToolset {
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 Ok(ToolOutput::Text(text))
             }
-            TOOL_ENV_GET => {
+            HubWorkerTool::EnvGet => {
                 #[derive(Deserialize)]
                 struct Args {
                     key: String,
@@ -236,7 +261,7 @@ impl Toolset for HubWorkerToolset {
                     Ok(ToolOutput::Text(text))
                 }
             }
-            TOOL_ENV_SET => {
+            HubWorkerTool::EnvSet => {
                 #[derive(Deserialize)]
                 struct Args {
                     key: String,
@@ -267,7 +292,6 @@ impl Toolset for HubWorkerToolset {
                     Ok(ToolOutput::Text(text))
                 }
             }
-            other => Err(ToolError::InvalidFunctionName(other.to_string())),
         }
     }
 }

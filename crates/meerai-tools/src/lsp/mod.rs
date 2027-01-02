@@ -17,6 +17,7 @@ use meerai_core::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::code::paths::display_path;
 use crate::code::{CodeTools, alias_field, definition_for, failure_run, parse_args, success_run};
 use client::LspClient;
 use uri::{path_to_uri, uri_to_path};
@@ -25,6 +26,70 @@ const TOOLSET_NAME: &str = "lsp";
 const TOOL_GO_TO_DEFINITION: &str = "lsp-go_to_definition";
 const TOOL_FIND_REFERENCES: &str = "lsp-find_references";
 const TOOL_GET_DIAGNOSTICS: &str = "lsp-get_diagnostics";
+
+#[derive(Clone, Copy, Debug)]
+struct BuiltinLspSpec {
+    language_id: &'static str,
+    group: &'static str,
+    command: &'static str,
+    args: &'static [&'static str],
+}
+
+impl BuiltinLspSpec {
+    const fn for_ext(ext: &str) -> Option<Self> {
+        match ext.as_bytes() {
+            b"rs" => Some(Self {
+                language_id: "rust",
+                group: "rust",
+                command: "rust-analyzer",
+                args: &[],
+            }),
+            b"ts" | b"mts" | b"cts" => Some(Self {
+                language_id: "typescript",
+                group: "typescript",
+                command: "typescript-language-server",
+                args: &["--stdio"],
+            }),
+            b"tsx" => Some(Self {
+                language_id: "typescriptreact",
+                group: "typescript",
+                command: "typescript-language-server",
+                args: &["--stdio"],
+            }),
+            b"js" | b"mjs" | b"cjs" => Some(Self {
+                language_id: "javascript",
+                group: "typescript",
+                command: "typescript-language-server",
+                args: &["--stdio"],
+            }),
+            b"jsx" => Some(Self {
+                language_id: "javascriptreact",
+                group: "typescript",
+                command: "typescript-language-server",
+                args: &["--stdio"],
+            }),
+            b"go" => Some(Self {
+                language_id: "go",
+                group: "go",
+                command: "gopls",
+                args: &[],
+            }),
+            b"dart" => Some(Self {
+                language_id: "dart",
+                group: "dart",
+                command: "dart",
+                args: &["language-server", "--protocol=lsp"],
+            }),
+            b"py" | b"pyi" => Some(Self {
+                language_id: "python",
+                group: "python",
+                command: "pyright-langserver",
+                args: &["--stdio"],
+            }),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct ServerSpec {
@@ -138,78 +203,42 @@ impl LspToolset {
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
 
-        let (language_id, default_group, default_cmd, default_args): (&str, &str, &str, &[&str]) =
-            match ext.as_str() {
-                "rs" => ("rust", "rust", "rust-analyzer", &[]),
-                "ts" | "mts" | "cts" => (
-                    "typescript",
-                    "typescript",
-                    "typescript-language-server",
-                    &["--stdio"],
-                ),
-                "tsx" => (
-                    "typescriptreact",
-                    "typescript",
-                    "typescript-language-server",
-                    &["--stdio"],
-                ),
-                "js" | "mjs" | "cjs" => (
-                    "javascript",
-                    "typescript",
-                    "typescript-language-server",
-                    &["--stdio"],
-                ),
-                "jsx" => (
-                    "javascriptreact",
-                    "typescript",
-                    "typescript-language-server",
-                    &["--stdio"],
-                ),
-                "go" => ("go", "go", "gopls", &[]),
-                "dart" => (
-                    "dart",
-                    "dart",
-                    "dart",
-                    &["language-server", "--protocol=lsp"],
-                ),
-                "py" | "pyi" => ("python", "python", "pyright-langserver", &["--stdio"]),
-                _ => {
-                    if let Some(spec) = self.overrides.get(&ext)
-                        && !ext.is_empty()
-                    {
-                        return Ok((ext.clone(), ext, spec.clone()));
-                    }
-                    return Err(format!(
-                        "no language server configured for file: {}",
-                        path.display()
-                    ));
-                }
-            };
+        let Some(builtin) = BuiltinLspSpec::for_ext(&ext) else {
+            if let Some(spec) = self.overrides.get(&ext)
+                && !ext.is_empty()
+            {
+                return Ok((ext.clone(), ext, spec.clone()));
+            }
+            return Err(format!(
+                "no language server configured for file: {}",
+                path.display()
+            ));
+        };
 
         if let Some(spec) = self.overrides.get(&ext) {
-            return Ok((language_id.to_string(), ext, spec.clone()));
+            return Ok((builtin.language_id.to_string(), ext, spec.clone()));
         }
-        if let Some(spec) = self.overrides.get(language_id) {
+        if let Some(spec) = self.overrides.get(builtin.language_id) {
             return Ok((
-                language_id.to_string(),
-                language_id.to_string(),
+                builtin.language_id.to_string(),
+                builtin.language_id.to_string(),
                 spec.clone(),
             ));
         }
-        if let Some(spec) = self.overrides.get(default_group) {
+        if let Some(spec) = self.overrides.get(builtin.group) {
             return Ok((
-                language_id.to_string(),
-                default_group.to_string(),
+                builtin.language_id.to_string(),
+                builtin.group.to_string(),
                 spec.clone(),
             ));
         }
 
         Ok((
-            language_id.to_string(),
-            default_group.to_string(),
+            builtin.language_id.to_string(),
+            builtin.group.to_string(),
             ServerSpec {
-                command: default_cmd.to_string(),
-                args: default_args.iter().map(|s| (*s).to_string()).collect(),
+                command: builtin.command.to_string(),
+                args: builtin.args.iter().map(|s| (*s).to_string()).collect(),
             },
         ))
     }
@@ -413,14 +442,6 @@ impl LspToolset {
             .map(|diag| format_diagnostic(&shown_path, diag))
             .collect();
         success_run(lines.join("\n"))
-    }
-}
-
-fn display_path(root: &Path, path: &Path) -> String {
-    match path.strip_prefix(root) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.to_string_lossy().into_owned(),
-        Ok(_) => ".".to_string(),
-        Err(_) => path.to_string_lossy().into_owned(),
     }
 }
 

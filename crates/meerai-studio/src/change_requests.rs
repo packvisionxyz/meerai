@@ -207,7 +207,7 @@ fn has_disjoint_owned_paths(cr: &StudioChangeRequest, ongoing: &[StudioChangeReq
 #[serde(rename_all = "camelCase")]
 pub struct StudioCrDiff {
     pub change_request_id: String,
-    pub execution_mode: String,
+    pub execution_mode: StudioExecutionMode,
     pub worktree_path: Option<String>,
     pub files_changed: usize,
     pub files: Vec<CheckpointDiffEntry>,
@@ -285,11 +285,19 @@ impl StudioCrScheduleMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioCrScheduleDecision {
+    Queued,
+    StartedParallel,
+    StartedNow,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioCrScheduleOutcome {
     pub change_request: StudioChangeRequest,
-    pub decision: String,
+    pub decision: StudioCrScheduleDecision,
     pub decided_by: String,
     pub reason: String,
 }
@@ -618,16 +626,7 @@ fn build_director_orchestration_prompt(
 }
 
 fn new_prefixed_id(prefix: &str) -> Result<String, StudioError> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
-    let mut hex = String::with_capacity(prefix.len() + 1 + 16);
-    hex.push_str(prefix);
-    hex.push('_');
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
-    }
-    Ok(hex)
+    crate::ids::new_prefixed_id::<8>(prefix)
 }
 
 fn is_git_repo(root: &Path) -> bool {
@@ -2034,7 +2033,7 @@ impl StudioEngine {
         self.append_cr_log(project_id, &updated.id, "decision", decided_by, log_msg);
         Ok(StudioCrScheduleOutcome {
             change_request: updated,
-            decision: "queued".to_string(),
+            decision: StudioCrScheduleDecision::Queued,
             decided_by: decided_by.to_string(),
             reason,
         })
@@ -2138,7 +2137,7 @@ impl StudioEngine {
                 self.append_cr_log(project_id, &updated.id, "decision", "operator", &reason);
                 Ok(StudioCrScheduleOutcome {
                     change_request: updated,
-                    decision: "started_parallel".to_string(),
+                    decision: StudioCrScheduleDecision::StartedParallel,
                     decided_by: "operator".to_string(),
                     reason,
                 })
@@ -2217,7 +2216,7 @@ impl StudioEngine {
                         );
                         return Ok(StudioCrScheduleOutcome {
                             change_request: updated,
-                            decision: "started_now".to_string(),
+                            decision: StudioCrScheduleDecision::StartedNow,
                             decided_by: "scheduler".to_string(),
                             reason,
                         });
@@ -2242,7 +2241,7 @@ impl StudioEngine {
                     );
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
-                        decision: "started_now".to_string(),
+                        decision: StudioCrScheduleDecision::StartedNow,
                         decided_by,
                         reason,
                     });
@@ -2345,7 +2344,7 @@ impl StudioEngine {
                     self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
-                        decision: "started_parallel".to_string(),
+                        decision: StudioCrScheduleDecision::StartedParallel,
                         decided_by: "scheduler".to_string(),
                         reason,
                     });
@@ -2406,7 +2405,7 @@ impl StudioEngine {
                     );
                     Ok(StudioCrScheduleOutcome {
                         change_request: updated,
-                        decision: "started_parallel".to_string(),
+                        decision: StudioCrScheduleDecision::StartedParallel,
                         decided_by,
                         reason,
                     })
@@ -2626,7 +2625,7 @@ impl StudioEngine {
                 .await
             {
                 Ok(res) => {
-                    if res.decision == "queued" {
+                    if res.decision == StudioCrScheduleDecision::Queued {
                         outcome.queued.push(res.change_request);
                     } else {
                         outcome.started.push(res.change_request);
@@ -3449,7 +3448,7 @@ impl StudioEngine {
             let (updated_cr, _) = self.trigger_cr_review(project_id, cr_id, "operator")?;
             return Ok(StudioCrScheduleOutcome {
                 change_request: updated_cr,
-                decision: "started_now".to_string(),
+                decision: StudioCrScheduleDecision::StartedNow,
                 decided_by: "operator".to_string(),
                 reason: "Retried AI review from preserved session".to_string(),
             });
@@ -5239,7 +5238,7 @@ impl StudioEngine {
             let diff = meerai_host::worktree::diff_worktree(&data_dir, &cr.id, include_patch)?;
             return Ok(StudioCrDiff {
                 change_request_id: cr.id,
-                execution_mode: cr.execution_mode.as_str().to_string(),
+                execution_mode: cr.execution_mode,
                 worktree_path: cr.worktree_path,
                 files_changed: diff.files_changed,
                 files: diff.files,
@@ -5257,7 +5256,7 @@ impl StudioEngine {
             )?;
             return Ok(StudioCrDiff {
                 change_request_id: cr.id,
-                execution_mode: cr.execution_mode.as_str().to_string(),
+                execution_mode: cr.execution_mode,
                 worktree_path: cr.worktree_path,
                 files_changed: diff.files_changed,
                 files: diff.files,
@@ -5267,7 +5266,7 @@ impl StudioEngine {
         }
         Ok(StudioCrDiff {
             change_request_id: cr.id,
-            execution_mode: cr.execution_mode.as_str().to_string(),
+            execution_mode: cr.execution_mode,
             worktree_path: cr.worktree_path,
             files_changed: 0,
             files: Vec::new(),
@@ -8117,7 +8116,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        assert_eq!(scheduled.decision, "queued");
+        assert_eq!(scheduled.decision, StudioCrScheduleDecision::Queued);
         assert_eq!(
             scheduled.change_request.status,
             StudioChangeRequestStatus::Queued

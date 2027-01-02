@@ -1,6 +1,5 @@
 use std::io::{self, Write as _};
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
@@ -179,10 +178,7 @@ async fn log_out(provider_id: &str, secrets: &dyn SecretStore) -> Result<()> {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
+    meerai_core::env::now_millis()
 }
 
 struct CliLogin;
@@ -211,31 +207,5 @@ impl LoginInteraction for CliLogin {
 }
 
 pub(crate) fn open_browser(url: &str) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("open");
-        command.arg(url);
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "start", ""]).arg(url);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = Command::new("xdg-open");
-        command.arg(url);
-        command
-    };
-    let mut child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    meerai_engine::open_browser(url)
 }

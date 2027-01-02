@@ -74,6 +74,14 @@ pub struct EvalModelSummary {
     pub passed_cases: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvalRegressionStatus {
+    Regressed,
+    Improved,
+    Unchanged,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EvalRegressionEntry {
     pub case_id: String,
@@ -81,7 +89,7 @@ pub struct EvalRegressionEntry {
     pub baseline_score: f64,
     pub candidate_score: f64,
     pub delta: f64,
-    pub status: String,
+    pub status: EvalRegressionStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -293,11 +301,11 @@ pub fn compute_regression_heatmap(
             .unwrap_or(c.score);
         let delta = ((c.score - base_score) * 1000.0).round() / 1000.0;
         let status = if delta < -0.001 {
-            "regressed"
+            EvalRegressionStatus::Regressed
         } else if delta > 0.001 {
-            "improved"
+            EvalRegressionStatus::Improved
         } else {
-            "unchanged"
+            EvalRegressionStatus::Unchanged
         };
         entries.push(EvalRegressionEntry {
             case_id: c.case_id.clone(),
@@ -305,7 +313,7 @@ pub fn compute_regression_heatmap(
             baseline_score: base_score,
             candidate_score: c.score,
             delta,
-            status: status.to_string(),
+            status,
         });
     }
     entries

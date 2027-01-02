@@ -7,15 +7,18 @@ use meerai_common::jsonc::parse_jsonc;
 use meerai_store::{HubCostWindow, Store};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
-use crate::discovery::{TrustState, canonical_trust_key};
+use crate::discovery::{HashTrustStore, TrustState, canonical_trust_key, sha256_hex};
 
 pub const WORKSPACE_CONFIG_FILE: &str = ".meerai/config.jsonc";
 pub const WORKSPACE_CONFIG_SCHEMA_URL: &str =
     "https://meerai.packvision.xyz/schemas/workspace-config.schema.json";
+
 const HUB_TRUSTED_CRONS_KEY: &str = "hub_trusted_crons";
 const HUB_TRUSTED_WORKSPACE_CONFIG_KEY: &str = "hub_trusted_workspace_config";
+const CRONS_TRUST: HashTrustStore = HashTrustStore::new(HUB_TRUSTED_CRONS_KEY);
+const WORKSPACE_CONFIG_TRUST: HashTrustStore =
+    HashTrustStore::new(HUB_TRUSTED_WORKSPACE_CONFIG_KEY);
 const HUB_CRON_RUNTIME_KEY: &str = "hub_cron_runtime_state";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -257,13 +260,7 @@ pub fn crons_sha256(crons: &[WorkspaceCronConfig]) -> Option<String> {
         return None;
     }
     let bytes = serde_json::to_vec(crons).ok()?;
-    let digest = Sha256::digest(&bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Some(out)
+    Some(sha256_hex(&bytes))
 }
 
 pub fn workspace_crons_trust_state(workspace: &Path, store: Option<&Store>) -> TrustState {
@@ -277,15 +274,7 @@ pub fn workspace_crons_trust_state(workspace: &Path, store: Option<&Store>) -> T
         return TrustState::Absent;
     };
     let ws_key = canonical_trust_key(workspace);
-    let trusted = store
-        .and_then(|s| {
-            s.config()
-                .get::<BTreeMap<String, String>>(HUB_TRUSTED_CRONS_KEY)
-                .ok()
-                .flatten()
-        })
-        .and_then(|map| map.get(&ws_key).cloned());
-    if trusted.as_deref() == Some(current_hash.as_str()) {
+    if CRONS_TRUST.is_trusted(store, &ws_key, &current_hash) {
         TrustState::Trusted
     } else {
         TrustState::NeedsTrust
@@ -301,39 +290,14 @@ pub fn workspace_crons_is_trusted(workspace: &Path, store: &Store) -> bool {
 
 pub fn trust_workspace_crons_in_store(workspace: &Path, store: &Store) -> Result<bool> {
     let ws_key = canonical_trust_key(workspace);
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_CRONS_KEY)?
-        .unwrap_or_default();
     let cfg = load_workspace_config(workspace)?;
     let hash = cfg.as_ref().and_then(|c| crons_sha256(&c.crons));
-    let changed = match hash {
-        Some(digest) => {
-            let diff = map.get(&ws_key).map(String::as_str) != Some(digest.as_str());
-            if diff {
-                map.insert(ws_key, digest);
-            }
-            diff
-        }
-        None => map.remove(&ws_key).is_some(),
-    };
-    if changed {
-        store.config().set(HUB_TRUSTED_CRONS_KEY, &map)?;
-    }
-    Ok(changed)
+    CRONS_TRUST.sync(store, ws_key, hash)
 }
 
 pub fn untrust_workspace_crons_in_store(workspace: &Path, store: &Store) -> Result<bool> {
     let ws_key = canonical_trust_key(workspace);
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_CRONS_KEY)?
-        .unwrap_or_default();
-    let changed = map.remove(&ws_key).is_some();
-    if changed {
-        store.config().set(HUB_TRUSTED_CRONS_KEY, &map)?;
-    }
-    Ok(changed)
+    CRONS_TRUST.remove(store, &ws_key)
 }
 
 #[derive(Serialize)]
@@ -362,13 +326,7 @@ pub fn workspace_config_settings_sha256(cfg: &WorkspaceConfigFile) -> Option<Str
         budget: &cfg.budget,
     };
     let canonical = serde_json::to_vec(&payload).ok()?;
-    let digest = Sha256::digest(&canonical);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Some(out)
+    Some(sha256_hex(&canonical))
 }
 
 pub fn workspace_config_settings_is_trusted(workspace: &Path, store: &Store) -> bool {
@@ -379,37 +337,14 @@ pub fn workspace_config_settings_is_trusted(workspace: &Path, store: &Store) -> 
         return false;
     };
     let ws_key = canonical_trust_key(workspace);
-    let trusted = store
-        .config()
-        .get::<BTreeMap<String, String>>(HUB_TRUSTED_WORKSPACE_CONFIG_KEY)
-        .ok()
-        .flatten()
-        .and_then(|map| map.get(&ws_key).cloned());
-    trusted.as_deref() == Some(current_hash.as_str())
+    WORKSPACE_CONFIG_TRUST.is_trusted(Some(store), &ws_key, &current_hash)
 }
 
 pub fn trust_workspace_config_settings_in_store(workspace: &Path, store: &Store) -> Result<bool> {
     let ws_key = canonical_trust_key(workspace);
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_WORKSPACE_CONFIG_KEY)?
-        .unwrap_or_default();
     let cfg = load_workspace_config(workspace)?;
     let hash = cfg.as_ref().and_then(workspace_config_settings_sha256);
-    let changed = match hash {
-        Some(digest) => {
-            let diff = map.get(&ws_key).map(String::as_str) != Some(digest.as_str());
-            if diff {
-                map.insert(ws_key, digest);
-            }
-            diff
-        }
-        None => map.remove(&ws_key).is_some(),
-    };
-    if changed {
-        store.config().set(HUB_TRUSTED_WORKSPACE_CONFIG_KEY, &map)?;
-    }
-    Ok(changed)
+    WORKSPACE_CONFIG_TRUST.sync(store, ws_key, hash)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

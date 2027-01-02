@@ -17,6 +17,27 @@ use crate::engine::StudioEngine;
 use crate::error::StudioError;
 use crate::indexer::resolve_safe_path;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
+    Ass,
+}
+
+impl SubtitleFormat {
+    pub fn parse(raw: &str) -> Result<Self, StudioError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "srt" => Ok(Self::Srt),
+            "vtt" => Ok(Self::Vtt),
+            "ass" => Ok(Self::Ass),
+            other => Err(StudioError::InvalidInput(format!(
+                "unsupported subtitle format: {other}"
+            ))),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FfmpegRenderPlan {
     pub ffmpeg_available: bool,
@@ -66,13 +87,10 @@ impl StudioEngine {
     ) -> Result<String, StudioError> {
         let _ = self.get_project(project_id)?;
         let cues = parse_srt(raw_srt)?;
-        match format.trim().to_ascii_lowercase().as_str() {
-            "srt" => Ok(render_srt(&cues)),
-            "vtt" => Ok(render_vtt(&cues)),
-            "ass" => Ok(render_ass(&cues)),
-            other => Err(StudioError::InvalidInput(format!(
-                "unsupported subtitle format: {other}"
-            ))),
+        match SubtitleFormat::parse(format)? {
+            SubtitleFormat::Srt => Ok(render_srt(&cues)),
+            SubtitleFormat::Vtt => Ok(render_vtt(&cues)),
+            SubtitleFormat::Ass => Ok(render_ass(&cues)),
         }
     }
 

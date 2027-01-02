@@ -201,6 +201,62 @@ pub(crate) fn format_exit_error_for(label: &str, code: Option<i32>, logs: &[Stri
     }
 }
 
+pub(crate) struct ManagedLocalServer<M> {
+    pub(crate) child: Child,
+    pub(crate) pid: u32,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) logs: Arc<Mutex<LogBuffer>>,
+    pub(crate) meta: M,
+}
+
+pub(crate) struct ManagedServerRuntime<M> {
+    pub(crate) managed: Option<ManagedLocalServer<M>>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) last_logs: Vec<String>,
+}
+
+impl<M> Default for ManagedServerRuntime<M> {
+    fn default() -> Self {
+        Self {
+            managed: None,
+            last_error: None,
+            last_logs: Vec::new(),
+        }
+    }
+}
+
+impl<M> ManagedServerRuntime<M> {
+    pub(crate) fn reap_if_exited(&mut self, label: &str) {
+        let Some(managed) = self.managed.as_mut() else {
+            return;
+        };
+        match managed.child.try_wait() {
+            Ok(Some(status)) => {
+                let exit_note = match status.code() {
+                    Some(code) => format!("[meerai] {label} exited with status {code}"),
+                    None => format!("[meerai] {label} terminated by signal"),
+                };
+                push_log_line(&managed.logs, exit_note);
+                let logs = snapshot_logs(&managed.logs);
+                let error = if status.success() {
+                    None
+                } else {
+                    Some(format_exit_error_for(label, status.code(), &logs))
+                };
+                self.last_logs = logs;
+                self.last_error = error;
+                self.managed = None;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.last_error = Some(format!("Failed to check {label} status: {err}"));
+                self.managed = None;
+            }
+        }
+    }
+}
+
 pub(crate) async fn terminate_child(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {

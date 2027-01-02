@@ -46,8 +46,31 @@ pub struct ToolSuggestionReport {
     pub notification_summary: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BuiltinSuggestionId {
+    Nodejs,
+    Nvm,
+    Uv,
+    Bun,
+    Browse,
+    Coding,
+}
+
+impl BuiltinSuggestionId {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nodejs => "nodejs",
+            Self::Nvm => "nvm",
+            Self::Uv => "uv",
+            Self::Bun => "bun",
+            Self::Browse => "browse",
+            Self::Coding => "coding",
+        }
+    }
+}
+
 struct BuiltinSpec {
-    id: &'static str,
+    id: BuiltinSuggestionId,
     name: &'static str,
     category: SuggestionCategory,
     aliases: &'static [&'static str],
@@ -58,7 +81,7 @@ struct BuiltinSpec {
 
 const BUILTIN_SPECS: &[BuiltinSpec] = &[
     BuiltinSpec {
-        id: "nodejs",
+        id: BuiltinSuggestionId::Nodejs,
         name: "Node.js (node / npm / npx)",
         category: SuggestionCategory::Runtime,
         aliases: &["node", "nodejs", "npm", "npx", "js", "javascript", "ts"],
@@ -67,7 +90,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         usage_note: "Required for JavaScript/TypeScript tooling and npx-based stdio MCP servers.",
     },
     BuiltinSpec {
-        id: "nvm",
+        id: BuiltinSuggestionId::Nvm,
         name: "nvm (Node Version Manager)",
         category: SuggestionCategory::Runtime,
         aliases: &["nvm", "node-version"],
@@ -76,7 +99,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         usage_note: "Manages multiple Node.js versions cleanly per project.",
     },
     BuiltinSpec {
-        id: "uv",
+        id: BuiltinSuggestionId::Uv,
         name: "uv / uvx (Python package & tool runner)",
         category: SuggestionCategory::Runtime,
         aliases: &["uv", "uvx", "python", "pip"],
@@ -85,7 +108,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         usage_note: "Fast Python project manager (`uv run`) and `uvx` runner for workspace tools and MCP servers.",
     },
     BuiltinSpec {
-        id: "bun",
+        id: BuiltinSuggestionId::Bun,
         name: "Bun (JS/TS runtime & package manager)",
         category: SuggestionCategory::Runtime,
         aliases: &["bun", "bunx", "ts", "typescript", "js", "javascript"],
@@ -94,7 +117,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         usage_note: "Fast TypeScript/JavaScript project runner, package manager, and `bunx` tool runner.",
     },
     BuiltinSpec {
-        id: "browse",
+        id: BuiltinSuggestionId::Browse,
         name: "browse MCP server",
         category: SuggestionCategory::Mcp,
         aliases: &["browse", "browser", "anomalyco/browse", "mcp"],
@@ -103,7 +126,7 @@ const BUILTIN_SPECS: &[BuiltinSpec] = &[
         usage_note: "Provides browser automation and live web inspection tools via MCP.",
     },
     BuiltinSpec {
-        id: "coding",
+        id: BuiltinSuggestionId::Coding,
         name: "Coding execution (implementer worker + ACP agents)",
         category: SuggestionCategory::CodingAgent,
         aliases: &[
@@ -211,16 +234,20 @@ pub(crate) fn build_tool_suggestions_with_env(
         }
     }
 
-    let coding_question_hint = matched_ids.contains(&"coding").then(|| CodingQuestionHint {
-        header: "Coding agent".to_string(),
-        question: "How should the implementer handle coding work in this workspace?".to_string(),
-        options: vec![
-            "Implement directly".to_string(),
-            "Use ACP (agy)".to_string(),
-            "Use ACP (claude)".to_string(),
-            "Use ACP (codex)".to_string(),
-        ],
-    });
+    let coding_question_hint =
+        matched_ids
+            .contains(&BuiltinSuggestionId::Coding)
+            .then(|| CodingQuestionHint {
+                header: "Coding agent".to_string(),
+                question: "How should the implementer handle coding work in this workspace?"
+                    .to_string(),
+                options: vec![
+                    "Implement directly".to_string(),
+                    "Use ACP (agy)".to_string(),
+                    "Use ACP (claude)".to_string(),
+                    "Use ACP (codex)".to_string(),
+                ],
+            });
 
     let trimmed_reason = reason
         .map(str::trim)
@@ -244,7 +271,7 @@ pub(crate) fn build_tool_suggestions_with_env(
 }
 
 fn spec_matches(spec: &BuiltinSpec, query: &str) -> bool {
-    if spec.id == query || spec.aliases.contains(&query) {
+    if spec.id.as_str() == query || spec.aliases.contains(&query) {
         return true;
     }
     spec.name.to_ascii_lowercase().contains(query)
@@ -262,7 +289,7 @@ fn evaluate_builtin(
     home_dir: Option<&Path>,
 ) -> ToolSuggestionItem {
     let (installed, status_detail) = match spec.id {
-        "nodejs" => {
+        BuiltinSuggestionId::Nodejs => {
             let node = find_binary_in_path("node", path_env);
             let npm = find_binary_in_path("npm", path_env);
             let npx = find_binary_in_path("npx", path_env);
@@ -288,7 +315,7 @@ fn evaluate_builtin(
                 None => (false, "node not found on PATH".to_string()),
             }
         }
-        "nvm" => {
+        BuiltinSuggestionId::Nvm => {
             if let Some(bin) = find_binary_in_path("nvm", path_env) {
                 (true, format!("found nvm at {}", bin.display()))
             } else if let Some(script) = find_nvm_script(nvm_dir, home_dir) {
@@ -297,7 +324,7 @@ fn evaluate_builtin(
                 (false, "nvm not found on PATH or in ~/.nvm".to_string())
             }
         }
-        "uv" => {
+        BuiltinSuggestionId::Uv => {
             let uv = find_binary_in_path("uv", path_env);
             let uvx = find_binary_in_path("uvx", path_env);
             match uv {
@@ -312,7 +339,7 @@ fn evaluate_builtin(
                 None => (false, "uv not found on PATH".to_string()),
             }
         }
-        "bun" => {
+        BuiltinSuggestionId::Bun => {
             let bun = find_binary_in_path("bun", path_env);
             let bunx = find_binary_in_path("bunx", path_env);
             match bun {
@@ -330,13 +357,12 @@ fn evaluate_builtin(
                 None => (false, "bun not found on PATH".to_string()),
             }
         }
-        "browse" => check_browse_mcp(workspace),
-        "coding" => check_coding_agents(path_env),
-        _ => (false, "not checked".to_string()),
+        BuiltinSuggestionId::Browse => check_browse_mcp(workspace),
+        BuiltinSuggestionId::Coding => check_coding_agents(path_env),
     };
 
     ToolSuggestionItem {
-        id: spec.id.to_string(),
+        id: spec.id.as_str().to_string(),
         name: spec.name.to_string(),
         category: spec.category,
         installed,

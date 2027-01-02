@@ -19,6 +19,24 @@ pub trait LoginInteraction: Send + Sync {
     async fn read_pasted_input(&self) -> Result<String>;
 }
 
+enum ClientRegistration {
+    New,
+    Existing(String),
+}
+
+impl ClientRegistration {
+    fn requested_client_id(&self) -> &str {
+        match self {
+            Self::New => DYNAMIC_CLIENT_ID,
+            Self::Existing(id) => id.as_str(),
+        }
+    }
+
+    fn is_new(&self) -> bool {
+        matches!(self, Self::New)
+    }
+}
+
 pub async fn login_chatgpt(
     store: &dyn SecretStore,
     provider_id: &str,
@@ -26,9 +44,11 @@ pub async fn login_chatgpt(
     interaction: &dyn LoginInteraction,
 ) -> Result<OAuthCredential> {
     let host_id = load_or_create_host_id(data_dir)?;
-    let stored_client_id = stored_client_id(store, provider_id)?;
-    let new_registration = stored_client_id.is_none();
-    let requested_client_id = stored_client_id.unwrap_or_else(|| DYNAMIC_CLIENT_ID.to_string());
+    let registration = match stored_client_id(store, provider_id)? {
+        Some(id) => ClientRegistration::Existing(id),
+        None => ClientRegistration::New,
+    };
+    let requested_client_id = registration.requested_client_id();
 
     let (listener, port) = bind_listener().await?;
     let redirect_uri = callback_redirect_uri(port);
@@ -38,13 +58,13 @@ pub async fn login_chatgpt(
     let nonce = random_token()?;
 
     let url = authorize_url(&AuthorizeParams {
-        client_id: &requested_client_id,
+        client_id: requested_client_id,
         redirect_uri: &redirect_uri,
         state: &state,
         nonce: &nonce,
         code_challenge: &challenge,
         host_id: &host_id,
-        agent_name_hint: new_registration.then_some(AGENT_NAME_HINT),
+        agent_name_hint: registration.is_new().then_some(AGENT_NAME_HINT),
     });
     interaction.present_url(&url).await?;
 
@@ -54,21 +74,20 @@ pub async fn login_chatgpt(
     };
     verify_state(&state, callback.state.as_deref())?;
 
-    if new_registration && callback.client_id.is_none() {
-        anyhow::bail!("sign-in callback did not include the issued client id; start a new sign-in");
-    }
-    if !new_registration
-        && let Some(returned) = callback.client_id.as_deref()
-        && returned != requested_client_id
-    {
-        anyhow::bail!(
-            "sign-in callback returned a different client id; sign out and start a new sign-in"
-        );
-    }
-
-    let exchange_client_id = callback
-        .client_id
-        .unwrap_or_else(|| requested_client_id.clone());
+    let exchange_client_id = match (&registration, callback.client_id) {
+        (ClientRegistration::New, None) => {
+            anyhow::bail!(
+                "sign-in callback did not include the issued client id; start a new sign-in"
+            );
+        }
+        (ClientRegistration::Existing(expected), Some(returned)) if returned != *expected => {
+            anyhow::bail!(
+                "sign-in callback returned a different client id; sign out and start a new sign-in"
+            );
+        }
+        (_, Some(returned)) => returned,
+        (ClientRegistration::Existing(expected), None) => expected.clone(),
+    };
     let payload = exchange_code(
         &exchange_client_id,
         &callback.code,

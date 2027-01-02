@@ -26,10 +26,10 @@ use crate::audit::{
     ACTION_CONNECTOR_ACTION, ACTION_CONNECTOR_INBOUND, AuditEvent, TARGET_CONNECTOR,
 };
 use crate::connector::{
-    ConnectorActionDecision, ConnectorCursorAdvance, ConnectorCursorSource, ConnectorManifest,
-    ConnectorNotifyKind, ConnectorProtocol, ConnectorReplyMode, ConnectorSelectOption,
-    ConnectorSenderPolicy, ConnectorTransport, connector_trust_state, load_workspace_connector,
-    load_workspace_connectors,
+    ConnectorActionDecision, ConnectorCursorAdvance, ConnectorCursorSource, ConnectorHttpMethod,
+    ConnectorManifest, ConnectorNotifyKind, ConnectorProtocol, ConnectorReplyMode,
+    ConnectorSelectOption, ConnectorSenderPolicy, ConnectorTransport, connector_trust_state,
+    load_workspace_connector, load_workspace_connectors,
 };
 use crate::connector_server::{
     ConnectorServerState, MAX_MANAGED_SERVERS_PER_WORKSPACE, ManagedServerConfig,
@@ -1111,7 +1111,7 @@ impl HubConnectorRuntime {
                 );
                 let value = self
                     .send_json_or_text(
-                        &poll.method,
+                        poll.method,
                         &url,
                         &headers,
                         None,
@@ -1196,7 +1196,7 @@ impl HubConnectorRuntime {
                 });
                 let response = self
                     .send_json_or_text(
-                        &poll.method,
+                        poll.method,
                         &url,
                         &headers,
                         body.as_deref(),
@@ -1846,7 +1846,13 @@ impl HubConnectorRuntime {
                     managed_token.as_deref(),
                 );
                 let val = self
-                    .send_json_or_text("GET", &url, &headers, None, DEFAULT_REQUEST_TIMEOUT)
+                    .send_json_or_text(
+                        ConnectorHttpMethod::Get,
+                        &url,
+                        &headers,
+                        None,
+                        DEFAULT_REQUEST_TIMEOUT,
+                    )
                     .await?;
                 if let Some(json) = val {
                     if json.get("ok").and_then(|v| v.as_bool()) == Some(false) {
@@ -1868,14 +1874,14 @@ impl HubConnectorRuntime {
                             .ok_or_else(|| "connector has no poll section".to_string())?;
                         (
                             poll.path.as_deref().unwrap_or("/"),
-                            poll.method.as_str(),
+                            poll.method,
                             &poll.headers,
                             poll.body.as_deref(),
                         )
                     }
                     ConnectorTransport::Push => (
                         manifest.outbound.path.as_deref().unwrap_or("/"),
-                        manifest.outbound.method.as_str(),
+                        manifest.outbound.method,
                         &manifest.outbound.headers,
                         manifest.outbound.body.as_deref(),
                     ),
@@ -2026,7 +2032,13 @@ impl HubConnectorRuntime {
         });
         let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
         let val = self
-            .send_json_or_text("POST", &url, &headers, Some(&body), DEFAULT_REQUEST_TIMEOUT)
+            .send_json_or_text(
+                ConnectorHttpMethod::Post,
+                &url,
+                &headers,
+                Some(&body),
+                DEFAULT_REQUEST_TIMEOUT,
+            )
             .await?;
         if let Some(json) = val {
             if json.get("ok").and_then(|v| v.as_bool()) == Some(false) {
@@ -2060,19 +2072,18 @@ impl HubConnectorRuntime {
 
     async fn send_json_or_text(
         &self,
-        method: &str,
+        method: ConnectorHttpMethod,
         url: &str,
         headers: &[(String, String)],
         body: Option<&str>,
         timeout: Duration,
     ) -> Result<Option<Value>, String> {
         let mut builder = match method {
-            "GET" => self.client.get(url),
-            "POST" => self.client.post(url),
-            "PUT" => self.client.put(url),
-            "PATCH" => self.client.patch(url),
-            "DELETE" => self.client.delete(url),
-            other => return Err(format!("unsupported method {other}")),
+            ConnectorHttpMethod::Get => self.client.get(url),
+            ConnectorHttpMethod::Post => self.client.post(url),
+            ConnectorHttpMethod::Put => self.client.put(url),
+            ConnectorHttpMethod::Patch => self.client.patch(url),
+            ConnectorHttpMethod::Delete => self.client.delete(url),
         };
         builder = builder.timeout(timeout);
         for (name, value) in headers {
@@ -2341,7 +2352,13 @@ impl HubConnectorRuntime {
             };
             if let Ok(body) = serde_json::to_string(&payload) {
                 let _ = self
-                    .send_json_or_text("POST", &url, &headers, Some(&body), DEFAULT_REQUEST_TIMEOUT)
+                    .send_json_or_text(
+                        ConnectorHttpMethod::Post,
+                        &url,
+                        &headers,
+                        Some(&body),
+                        DEFAULT_REQUEST_TIMEOUT,
+                    )
                     .await;
             }
         }
@@ -2647,7 +2664,13 @@ impl HubConnectorRuntime {
                 };
                 let body = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
                 let resp = self
-                    .send_json_or_text("POST", &url, &headers, Some(&body), DEFAULT_REQUEST_TIMEOUT)
+                    .send_json_or_text(
+                        ConnectorHttpMethod::Post,
+                        &url,
+                        &headers,
+                        Some(&body),
+                        DEFAULT_REQUEST_TIMEOUT,
+                    )
                     .await?;
                 let resp_chat = resp
                     .as_ref()
@@ -2725,7 +2748,7 @@ impl HubConnectorRuntime {
                 );
                 let resp = self
                     .send_json_or_text(
-                        &manifest.outbound.method,
+                        manifest.outbound.method,
                         &url,
                         &headers,
                         Some(&body),

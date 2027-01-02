@@ -413,20 +413,38 @@ pub struct SpatialEntityBox {
     pub max: [f64; 3],
     #[serde(default)]
     pub grounded: bool,
-    #[serde(default)]
+    #[serde(default, alias = "groundY")]
     pub ground_y: f64,
     #[serde(default)]
     pub trigger: bool,
     #[serde(default)]
     pub group: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "allowedOverlaps")]
     pub allowed_overlaps: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialFindingKind {
+    SmallTouchTarget,
+    HudOverlap,
+    HudOcclusion,
+    FloatingEntity,
+    ClippingOverlap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpatialSeverity {
+    Minor,
+    Major,
+    Blocker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpatialAuditFinding {
-    pub kind: String,
-    pub severity: String,
+    pub kind: SpatialFindingKind,
+    pub severity: SpatialSeverity,
     pub entity_ids: Vec<String>,
     pub detail: String,
 }
@@ -930,16 +948,7 @@ pub fn audit_spatial_scene(
     let mut entities: Vec<SpatialEntityBox> = Vec::new();
     if let Some(arr) = payload.get("entities").and_then(|v| v.as_array()) {
         for item in arr {
-            let mut normalized = item.clone();
-            if let Some(obj) = normalized.as_object_mut() {
-                if let Some(g) = obj.remove("groundY") {
-                    obj.entry("ground_y").or_insert(g);
-                }
-                if let Some(ao) = obj.remove("allowedOverlaps") {
-                    obj.entry("allowed_overlaps").or_insert(ao);
-                }
-            }
-            if let Ok(ent) = serde_json::from_value::<SpatialEntityBox>(normalized) {
+            if let Ok(ent) = serde_json::from_value::<SpatialEntityBox>(item.clone()) {
                 entities.push(ent);
             }
         }
@@ -953,8 +962,8 @@ pub fn audit_spatial_scene(
         if rect.interactive && rect.width.min(rect.height) < 44.0 {
             small_hud_targets += 1;
             findings.push(SpatialAuditFinding {
-                kind: "small_touch_target".to_string(),
-                severity: "major".to_string(),
+                kind: SpatialFindingKind::SmallTouchTarget,
+                severity: SpatialSeverity::Major,
                 entity_ids: vec![rect.id.clone()],
                 detail: format!(
                     "HUD target '{}' is {:.1}x{:.1} px (< 44 px minimum)",
@@ -980,8 +989,8 @@ pub fn audit_spatial_scene(
             if ox > 0.0 && oy > 0.0 && ox * oy > 4.0 {
                 hud_overlap_pairs += 1;
                 findings.push(SpatialAuditFinding {
-                    kind: "hud_overlap".to_string(),
-                    severity: "major".to_string(),
+                    kind: SpatialFindingKind::HudOverlap,
+                    severity: SpatialSeverity::Major,
                     entity_ids: vec![a.id.clone(), b.id.clone()],
                     detail: format!(
                         "interactive HUD rects '{}' and '{}' overlap by {:.1}x{:.1} px",
@@ -996,11 +1005,11 @@ pub fn audit_spatial_scene(
     let hud_occlusion_ratio = round4((hud_area / vp_area).clamp(0.0, 2.0));
     if hud_occlusion_ratio > 0.35 {
         findings.push(SpatialAuditFinding {
-            kind: "hud_occlusion".to_string(),
+            kind: SpatialFindingKind::HudOcclusion,
             severity: if hud_occlusion_ratio > 0.45 {
-                "blocker".to_string()
+                SpatialSeverity::Blocker
             } else {
-                "minor".to_string()
+                SpatialSeverity::Minor
             },
             entity_ids: Vec::new(),
             detail: format!(
@@ -1015,8 +1024,8 @@ pub fn audit_spatial_scene(
         if ent.grounded && ent.min[1] > ent.ground_y + 0.05 {
             floating_entities += 1;
             findings.push(SpatialAuditFinding {
-                kind: "floating_entity".to_string(),
-                severity: "major".to_string(),
+                kind: SpatialFindingKind::FloatingEntity,
+                severity: SpatialSeverity::Major,
                 entity_ids: vec![ent.id.clone()],
                 detail: format!(
                     "grounded entity '{}' floats {:.3} units above ground_y={:.3}",
@@ -1054,8 +1063,8 @@ pub fn audit_spatial_scene(
             if ox > 0.0 && oy > 0.0 && oz > 0.0 && ox * oy * oz > 1e-4 {
                 clipping_pairs += 1;
                 findings.push(SpatialAuditFinding {
-                    kind: "clipping_overlap".to_string(),
-                    severity: "major".to_string(),
+                    kind: SpatialFindingKind::ClippingOverlap,
+                    severity: SpatialSeverity::Major,
                     entity_ids: vec![a.id.clone(), b.id.clone()],
                     detail: format!(
                         "entities '{}' and '{}' interpenetrate (overlap {:.3}x{:.3}x{:.3})",

@@ -335,7 +335,7 @@ async fn dispatch_get(
                 };
             }
             if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/file") {
-                return handle_get_asset_file(state, mount, project_id, asset_id);
+                return handle_get_asset_file(state, mount, project_id, asset_id).await;
             }
             if let Some((project_id, asset_id)) =
                 extract_project_pair(path, "/shaders/", "/validate")
@@ -719,7 +719,7 @@ async fn dispatch_get(
                                     command: t.command,
                                     args: t.args,
                                     enabled: t.enabled,
-                                    effect: format!("{:?}", t.effect).to_ascii_lowercase(),
+                                    effect: t.effect.as_str().to_string(),
                                     timeout_ms: t.timeout_ms,
                                 })
                                 .collect(),
@@ -993,7 +993,7 @@ async fn dispatch_get(
                         StatusCode::OK,
                         &StudioCrDiffResponse {
                             change_request_id: diff.change_request_id,
-                            execution_mode: diff.execution_mode,
+                            execution_mode: diff.execution_mode.as_str().to_string(),
                             worktree_path: diff.worktree_path,
                             files_changed: diff.files_changed,
                             files: diff
@@ -3418,7 +3418,7 @@ async fn dispatch_post(
                             command: tool.command,
                             args: tool.args,
                             enabled: tool.enabled,
-                            effect: format!("{:?}", tool.effect).to_ascii_lowercase(),
+                            effect: tool.effect.as_str().to_string(),
                             timeout_ms: tool.timeout_ms,
                         },
                     ),
@@ -4394,15 +4394,9 @@ async fn dispatch_post(
                         .await
                 };
                 return match res {
-                    Ok(status) => json_response(
-                        StatusCode::OK,
-                        &StudioMcpAuthStatusDto {
-                            server: status.server,
-                            has_credential: status.has_token || !status.env_keys.is_empty(),
-                            status: format!("{:?}", status.status).to_ascii_lowercase(),
-                            detail: status.detail,
-                        },
-                    ),
+                    Ok(status) => {
+                        json_response(StatusCode::OK, &map_studio_mcp_auth_status(status))
+                    }
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4436,15 +4430,9 @@ async fn dispatch_post(
                     .complete_mcp_oauth(body.project_id.as_deref(), server, &body.callback_input)
                     .await
                 {
-                    Ok(status) => json_response(
-                        StatusCode::OK,
-                        &StudioMcpAuthStatusDto {
-                            server: status.server,
-                            has_credential: status.has_token || !status.env_keys.is_empty(),
-                            status: format!("{:?}", status.status).to_ascii_lowercase(),
-                            detail: status.detail,
-                        },
-                    ),
+                    Ok(status) => {
+                        json_response(StatusCode::OK, &map_studio_mcp_auth_status(status))
+                    }
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4462,12 +4450,7 @@ async fn dispatch_post(
                         StatusCode::OK,
                         &statuses
                             .into_iter()
-                            .map(|status| StudioMcpAuthStatusDto {
-                                server: status.server,
-                                has_credential: status.has_token || !status.env_keys.is_empty(),
-                                status: format!("{:?}", status.status).to_ascii_lowercase(),
-                                detail: status.detail,
-                            })
+                            .map(map_studio_mcp_auth_status)
                             .collect::<Vec<_>>(),
                     ),
                     Err(err) => studio_err_response(err),
@@ -4487,12 +4470,7 @@ async fn dispatch_post(
                         StatusCode::OK,
                         &statuses
                             .into_iter()
-                            .map(|status| StudioMcpAuthStatusDto {
-                                server: status.server,
-                                has_credential: status.has_token || !status.env_keys.is_empty(),
-                                status: format!("{:?}", status.status).to_ascii_lowercase(),
-                                detail: status.detail,
-                            })
+                            .map(map_studio_mcp_auth_status)
                             .collect::<Vec<_>>(),
                     ),
                     Err(err) => studio_err_response(err),
@@ -4909,15 +4887,7 @@ async fn dispatch_delete(
             .map(String::as_str)
             .filter(|s| !s.trim().is_empty());
         return match mount.engine.clear_mcp_credentials(project_id, server).await {
-            Ok(status) => json_response(
-                StatusCode::OK,
-                &StudioMcpAuthStatusDto {
-                    server: status.server,
-                    has_credential: status.has_token || !status.env_keys.is_empty(),
-                    status: format!("{:?}", status.status).to_ascii_lowercase(),
-                    detail: status.detail,
-                },
-            ),
+            Ok(status) => json_response(StatusCode::OK, &map_studio_mcp_auth_status(status)),
             Err(err) => studio_err_response(err),
         };
     }
@@ -6334,7 +6304,7 @@ fn map_job(
     }
 }
 
-fn handle_get_asset_file(
+async fn handle_get_asset_file(
     state: &Arc<AppState>,
     mount: &Arc<StudioMount>,
     project_id: &str,
@@ -6363,7 +6333,7 @@ fn handle_get_asset_file(
             return resp;
         }
     };
-    let bytes = match std::fs::read(&safe.path) {
+    let bytes = match tokio::fs::read(&safe.path).await {
         Ok(bytes) => bytes,
         Err(_) => {
             let mut resp = internal_error("failed to read asset file");
@@ -6500,6 +6470,25 @@ fn map_review_comment(c: StudioReviewComment) -> StudioReviewCommentDto {
         author_kind: c.author_kind.as_str().to_string(),
         body: c.body,
         created_at_ms: c.created_at_ms,
+    }
+}
+
+fn map_studio_mcp_auth_status(status: meerai_host::HostMcpAuthStatus) -> StudioMcpAuthStatusDto {
+    let wire_status = match status.status {
+        meerai_host::HostMcpStatus::Disabled => "disabled",
+        meerai_host::HostMcpStatus::Unsupported => "unsupported",
+        meerai_host::HostMcpStatus::Untrusted => "untrusted",
+        meerai_host::HostMcpStatus::Undeclared => "undeclared",
+        meerai_host::HostMcpStatus::NeedsAuth => "needsauth",
+        meerai_host::HostMcpStatus::Configured => "configured",
+        meerai_host::HostMcpStatus::Connected => "connected",
+        meerai_host::HostMcpStatus::Failed => "failed",
+    };
+    StudioMcpAuthStatusDto {
+        server: status.server,
+        has_credential: status.has_token || !status.env_keys.is_empty(),
+        status: wire_status.to_string(),
+        detail: status.detail,
     }
 }
 

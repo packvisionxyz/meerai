@@ -715,7 +715,9 @@ impl AppState {
                     KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                         self.llama_server_busy = true;
                         self.pending_session_actions
-                            .push(PendingSessionAction::StopLlamaServer);
+                            .push(PendingSessionAction::StopLocalServer(
+                                ManagedLocalServerKind::LlamaCpp,
+                            ));
                         self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N') => {
@@ -732,7 +734,9 @@ impl AppState {
                     KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                         self.mlx_server_busy = true;
                         self.pending_session_actions
-                            .push(PendingSessionAction::StopMlxServer);
+                            .push(PendingSessionAction::StopLocalServer(
+                                ManagedLocalServerKind::Mlx,
+                            ));
                         self.open_local_servers(LocalServersReturn::None);
                     }
                     KeyCode::Esc | KeyCode::Char('n' | 'N') => {

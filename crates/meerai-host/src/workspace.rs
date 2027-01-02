@@ -67,25 +67,7 @@ pub fn local_workspace(root: impl Into<PathBuf>) -> Arc<dyn WorkspaceQuery> {
     Arc::new(LocalWorkspace::new(root))
 }
 
-pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = std::process::Command::new("open");
-        command.arg("-R").arg(path);
-        command
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut command = std::process::Command::new("explorer");
-        command.arg(path);
-        command
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
-        let mut command = std::process::Command::new("xdg-open");
-        command.arg(path);
-        command
-    };
+fn spawn_detached(mut command: std::process::Command) -> std::io::Result<()> {
     let mut child = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -97,6 +79,28 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let command = {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(path);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let command = {
+        let mut command = std::process::Command::new("explorer");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    spawn_detached(command)
+}
+
 pub fn open_local_directory(path: &Path) -> std::io::Result<()> {
     if !path.is_dir() {
         return Err(std::io::Error::new(
@@ -105,32 +109,24 @@ pub fn open_local_directory(path: &Path) -> std::io::Result<()> {
         ));
     }
     #[cfg(target_os = "macos")]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("open");
         command.arg(path);
         command
     };
     #[cfg(target_os = "windows")]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("explorer");
         command.arg(path);
         command
     };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("xdg-open");
         command.arg(path);
         command
     };
-    let mut child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    spawn_detached(command)
 }
 
 pub fn open_external_url(url: &str) -> std::io::Result<()> {
@@ -142,32 +138,24 @@ pub fn open_external_url(url: &str) -> std::io::Result<()> {
         ));
     }
     #[cfg(target_os = "macos")]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("open");
         command.arg(trimmed);
         command
     };
     #[cfg(target_os = "windows")]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("cmd");
         command.args(["/C", "start", ""]).arg(trimmed);
         command
     };
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut command = {
+    let command = {
         let mut command = std::process::Command::new("xdg-open");
         command.arg(trimmed);
         command
     };
-    let mut child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    spawn_detached(command)
 }
 
 fn build_matcher(pattern: &str, literal_fallback: bool) -> Result<RegexMatcher, String> {

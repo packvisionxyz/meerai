@@ -104,9 +104,32 @@ pub enum WorldExecOutcome {
     TimedOut,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldKind {
+    Host,
+    Seatbelt,
+    Bubblewrap,
+}
+
+impl WorldKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Seatbelt => "seatbelt",
+            Self::Bubblewrap => "bubblewrap",
+        }
+    }
+}
+
+impl std::fmt::Display for WorldKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[async_trait]
 pub trait ExecutionWorld: Send + Sync + std::fmt::Debug {
-    fn kind(&self) -> &'static str;
+    fn kind(&self) -> WorldKind;
     fn is_sandboxed(&self) -> bool;
     fn warning(&self) -> Option<&str> {
         None
@@ -138,8 +161,8 @@ impl HostWorld {
 
 #[async_trait]
 impl ExecutionWorld for HostWorld {
-    fn kind(&self) -> &'static str {
-        "host"
+    fn kind(&self) -> WorldKind {
+        WorldKind::Host
     }
 
     fn is_sandboxed(&self) -> bool {
@@ -182,8 +205,8 @@ impl SeatbeltWorld {
 
 #[async_trait]
 impl ExecutionWorld for SeatbeltWorld {
-    fn kind(&self) -> &'static str {
-        "seatbelt"
+    fn kind(&self) -> WorldKind {
+        WorldKind::Seatbelt
     }
 
     fn is_sandboxed(&self) -> bool {
@@ -252,8 +275,8 @@ impl BubblewrapWorld {
 
 #[async_trait]
 impl ExecutionWorld for BubblewrapWorld {
-    fn kind(&self) -> &'static str {
-        "bubblewrap"
+    fn kind(&self) -> WorldKind {
+        WorldKind::Bubblewrap
     }
 
     fn is_sandboxed(&self) -> bool {

@@ -1076,16 +1076,32 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 });
                 changed = true;
             }
-            PendingSessionAction::StopLlamaServer => {
+            PendingSessionAction::StopLocalServer(kind) => {
                 let Some(opener) = opener.clone() else {
-                    app.llama_server_busy = false;
+                    match kind {
+                        crate::app::ManagedLocalServerKind::LlamaCpp => {
+                            app.llama_server_busy = false;
+                        }
+                        crate::app::ManagedLocalServerKind::Mlx => {
+                            app.mlx_server_busy = false;
+                        }
+                    }
                     continue;
                 };
                 let tx = loop_tx.clone();
                 tokio::spawn(async move {
-                    let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(
-                        opener.stop_llama_server().await,
-                    ));
+                    match kind {
+                        crate::app::ManagedLocalServerKind::LlamaCpp => {
+                            let _ = tx.send(LoopMsg::LlamaServerStatusLoaded(
+                                opener.stop_llama_server().await,
+                            ));
+                        }
+                        crate::app::ManagedLocalServerKind::Mlx => {
+                            let _ = tx.send(LoopMsg::MlxServerStatusLoaded(
+                                opener.stop_mlx_server().await,
+                            ));
+                        }
+                    }
                 });
                 changed = true;
             }
@@ -1113,19 +1129,6 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                     let _ = tx.send(LoopMsg::MlxServerStatusLoaded(res));
                     let _ = tx.send(LoopMsg::ProviderModelsProbed(
                         opener.probe_provider_models("mlx").await,
-                    ));
-                });
-                changed = true;
-            }
-            PendingSessionAction::StopMlxServer => {
-                let Some(opener) = opener.clone() else {
-                    app.mlx_server_busy = false;
-                    continue;
-                };
-                let tx = loop_tx.clone();
-                tokio::spawn(async move {
-                    let _ = tx.send(LoopMsg::MlxServerStatusLoaded(
-                        opener.stop_mlx_server().await,
                     ));
                 });
                 changed = true;

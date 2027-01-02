@@ -62,24 +62,51 @@ pub struct MeshGeometryHealth {
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mesh3dSummary {
-    pub format: String,
-    pub node_count: usize,
-    pub mesh_count: usize,
-    pub material_count: usize,
-    pub animation_count: usize,
-    pub has_gaussian_splatting: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeshFormat {
+    Glb,
+    Obj,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GaussianSplatSummary {
-    pub format: String,
-    pub splat_count: usize,
-    pub byte_len: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GaussianSplatFormat {
+    Ply,
+    Spz,
 }
 
-pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GltfComponentType {
+    Byte = 5120,
+    UnsignedByte = 5121,
+    Short = 5122,
+    UnsignedShort = 5123,
+    UnsignedInt = 5125,
+    Float = 5126,
+}
+
+impl GltfComponentType {
+    pub fn from_u64(raw: u64) -> Option<Self> {
+        match raw {
+            5120 => Some(Self::Byte),
+            5121 => Some(Self::UnsignedByte),
+            5122 => Some(Self::Short),
+            5123 => Some(Self::UnsignedShort),
+            5125 => Some(Self::UnsignedInt),
+            5126 => Some(Self::Float),
+            _ => None,
+        }
+    }
+}
+
+struct GlbChunks<'a> {
+    json: &'a [u8],
+    bin: Option<&'a [u8]>,
+}
+
+fn parse_glb_chunks(bytes: &[u8]) -> Result<GlbChunks<'_>, RenderError> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
         return Err(RenderError::InvalidAsset("invalid GLB magic".to_string()));
     }
@@ -89,14 +116,58 @@ pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
             "unsupported GLB version {version}"
         )));
     }
-    let chunk_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-    let chunk_type = &bytes[16..20];
-    if chunk_type != b"JSON" || 20 + chunk_len > bytes.len() {
-        return Err(RenderError::InvalidAsset(
-            "missing or truncated GLB JSON chunk".to_string(),
-        ));
+    let mut offset = 12usize;
+    let mut json_slice: Option<&[u8]> = None;
+    let mut bin_slice: Option<&[u8]> = None;
+    while offset + 8 <= bytes.len() {
+        let chunk_len = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]) as usize;
+        let chunk_type = &bytes[offset + 4..offset + 8];
+        let start = offset + 8;
+        let end = start.saturating_add(chunk_len);
+        if end > bytes.len() {
+            return Err(RenderError::InvalidAsset("truncated GLB chunk".to_string()));
+        }
+        if chunk_type == b"JSON" {
+            json_slice = Some(&bytes[start..end]);
+        } else if chunk_type == b"BIN\0" {
+            bin_slice = Some(&bytes[start..end]);
+        }
+        offset = end;
     }
-    let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + chunk_len])
+    let json = json_slice.ok_or_else(|| {
+        RenderError::InvalidAsset("missing or truncated GLB JSON chunk".to_string())
+    })?;
+    Ok(GlbChunks {
+        json,
+        bin: bin_slice,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mesh3dSummary {
+    pub format: MeshFormat,
+    pub node_count: usize,
+    pub mesh_count: usize,
+    pub material_count: usize,
+    pub animation_count: usize,
+    pub has_gaussian_splatting: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GaussianSplatSummary {
+    pub format: GaussianSplatFormat,
+    pub splat_count: usize,
+    pub byte_len: usize,
+}
+
+pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
+    let chunks = parse_glb_chunks(bytes)?;
+    let doc: serde_json::Value = serde_json::from_slice(chunks.json)
         .map_err(|err| RenderError::InvalidAsset(err.to_string()))?;
     let has_gs = doc
         .get("extensionsUsed")
@@ -106,7 +177,7 @@ pub fn inspect_glb(bytes: &[u8]) -> Result<Mesh3dSummary, RenderError> {
                 .any(|x| x.as_str() == Some("KHR_gaussian_splatting"))
         });
     Ok(Mesh3dSummary {
-        format: "glb".to_string(),
+        format: MeshFormat::Glb,
         node_count: doc
             .get("nodes")
             .and_then(|v| v.as_array())
@@ -147,7 +218,7 @@ pub fn inspect_obj(raw: &str) -> Result<Mesh3dSummary, RenderError> {
         ));
     }
     Ok(Mesh3dSummary {
-        format: "obj".to_string(),
+        format: MeshFormat::Obj,
         node_count: objects.max(1),
         mesh_count: faces.max(1),
         material_count: 0,
@@ -164,26 +235,35 @@ pub fn inspect_gaussian_splat(
     if bytes.is_empty() {
         return Err(RenderError::InvalidAsset("empty splat file".to_string()));
     }
-    let splat_count = if lower == "ply" {
-        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-        head.lines()
-            .find_map(|l| l.strip_prefix("element vertex "))
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .unwrap_or(0)
-    } else if lower == "spz" {
-        if bytes.len() < 16 {
-            return Err(RenderError::InvalidAsset(
-                "truncated SPZ header".to_string(),
-            ));
+    let (format, splat_count) = match lower.as_str() {
+        "ply" => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+            let count = head
+                .lines()
+                .find_map(|l| l.strip_prefix("element vertex "))
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            (GaussianSplatFormat::Ply, count)
         }
-        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize
-    } else {
-        return Err(RenderError::InvalidAsset(format!(
-            "unsupported splat format: {ext}"
-        )));
+        "spz" => {
+            if bytes.len() < 16 {
+                return Err(RenderError::InvalidAsset(
+                    "truncated SPZ header".to_string(),
+                ));
+            }
+            (
+                GaussianSplatFormat::Spz,
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize,
+            )
+        }
+        _ => {
+            return Err(RenderError::InvalidAsset(format!(
+                "unsupported splat format: {ext}"
+            )));
+        }
     };
     Ok(GaussianSplatSummary {
-        format: lower,
+        format,
         splat_count,
         byte_len: bytes.len(),
     })
@@ -225,11 +305,12 @@ fn read_vertex_colors_linear(
         "VEC4" => 4usize,
         _ => return None,
     };
-    let comp_type = acc.get("componentType").and_then(|v| v.as_u64())?;
+    let comp_type =
+        GltfComponentType::from_u64(acc.get("componentType").and_then(|v| v.as_u64())?)?;
     let elem_bytes = match comp_type {
-        5121 => 1usize,
-        5123 => 2usize,
-        5126 => 4usize,
+        GltfComponentType::UnsignedByte => 1usize,
+        GltfComponentType::UnsignedShort => 2usize,
+        GltfComponentType::Float => 4usize,
         _ => return None,
     };
     let bv_idx = acc.get("bufferView").and_then(|v| v.as_u64())? as usize;
@@ -254,9 +335,11 @@ fn read_vertex_colors_linear(
         for (c, slot) in rgb.iter_mut().enumerate() {
             let coff = off + c * elem_bytes;
             *slot = match comp_type {
-                5121 => bin[coff] as f32 / 255.0,
-                5123 => u16::from_le_bytes([bin[coff], bin[coff + 1]]) as f32 / 65535.0,
-                5126 => {
+                GltfComponentType::UnsignedByte => bin[coff] as f32 / 255.0,
+                GltfComponentType::UnsignedShort => {
+                    u16::from_le_bytes([bin[coff], bin[coff + 1]]) as f32 / 65535.0
+                }
+                GltfComponentType::Float => {
                     f32::from_le_bytes([bin[coff], bin[coff + 1], bin[coff + 2], bin[coff + 3]])
                 }
                 _ => 1.0,
@@ -269,49 +352,11 @@ fn read_vertex_colors_linear(
 }
 
 fn extract_glb_raw_triangles(bytes: &[u8]) -> Result<(Vec<MeshTriangle>, bool, bool), RenderError> {
-    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
-        return Err(RenderError::InvalidAsset("invalid GLB magic".to_string()));
-    }
-    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
-    if version != 2 {
-        return Err(RenderError::InvalidAsset(format!(
-            "unsupported GLB version {version}"
-        )));
-    }
-    let mut offset = 12usize;
-    let mut json_slice: Option<&[u8]> = None;
-    let mut bin_slice: Option<&[u8]> = None;
-    while offset + 8 <= bytes.len() {
-        let chunk_len = u32::from_le_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        let chunk_type = &bytes[offset + 4..offset + 8];
-        let start = offset + 8;
-        let end = start.saturating_add(chunk_len);
-        if end > bytes.len() {
-            return Err(RenderError::InvalidAsset("truncated GLB chunk".to_string()));
-        }
-        if chunk_type == b"JSON" {
-            json_slice = Some(&bytes[start..end]);
-        } else if chunk_type == b"BIN\0" {
-            bin_slice = Some(&bytes[start..end]);
-        }
-        offset = end;
-    }
-    let Some(json_bytes) = json_slice else {
-        return Err(RenderError::InvalidAsset(
-            "missing GLB JSON chunk".to_string(),
-        ));
-    };
-    let Some(bin) = bin_slice else {
-        return Err(RenderError::InvalidAsset(
-            "missing GLB BIN chunk".to_string(),
-        ));
-    };
-    let doc: serde_json::Value = serde_json::from_slice(json_bytes)
+    let chunks = parse_glb_chunks(bytes)?;
+    let bin = chunks
+        .bin
+        .ok_or_else(|| RenderError::InvalidAsset("missing GLB BIN chunk".to_string()))?;
+    let doc: serde_json::Value = serde_json::from_slice(chunks.json)
         .map_err(|err| RenderError::InvalidAsset(err.to_string()))?;
     let meshes = doc
         .get("meshes")

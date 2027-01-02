@@ -870,10 +870,7 @@ where
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    meerai_engine::non_empty_env(name)
 }
 
 fn parse_comma_list(raw: &str) -> Vec<String> {

@@ -1897,7 +1897,7 @@ async fn dispatch_hub_post(
                 &body.provider,
                 &body.model,
                 meerai_host::registry::ModelSampling {
-                    effort: body.effort.map(effort_dto_to_level),
+                    effort: body.effort.map(mapper::unmap_effort),
                     effort_levels: None,
                     temperature: body
                         .temperature
@@ -2488,18 +2488,6 @@ async fn recv_optional_registry(
             *rx = None;
             std::future::pending().await
         }
-    }
-}
-
-fn effort_dto_to_level(effort: meerai_protocol::EffortDto) -> meerai_common::settings::EffortLevel {
-    use meerai_common::settings::EffortLevel;
-    use meerai_protocol::EffortDto;
-    match effort {
-        EffortDto::Low => EffortLevel::Low,
-        EffortDto::Medium => EffortLevel::Medium,
-        EffortDto::High => EffortLevel::High,
-        EffortDto::ExtraHigh => EffortLevel::ExtraHigh,
-        EffortDto::Max => EffortLevel::Max,
     }
 }
 

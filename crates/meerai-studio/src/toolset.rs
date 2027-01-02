@@ -1514,65 +1514,319 @@ impl StudioToolset {
     }
 }
 
-fn tool_effect(fn_name: &str) -> EffectClass {
-    match fn_name {
-        "studio_reindex"
-        | "studio_link_project"
-        | "studio_create_review"
-        | "studio_comment_review"
-        | "studio_update_review"
-        | "studio_submit_cr_review"
-        | "studio_checkpoint_create"
-        | "studio_checkpoint_restore"
-        | "studio_create_initiative"
-        | "studio_update_initiative"
-        | "studio_create_epic"
-        | "studio_update_epic"
-        | "studio_handoff_to_pm"
-        | "studio_update_change_request"
-        | "studio_plan_change_request"
-        | "studio_create_subtask"
-        | "studio_update_subtask"
-        | "studio_message_worker"
-        | "studio_publish_deliverable"
-        | "studio_handoff"
-        | "studio_apply_codegen"
-        | "studio_pack_atlas"
-        | "studio_render_pixel_spec"
-        | "studio_extract_sprite_sheet"
-        | "studio_capture_turntable"
-        | "studio_migrate_project" => EffectClass::Write,
-        "studio_audio_bounce"
-        | "studio_assign_worker"
-        | "studio_request_qa"
-        | "studio_verify_change_request"
-        | "studio_execute_change_request"
-        | "studio_control_change_request"
-        | "studio_cancel_change_request"
-        | "studio_delete_change_request"
-        | "studio_delete_initiative"
-        | "studio_delete_epic"
-        | "studio_control_subtask"
-        | "studio_delete_subtask"
-        | "studio_schedule_backlog" => EffectClass::Execute,
-        "studio_generate_media" => EffectClass::External,
-        _ => EffectClass::Read,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioToolId {
+    ReadConstitution,
+    ListRepos,
+    ListBinaries,
+    InspectEnvironment,
+    ListServices,
+    RequestPermission,
+    InspectTemplate,
+    MigrateProject,
+    GenerateMedia,
+    Inspect3d,
+    InspectImage,
+    CompareRenders,
+    InspectAudio,
+    ApplyCodegen,
+    PackAtlas,
+    ListBoard,
+    CreateInitiative,
+    UpdateInitiative,
+    DeleteInitiative,
+    ListEpics,
+    CreateEpic,
+    UpdateEpic,
+    DeleteEpic,
+    HandoffToPm,
+    UpdateChangeRequest,
+    ExecuteChangeRequest,
+    ControlChangeRequest,
+    CancelChangeRequest,
+    DeleteChangeRequest,
+    ScheduleBacklog,
+    OrchestrateTodo,
+    PlanChangeRequest,
+    CreateSubtask,
+    UpdateSubtask,
+    ControlSubtask,
+    DeleteSubtask,
+    AssignWorker,
+    CheckWorker,
+    MessageWorker,
+    RequestQa,
+    DiffChangeRequest,
+    SearchHistory,
+    GetHistory,
+    VerifyChangeRequest,
+    SubmitCrReview,
+    PublishDeliverable,
+    Handoff,
+    Escalate,
+    Reindex,
+    ListAssets,
+    ListLinks,
+    LinkProject,
+    ListReviews,
+    CreateReview,
+    CommentReview,
+    UpdateReview,
+    CheckpointCreate,
+    CheckpointList,
+    CheckpointDiff,
+    CheckpointRestore,
+    ListSnapshots,
+    InspectVideo,
+    BrowserProbe,
+    SpineEval,
+    PhysicsStep,
+    TimelineOtio,
+    AudioBounce,
+    DesignAudit,
+    A2aValidate,
+    MotionReframe,
+    RenderPixelSpec,
+    ExtractSpriteSheet,
+    ValidateShader,
+    ProbeShader,
+    CaptureTurntable,
+    ComicValidate,
+    CourseValidate,
+    InspectIfc,
+    InspectDxf,
+    InspectGeojson,
+    EvaluateBoq,
+    EvaluateCalcSheet,
+    InspectSchematic,
+    InspectPcb,
+    InspectGerber,
+    InspectSpice,
+    EvaluateBom,
+    InspectRtl,
+    InspectSdc,
+    InspectVcd,
+    InspectIcLayout,
+}
+
+impl StudioToolId {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "studio_read_constitution" => Some(Self::ReadConstitution),
+            "studio_list_repos" => Some(Self::ListRepos),
+            "studio_list_binaries" => Some(Self::ListBinaries),
+            "studio_inspect_environment" => Some(Self::InspectEnvironment),
+            "studio_list_services" => Some(Self::ListServices),
+            "studio_request_permission" => Some(Self::RequestPermission),
+            "studio_inspect_template" => Some(Self::InspectTemplate),
+            "studio_migrate_project" => Some(Self::MigrateProject),
+            "studio_generate_media" => Some(Self::GenerateMedia),
+            "studio_inspect_3d" => Some(Self::Inspect3d),
+            "studio_inspect_image" => Some(Self::InspectImage),
+            "studio_compare_renders" => Some(Self::CompareRenders),
+            "studio_inspect_audio" => Some(Self::InspectAudio),
+            "studio_apply_codegen" => Some(Self::ApplyCodegen),
+            "studio_pack_atlas" => Some(Self::PackAtlas),
+            "studio_list_board" => Some(Self::ListBoard),
+            "studio_create_initiative" => Some(Self::CreateInitiative),
+            "studio_update_initiative" => Some(Self::UpdateInitiative),
+            "studio_delete_initiative" => Some(Self::DeleteInitiative),
+            "studio_list_epics" => Some(Self::ListEpics),
+            "studio_create_epic" => Some(Self::CreateEpic),
+            "studio_update_epic" => Some(Self::UpdateEpic),
+            "studio_delete_epic" => Some(Self::DeleteEpic),
+            "studio_handoff_to_pm" => Some(Self::HandoffToPm),
+            "studio_update_change_request" => Some(Self::UpdateChangeRequest),
+            "studio_execute_change_request" => Some(Self::ExecuteChangeRequest),
+            "studio_control_change_request" => Some(Self::ControlChangeRequest),
+            "studio_cancel_change_request" => Some(Self::CancelChangeRequest),
+            "studio_delete_change_request" => Some(Self::DeleteChangeRequest),
+            "studio_schedule_backlog" => Some(Self::ScheduleBacklog),
+            "studio_orchestrate_todo" => Some(Self::OrchestrateTodo),
+            "studio_plan_change_request" => Some(Self::PlanChangeRequest),
+            "studio_create_subtask" => Some(Self::CreateSubtask),
+            "studio_update_subtask" => Some(Self::UpdateSubtask),
+            "studio_control_subtask" => Some(Self::ControlSubtask),
+            "studio_delete_subtask" => Some(Self::DeleteSubtask),
+            "studio_assign_worker" => Some(Self::AssignWorker),
+            "studio_check_worker" => Some(Self::CheckWorker),
+            "studio_message_worker" => Some(Self::MessageWorker),
+            "studio_request_qa" => Some(Self::RequestQa),
+            "studio_diff_change_request" => Some(Self::DiffChangeRequest),
+            "studio_search_history" => Some(Self::SearchHistory),
+            "studio_get_history" => Some(Self::GetHistory),
+            "studio_verify_change_request" => Some(Self::VerifyChangeRequest),
+            "studio_submit_cr_review" => Some(Self::SubmitCrReview),
+            "studio_publish_deliverable" => Some(Self::PublishDeliverable),
+            "studio_handoff" => Some(Self::Handoff),
+            "studio_escalate" => Some(Self::Escalate),
+            "studio_reindex" => Some(Self::Reindex),
+            "studio_list_assets" => Some(Self::ListAssets),
+            "studio_list_links" => Some(Self::ListLinks),
+            "studio_link_project" => Some(Self::LinkProject),
+            "studio_list_reviews" => Some(Self::ListReviews),
+            "studio_create_review" => Some(Self::CreateReview),
+            "studio_comment_review" => Some(Self::CommentReview),
+            "studio_update_review" => Some(Self::UpdateReview),
+            "studio_checkpoint_create" => Some(Self::CheckpointCreate),
+            "studio_checkpoint_list" => Some(Self::CheckpointList),
+            "studio_checkpoint_diff" => Some(Self::CheckpointDiff),
+            "studio_checkpoint_restore" => Some(Self::CheckpointRestore),
+            "studio_list_snapshots" => Some(Self::ListSnapshots),
+            "studio_inspect_video" => Some(Self::InspectVideo),
+            "studio_browser_probe" => Some(Self::BrowserProbe),
+            "studio_spine_eval" => Some(Self::SpineEval),
+            "studio_physics_step" => Some(Self::PhysicsStep),
+            "studio_timeline_otio" => Some(Self::TimelineOtio),
+            "studio_audio_bounce" => Some(Self::AudioBounce),
+            "studio_design_audit" => Some(Self::DesignAudit),
+            "studio_a2a_validate" => Some(Self::A2aValidate),
+            "studio_motion_reframe" => Some(Self::MotionReframe),
+            "studio_render_pixel_spec" => Some(Self::RenderPixelSpec),
+            "studio_extract_sprite_sheet" => Some(Self::ExtractSpriteSheet),
+            "studio_validate_shader" => Some(Self::ValidateShader),
+            "studio_probe_shader" => Some(Self::ProbeShader),
+            "studio_capture_turntable" => Some(Self::CaptureTurntable),
+            "studio_comic_validate" => Some(Self::ComicValidate),
+            "studio_course_validate" => Some(Self::CourseValidate),
+            "studio_inspect_ifc" => Some(Self::InspectIfc),
+            "studio_inspect_dxf" => Some(Self::InspectDxf),
+            "studio_inspect_geojson" => Some(Self::InspectGeojson),
+            "studio_evaluate_boq" => Some(Self::EvaluateBoq),
+            "studio_evaluate_calc_sheet" => Some(Self::EvaluateCalcSheet),
+            "studio_inspect_schematic" => Some(Self::InspectSchematic),
+            "studio_inspect_pcb" => Some(Self::InspectPcb),
+            "studio_inspect_gerber" => Some(Self::InspectGerber),
+            "studio_inspect_spice" => Some(Self::InspectSpice),
+            "studio_evaluate_bom" => Some(Self::EvaluateBom),
+            "studio_inspect_rtl" => Some(Self::InspectRtl),
+            "studio_inspect_sdc" => Some(Self::InspectSdc),
+            "studio_inspect_vcd" => Some(Self::InspectVcd),
+            "studio_inspect_ic_layout" => Some(Self::InspectIcLayout),
+            _ => None,
+        }
+    }
+
+    pub const fn effect(self) -> EffectClass {
+        match self {
+            Self::ReadConstitution
+            | Self::ListRepos
+            | Self::ListBinaries
+            | Self::InspectEnvironment
+            | Self::ListServices
+            | Self::RequestPermission
+            | Self::InspectTemplate
+            | Self::Inspect3d
+            | Self::InspectImage
+            | Self::CompareRenders
+            | Self::InspectAudio
+            | Self::ListBoard
+            | Self::ListEpics
+            | Self::OrchestrateTodo
+            | Self::CheckWorker
+            | Self::DiffChangeRequest
+            | Self::SearchHistory
+            | Self::GetHistory
+            | Self::Escalate
+            | Self::ListAssets
+            | Self::ListLinks
+            | Self::ListReviews
+            | Self::CheckpointList
+            | Self::CheckpointDiff
+            | Self::ListSnapshots
+            | Self::InspectVideo
+            | Self::BrowserProbe
+            | Self::SpineEval
+            | Self::PhysicsStep
+            | Self::TimelineOtio
+            | Self::DesignAudit
+            | Self::A2aValidate
+            | Self::MotionReframe
+            | Self::ValidateShader
+            | Self::ProbeShader
+            | Self::ComicValidate
+            | Self::CourseValidate
+            | Self::InspectIfc
+            | Self::InspectDxf
+            | Self::InspectGeojson
+            | Self::EvaluateBoq
+            | Self::EvaluateCalcSheet
+            | Self::InspectSchematic
+            | Self::InspectPcb
+            | Self::InspectGerber
+            | Self::InspectSpice
+            | Self::EvaluateBom
+            | Self::InspectRtl
+            | Self::InspectSdc
+            | Self::InspectVcd
+            | Self::InspectIcLayout => EffectClass::Read,
+            Self::Reindex
+            | Self::LinkProject
+            | Self::CreateReview
+            | Self::CommentReview
+            | Self::UpdateReview
+            | Self::SubmitCrReview
+            | Self::CheckpointCreate
+            | Self::CheckpointRestore
+            | Self::CreateInitiative
+            | Self::UpdateInitiative
+            | Self::CreateEpic
+            | Self::UpdateEpic
+            | Self::HandoffToPm
+            | Self::UpdateChangeRequest
+            | Self::PlanChangeRequest
+            | Self::CreateSubtask
+            | Self::UpdateSubtask
+            | Self::MessageWorker
+            | Self::PublishDeliverable
+            | Self::Handoff
+            | Self::ApplyCodegen
+            | Self::PackAtlas
+            | Self::RenderPixelSpec
+            | Self::ExtractSpriteSheet
+            | Self::CaptureTurntable
+            | Self::MigrateProject => EffectClass::Write,
+            Self::AudioBounce
+            | Self::AssignWorker
+            | Self::RequestQa
+            | Self::VerifyChangeRequest
+            | Self::ExecuteChangeRequest
+            | Self::ControlChangeRequest
+            | Self::CancelChangeRequest
+            | Self::DeleteChangeRequest
+            | Self::DeleteInitiative
+            | Self::DeleteEpic
+            | Self::ControlSubtask
+            | Self::DeleteSubtask
+            | Self::ScheduleBacklog => EffectClass::Execute,
+            Self::GenerateMedia => EffectClass::External,
+        }
+    }
+
+    pub const fn allowed_in_read_only(self) -> bool {
+        if matches!(self, Self::RequestPermission) {
+            return false;
+        }
+        matches!(self.effect(), EffectClass::Read)
+            || matches!(
+                self,
+                Self::CreateReview
+                    | Self::CommentReview
+                    | Self::UpdateReview
+                    | Self::SubmitCrReview
+                    | Self::VerifyChangeRequest
+            )
     }
 }
 
+fn tool_effect(fn_name: &str) -> EffectClass {
+    StudioToolId::from_name(fn_name)
+        .map(StudioToolId::effect)
+        .unwrap_or(EffectClass::Execute)
+}
+
 fn allowed_in_read_only(fn_name: &str) -> bool {
-    if fn_name == "studio_request_permission" {
-        return false;
-    }
-    tool_effect(fn_name) == EffectClass::Read
-        || matches!(
-            fn_name,
-            "studio_create_review"
-                | "studio_comment_review"
-                | "studio_update_review"
-                | "studio_submit_cr_review"
-                | "studio_verify_change_request"
-        )
+    StudioToolId::from_name(fn_name).is_some_and(StudioToolId::allowed_in_read_only)
 }
 
 fn diff_requires_multimodal_evidence(paths: &[&str]) -> bool {
@@ -3150,12 +3404,13 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let action = parsed
+                    let raw_action = parsed
                         .get("action")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim()
                         .to_ascii_lowercase();
+                    let action = CrControlAction::parse(&raw_action)?;
                     let cr_id = self
                         .engine
                         .resolve_change_request_id(&self.project_id, raw_cr_id)
@@ -3183,8 +3438,8 @@ impl Toolset for StudioToolset {
                         .get("force")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
-                    match action.as_str() {
-                        "start" => {
+                    match action {
+                        CrControlAction::Start => {
                             let mode =
                                 schedule.unwrap_or(crate::change_requests::StudioCrScheduleMode::Auto);
                             self.engine
@@ -3196,31 +3451,28 @@ impl Toolset for StudioToolset {
                                     Some(&self.role_id),
                                 )
                                 .await
-                                .map(|outcome| json!({ "action": action, "changeRequest": outcome.change_request, "outcome": outcome }))
+                                .map(|outcome| json!({ "action": raw_action, "changeRequest": outcome.change_request, "outcome": outcome }))
                                 .map_err(|e| e.to_string())
                         }
-                        "stop" | "pause" => self
+                        CrControlAction::Stop | CrControlAction::Pause => self
                             .engine
                             .stop_change_request(&self.project_id, &cr_id)
-                            .map(|cr| json!({ "action": action, "changeRequest": cr }))
+                            .map(|cr| json!({ "action": raw_action, "changeRequest": cr }))
                             .map_err(|e| e.to_string()),
-                        "resume" => {
+                        CrControlAction::Resume => {
                             let mode = schedule
                                 .unwrap_or(crate::change_requests::StudioCrScheduleMode::Parallel);
                             self.engine
                                 .continue_change_request(&self.project_id, &cr_id, prompt, mode)
                                 .await
-                                .map(|outcome| json!({ "action": action, "changeRequest": outcome.change_request, "outcome": outcome }))
+                                .map(|outcome| json!({ "action": raw_action, "changeRequest": outcome.change_request, "outcome": outcome }))
                                 .map_err(|e| e.to_string())
                         }
-                        "reset" => self
+                        CrControlAction::Reset => self
                             .engine
                             .revert_change_request(&self.project_id, &cr_id, force)
-                            .map(|cr| json!({ "action": action, "changeRequest": cr }))
+                            .map(|cr| json!({ "action": raw_action, "changeRequest": cr }))
                             .map_err(|e| e.to_string()),
-                        _ => Err(format!(
-                            "invalid action '{action}'; expected start, stop, pause, resume, or reset"
-                        )),
                     }
                 }
                 "studio_cancel_change_request" => {
@@ -3269,7 +3521,7 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let action = parsed
+                    let raw_action = parsed
                         .get("action")
                         .and_then(Value::as_str)
                         .unwrap_or("")
@@ -3278,6 +3530,7 @@ impl Toolset for StudioToolset {
                     if subtask_id.is_empty() {
                         Err("subtask_id is required".to_string())
                     } else {
+                        let action = SubtaskControlAction::parse(&raw_action)?;
                         let cr_id = self
                             .engine
                             .resolve_change_request_id(&self.project_id, raw_cr_id)
@@ -3291,20 +3544,20 @@ impl Toolset for StudioToolset {
                             .get("fresh_session")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        let res = match action.as_str() {
-                            "start" => self
+                        let res = match action {
+                            SubtaskControlAction::Start => self
                                 .engine
                                 .start_cr_subtask(&self.project_id, &cr_id, subtask_id, prompt)
                                 .map_err(|e| e.to_string()),
-                            "stop" => self
+                            SubtaskControlAction::Stop => self
                                 .engine
                                 .stop_cr_subtask(&self.project_id, &cr_id, subtask_id, false)
                                 .map_err(|e| e.to_string()),
-                            "pause" => self
+                            SubtaskControlAction::Pause => self
                                 .engine
                                 .stop_cr_subtask(&self.project_id, &cr_id, subtask_id, true)
                                 .map_err(|e| e.to_string()),
-                            "resume" => self
+                            SubtaskControlAction::Resume => self
                                 .engine
                                 .resume_cr_subtask(
                                     &self.project_id,
@@ -3314,11 +3567,11 @@ impl Toolset for StudioToolset {
                                     fresh_session,
                                 )
                                 .map_err(|e| e.to_string()),
-                            "reset" => self
+                            SubtaskControlAction::Reset => self
                                 .engine
                                 .reset_cr_subtask(&self.project_id, &cr_id, subtask_id)
                                 .map_err(|e| e.to_string()),
-                            "cancel" => self
+                            SubtaskControlAction::Cancel => self
                                 .engine
                                 .cancel_cr_subtask(
                                     &self.project_id,
@@ -3327,13 +3580,10 @@ impl Toolset for StudioToolset {
                                     Some(&self.role_id),
                                 )
                                 .map_err(|e| e.to_string()),
-                            _ => Err(format!(
-                                "invalid action '{action}'; expected start, stop, pause, resume, reset, or cancel"
-                            )),
                         };
                         res.map(|(cr, subtask)| {
                             json!({
-                                "action": action,
+                                "action": raw_action,
                                 "changeRequest": cr,
                                 "subtask": subtask,
                             })
@@ -5308,6 +5558,56 @@ impl Toolset for StudioToolset {
 }
 
 #[derive(Clone, Copy)]
+enum CrControlAction {
+    Start,
+    Stop,
+    Pause,
+    Resume,
+    Reset,
+}
+
+impl CrControlAction {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "start" => Ok(Self::Start),
+            "stop" => Ok(Self::Stop),
+            "pause" => Ok(Self::Pause),
+            "resume" => Ok(Self::Resume),
+            "reset" => Ok(Self::Reset),
+            _ => Err(format!(
+                "invalid action '{raw}'; expected start, stop, pause, resume, or reset"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SubtaskControlAction {
+    Start,
+    Stop,
+    Pause,
+    Resume,
+    Reset,
+    Cancel,
+}
+
+impl SubtaskControlAction {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "start" => Ok(Self::Start),
+            "stop" => Ok(Self::Stop),
+            "pause" => Ok(Self::Pause),
+            "resume" => Ok(Self::Resume),
+            "reset" => Ok(Self::Reset),
+            "cancel" => Ok(Self::Cancel),
+            _ => Err(format!(
+                "invalid action '{raw}'; expected start, stop, pause, resume, reset, or cancel"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum EscalationCategory {
     MissingTool,
     MissingMcp,
@@ -6363,10 +6663,7 @@ fn parse_new_requirement_blockers(
 }
 
 fn new_tool_id(prefix: &str) -> String {
-    let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{prefix}_{hex}")
+    crate::ids::new_prefixed_id_lossy::<8>(prefix)
 }
 
 #[cfg(test)]

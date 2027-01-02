@@ -40,12 +40,7 @@ fn should_skip_trust_notification(
 }
 
 fn new_permission_request_id() -> Result<String, StudioError> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|e| StudioError::Internal(e.to_string()))?;
-    Ok(format!(
-        "sperm_{}",
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ))
+    crate::ids::new_prefixed_id::<8>("sperm")
 }
 
 fn normalize_network_pattern(raw: &str) -> Result<String, StudioError> {

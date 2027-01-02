@@ -84,6 +84,170 @@ const TOOL_CONNECTOR_SEND: &str = "hub-connector_send";
 const TOOL_CONNECTOR_REMOVE: &str = "hub-connector_remove";
 const TOOL_TOOL_UPSERT: &str = "hub-tool_upsert";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HubManagerTool {
+    AgentCreate,
+    AgentUpdate,
+    AgentRemove,
+    WorkerTerminate,
+    TriggerSet,
+    TriggerRemove,
+    TaskUpsert,
+    TaskList,
+    TaskRemove,
+    Assign,
+    Observe,
+    Follow,
+    Wait,
+    Amend,
+    Continue,
+    Rewind,
+    AnswerQuestion,
+    EscalateQuestion,
+    ListPermissionRequests,
+    DecidePermissionRequest,
+    RequestNetwork,
+    ListBinaries,
+    RequestBinary,
+    Stop,
+    RunRemove,
+    MessageOrchestrator,
+    CheckpointCreate,
+    CheckpointList,
+    CheckpointDiff,
+    CheckpointRestore,
+    SuggestTool,
+    EnvSet,
+    EnvGet,
+    EnvList,
+    DecideEnvRequest,
+    McpAuthStatus,
+    McpAuthStart,
+    McpAuthComplete,
+    McpAuthStore,
+    McpAuthClear,
+    ConnectorSchema,
+    ConnectorList,
+    ConnectorCreate,
+    ConnectorUpdate,
+    ConnectorInstallPack,
+    ConnectorTest,
+    ConnectorSend,
+    ConnectorRemove,
+    ToolUpsert,
+}
+
+impl HubManagerTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            TOOL_AGENT_CREATE => Some(Self::AgentCreate),
+            TOOL_AGENT_UPDATE => Some(Self::AgentUpdate),
+            TOOL_AGENT_REMOVE => Some(Self::AgentRemove),
+            TOOL_WORKER_TERMINATE => Some(Self::WorkerTerminate),
+            TOOL_TRIGGER_SET => Some(Self::TriggerSet),
+            TOOL_TRIGGER_REMOVE => Some(Self::TriggerRemove),
+            TOOL_TASK_UPSERT => Some(Self::TaskUpsert),
+            TOOL_TASK_LIST => Some(Self::TaskList),
+            TOOL_TASK_REMOVE => Some(Self::TaskRemove),
+            TOOL_ASSIGN => Some(Self::Assign),
+            TOOL_OBSERVE => Some(Self::Observe),
+            TOOL_FOLLOW => Some(Self::Follow),
+            TOOL_WAIT => Some(Self::Wait),
+            TOOL_AMEND => Some(Self::Amend),
+            TOOL_CONTINUE => Some(Self::Continue),
+            TOOL_REWIND => Some(Self::Rewind),
+            TOOL_ANSWER_QUESTION => Some(Self::AnswerQuestion),
+            TOOL_ESCALATE_QUESTION => Some(Self::EscalateQuestion),
+            TOOL_LIST_PERMISSION_REQUESTS => Some(Self::ListPermissionRequests),
+            TOOL_DECIDE_PERMISSION_REQUEST => Some(Self::DecidePermissionRequest),
+            TOOL_REQUEST_NETWORK => Some(Self::RequestNetwork),
+            TOOL_LIST_BINARIES => Some(Self::ListBinaries),
+            TOOL_REQUEST_BINARY => Some(Self::RequestBinary),
+            TOOL_STOP => Some(Self::Stop),
+            TOOL_RUN_REMOVE => Some(Self::RunRemove),
+            TOOL_MESSAGE_ORCHESTRATOR => Some(Self::MessageOrchestrator),
+            TOOL_CHECKPOINT_CREATE => Some(Self::CheckpointCreate),
+            TOOL_CHECKPOINT_LIST => Some(Self::CheckpointList),
+            TOOL_CHECKPOINT_DIFF => Some(Self::CheckpointDiff),
+            TOOL_CHECKPOINT_RESTORE => Some(Self::CheckpointRestore),
+            TOOL_SUGGEST_TOOL => Some(Self::SuggestTool),
+            TOOL_ENV_SET => Some(Self::EnvSet),
+            TOOL_ENV_GET => Some(Self::EnvGet),
+            TOOL_ENV_LIST => Some(Self::EnvList),
+            TOOL_DECIDE_ENV_REQUEST => Some(Self::DecideEnvRequest),
+            TOOL_MCP_AUTH_STATUS => Some(Self::McpAuthStatus),
+            TOOL_MCP_AUTH_START => Some(Self::McpAuthStart),
+            TOOL_MCP_AUTH_COMPLETE => Some(Self::McpAuthComplete),
+            TOOL_MCP_AUTH_STORE => Some(Self::McpAuthStore),
+            TOOL_MCP_AUTH_CLEAR => Some(Self::McpAuthClear),
+            TOOL_CONNECTOR_SCHEMA => Some(Self::ConnectorSchema),
+            TOOL_CONNECTOR_LIST => Some(Self::ConnectorList),
+            TOOL_CONNECTOR_CREATE => Some(Self::ConnectorCreate),
+            TOOL_CONNECTOR_UPDATE => Some(Self::ConnectorUpdate),
+            TOOL_CONNECTOR_INSTALL_PACK => Some(Self::ConnectorInstallPack),
+            TOOL_CONNECTOR_TEST => Some(Self::ConnectorTest),
+            TOOL_CONNECTOR_SEND => Some(Self::ConnectorSend),
+            TOOL_CONNECTOR_REMOVE => Some(Self::ConnectorRemove),
+            TOOL_TOOL_UPSERT => Some(Self::ToolUpsert),
+            _ => None,
+        }
+    }
+
+    fn effect(self) -> EffectClass {
+        match self {
+            Self::TaskList
+            | Self::Observe
+            | Self::Follow
+            | Self::Wait
+            | Self::ListPermissionRequests
+            | Self::RequestNetwork
+            | Self::ListBinaries
+            | Self::CheckpointList
+            | Self::CheckpointDiff
+            | Self::SuggestTool
+            | Self::EnvList
+            | Self::EnvGet
+            | Self::McpAuthStatus
+            | Self::ConnectorSchema
+            | Self::ConnectorList => EffectClass::Read,
+            Self::MessageOrchestrator
+            | Self::McpAuthStart
+            | Self::ConnectorTest
+            | Self::ConnectorSend => EffectClass::External,
+            Self::AgentCreate
+            | Self::AgentUpdate
+            | Self::AgentRemove
+            | Self::WorkerTerminate
+            | Self::TriggerSet
+            | Self::TriggerRemove
+            | Self::TaskUpsert
+            | Self::TaskRemove
+            | Self::Assign
+            | Self::Amend
+            | Self::Continue
+            | Self::Rewind
+            | Self::AnswerQuestion
+            | Self::EscalateQuestion
+            | Self::DecidePermissionRequest
+            | Self::RequestBinary
+            | Self::Stop
+            | Self::RunRemove
+            | Self::CheckpointCreate
+            | Self::CheckpointRestore
+            | Self::EnvSet
+            | Self::DecideEnvRequest
+            | Self::McpAuthComplete
+            | Self::McpAuthStore
+            | Self::McpAuthClear
+            | Self::ConnectorCreate
+            | Self::ConnectorUpdate
+            | Self::ConnectorInstallPack
+            | Self::ConnectorRemove
+            | Self::ToolUpsert => EffectClass::Write,
+        }
+    }
+}
+
 pub struct HubManagerToolset {
     runner: Arc<HubRunner>,
     orchestrator_id: String,
@@ -497,7 +661,7 @@ impl HubManagerToolset {
             #[serde(default)]
             worker_type: Option<String>,
             #[serde(default)]
-            kind: Option<String>,
+            kind: Option<HubTriggerKind>,
             #[serde(default)]
             trigger_id: Option<String>,
             #[serde(default)]
@@ -511,8 +675,8 @@ impl HubManagerToolset {
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
-        if let Some(kind) = req.kind.as_deref()
-            && !kind.trim().eq_ignore_ascii_case("schedule")
+        if let Some(kind) = req.kind
+            && kind != HubTriggerKind::Schedule
         {
             return Err(tool_err(
                 "403 forbidden: orchestrator may manage schedule triggers only (no webhooks)"
@@ -1439,37 +1603,41 @@ impl HubManagerToolset {
 
     async fn handle_mcp_auth_store(&self, args: &str) -> Result<ToolOutput, ToolError> {
         #[derive(Deserialize)]
+        #[serde(tag = "auth_type", rename_all = "snake_case")]
+        enum McpAuthStoreKind {
+            Bearer {
+                #[serde(default)]
+                token: Option<String>,
+            },
+            Env {
+                #[serde(default)]
+                env: Option<BTreeMap<String, String>>,
+            },
+        }
+        #[derive(Deserialize)]
         struct Args {
             server: String,
-            auth_type: String,
-            #[serde(default)]
-            token: Option<String>,
-            #[serde(default)]
-            env: Option<BTreeMap<String, String>>,
+            #[serde(flatten)]
+            auth: McpAuthStoreKind,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
-        let (bearer_token, env_values) = match req.auth_type.as_str() {
-            "bearer" => {
-                let Some(token) = req.token else {
+        let (bearer_token, env_values) = match req.auth {
+            McpAuthStoreKind::Bearer { token } => {
+                let Some(token) = token else {
                     return Ok(ToolOutput::Fail(
                         "token is required when auth_type is 'bearer'".to_string(),
                     ));
                 };
                 (Some(token), BTreeMap::new())
             }
-            "env" => {
-                let Some(env) = req.env else {
+            McpAuthStoreKind::Env { env } => {
+                let Some(env) = env else {
                     return Ok(ToolOutput::Fail(
                         "env map is required when auth_type is 'env'".to_string(),
                     ));
                 };
                 (None, env)
-            }
-            other => {
-                return Ok(ToolOutput::Fail(format!(
-                    "unsupported auth_type '{other}'; expected 'bearer' or 'env'"
-                )));
             }
         };
         let _ = self
@@ -2451,83 +2619,13 @@ impl Toolset for HubManagerToolset {
     }
 
     fn contain(&self, fn_name: &str) -> bool {
-        matches!(
-            fn_name,
-            TOOL_AGENT_CREATE
-                | TOOL_AGENT_UPDATE
-                | TOOL_AGENT_REMOVE
-                | TOOL_WORKER_TERMINATE
-                | TOOL_TRIGGER_SET
-                | TOOL_TRIGGER_REMOVE
-                | TOOL_TASK_UPSERT
-                | TOOL_TASK_LIST
-                | TOOL_TASK_REMOVE
-                | TOOL_ASSIGN
-                | TOOL_OBSERVE
-                | TOOL_FOLLOW
-                | TOOL_WAIT
-                | TOOL_AMEND
-                | TOOL_CONTINUE
-                | TOOL_REWIND
-                | TOOL_ANSWER_QUESTION
-                | TOOL_ESCALATE_QUESTION
-                | TOOL_LIST_PERMISSION_REQUESTS
-                | TOOL_DECIDE_PERMISSION_REQUEST
-                | TOOL_REQUEST_NETWORK
-                | TOOL_LIST_BINARIES
-                | TOOL_REQUEST_BINARY
-                | TOOL_STOP
-                | TOOL_RUN_REMOVE
-                | TOOL_MESSAGE_ORCHESTRATOR
-                | TOOL_CHECKPOINT_CREATE
-                | TOOL_CHECKPOINT_LIST
-                | TOOL_CHECKPOINT_DIFF
-                | TOOL_CHECKPOINT_RESTORE
-                | TOOL_SUGGEST_TOOL
-                | TOOL_ENV_LIST
-                | TOOL_ENV_GET
-                | TOOL_ENV_SET
-                | TOOL_DECIDE_ENV_REQUEST
-                | TOOL_MCP_AUTH_STATUS
-                | TOOL_MCP_AUTH_START
-                | TOOL_MCP_AUTH_COMPLETE
-                | TOOL_MCP_AUTH_STORE
-                | TOOL_MCP_AUTH_CLEAR
-                | TOOL_CONNECTOR_SCHEMA
-                | TOOL_CONNECTOR_LIST
-                | TOOL_CONNECTOR_CREATE
-                | TOOL_CONNECTOR_UPDATE
-                | TOOL_CONNECTOR_INSTALL_PACK
-                | TOOL_CONNECTOR_TEST
-                | TOOL_CONNECTOR_SEND
-                | TOOL_CONNECTOR_REMOVE
-                | TOOL_TOOL_UPSERT
-        )
+        HubManagerTool::from_name(fn_name).is_some()
     }
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
-        match fn_name {
-            TOOL_TASK_LIST
-            | TOOL_OBSERVE
-            | TOOL_FOLLOW
-            | TOOL_WAIT
-            | TOOL_LIST_PERMISSION_REQUESTS
-            | TOOL_REQUEST_NETWORK
-            | TOOL_LIST_BINARIES
-            | TOOL_CHECKPOINT_LIST
-            | TOOL_CHECKPOINT_DIFF
-            | TOOL_SUGGEST_TOOL
-            | TOOL_ENV_LIST
-            | TOOL_ENV_GET
-            | TOOL_MCP_AUTH_STATUS
-            | TOOL_CONNECTOR_SCHEMA
-            | TOOL_CONNECTOR_LIST => EffectClass::Read,
-            TOOL_MESSAGE_ORCHESTRATOR
-            | TOOL_MCP_AUTH_START
-            | TOOL_CONNECTOR_TEST
-            | TOOL_CONNECTOR_SEND => EffectClass::External,
-            _ => EffectClass::Write,
-        }
+        HubManagerTool::from_name(fn_name)
+            .map(HubManagerTool::effect)
+            .unwrap_or(EffectClass::Write)
     }
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
@@ -2536,73 +2634,68 @@ impl Toolset for HubManagerToolset {
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
-        match fn_name {
-            TOOL_AGENT_CREATE => self.handle_agent_create(args).await,
-            TOOL_AGENT_UPDATE => self.handle_agent_update(args).await,
-            TOOL_AGENT_REMOVE => self.handle_agent_remove(args).await,
-            TOOL_WORKER_TERMINATE => self.handle_worker_terminate(args).await,
-            TOOL_TRIGGER_SET => self.handle_trigger_set(args).await,
-            TOOL_TRIGGER_REMOVE => self.handle_trigger_remove(args).await,
-            TOOL_TASK_UPSERT => self.handle_task_upsert(args).await,
-            TOOL_TASK_LIST => self.handle_task_list().await,
-            TOOL_TASK_REMOVE => self.handle_task_remove(args).await,
-            TOOL_ASSIGN => self.handle_assign(args).await,
-            TOOL_OBSERVE => self.handle_observe(args).await,
-            TOOL_FOLLOW => self.handle_follow(args).await,
-            TOOL_WAIT => self.handle_wait(args).await,
-            TOOL_AMEND => self.handle_amend(args).await,
-            TOOL_CONTINUE => self.handle_continue(args).await,
-            TOOL_REWIND => self.handle_rewind(args).await,
-            TOOL_ANSWER_QUESTION => self.handle_answer_question(args).await,
-            TOOL_ESCALATE_QUESTION => self.handle_escalate_question(args).await,
-            TOOL_LIST_PERMISSION_REQUESTS => self.handle_list_permission_requests(args).await,
-            TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
-            TOOL_REQUEST_NETWORK => self.handle_request_network(args).await,
-            TOOL_LIST_BINARIES => self.handle_list_binaries().await,
-            TOOL_REQUEST_BINARY => self.handle_request_binary(args).await,
-            TOOL_STOP => self.handle_stop(args).await,
-            TOOL_RUN_REMOVE => self.handle_run_remove(args).await,
-            TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,
-            TOOL_CHECKPOINT_CREATE => self.handle_checkpoint_create(args).await,
-            TOOL_CHECKPOINT_LIST => self.handle_checkpoint_list(args).await,
-            TOOL_CHECKPOINT_DIFF => self.handle_checkpoint_diff(args).await,
-            TOOL_CHECKPOINT_RESTORE => self.handle_checkpoint_restore(args).await,
-            TOOL_SUGGEST_TOOL => self.handle_suggest_tool(args).await,
-            TOOL_ENV_LIST => self.handle_env_list().await,
-            TOOL_ENV_GET => self.handle_env_get(args).await,
-            TOOL_ENV_SET => self.handle_env_set(args).await,
-            TOOL_DECIDE_ENV_REQUEST => self.handle_decide_env_request(args).await,
-            TOOL_MCP_AUTH_STATUS => self.handle_mcp_auth_status(args).await,
-            TOOL_MCP_AUTH_START => self.handle_mcp_auth_start(args).await,
-            TOOL_MCP_AUTH_COMPLETE => self.handle_mcp_auth_complete(args).await,
-            TOOL_MCP_AUTH_STORE => self.handle_mcp_auth_store(args).await,
-            TOOL_MCP_AUTH_CLEAR => self.handle_mcp_auth_clear(args).await,
-            TOOL_CONNECTOR_SCHEMA => self.handle_connector_schema().await,
-            TOOL_CONNECTOR_LIST => self.handle_connector_list().await,
-            TOOL_CONNECTOR_CREATE => self.handle_connector_create(args).await,
-            TOOL_CONNECTOR_UPDATE => self.handle_connector_update(args).await,
-            TOOL_CONNECTOR_INSTALL_PACK => self.handle_connector_install_pack(args).await,
-            TOOL_CONNECTOR_TEST => self.handle_connector_test(args).await,
-            TOOL_CONNECTOR_SEND => self.handle_connector_send(args).await,
-            TOOL_CONNECTOR_REMOVE => self.handle_connector_remove(args).await,
-            TOOL_TOOL_UPSERT => self.handle_tool_upsert(args).await,
-            other => Err(ToolError::InvalidFunctionName(other.to_string())),
+        let tool = HubManagerTool::from_name(fn_name)
+            .ok_or_else(|| ToolError::InvalidFunctionName(fn_name.to_string()))?;
+        match tool {
+            HubManagerTool::AgentCreate => self.handle_agent_create(args).await,
+            HubManagerTool::AgentUpdate => self.handle_agent_update(args).await,
+            HubManagerTool::AgentRemove => self.handle_agent_remove(args).await,
+            HubManagerTool::WorkerTerminate => self.handle_worker_terminate(args).await,
+            HubManagerTool::TriggerSet => self.handle_trigger_set(args).await,
+            HubManagerTool::TriggerRemove => self.handle_trigger_remove(args).await,
+            HubManagerTool::TaskUpsert => self.handle_task_upsert(args).await,
+            HubManagerTool::TaskList => self.handle_task_list().await,
+            HubManagerTool::TaskRemove => self.handle_task_remove(args).await,
+            HubManagerTool::Assign => self.handle_assign(args).await,
+            HubManagerTool::Observe => self.handle_observe(args).await,
+            HubManagerTool::Follow => self.handle_follow(args).await,
+            HubManagerTool::Wait => self.handle_wait(args).await,
+            HubManagerTool::Amend => self.handle_amend(args).await,
+            HubManagerTool::Continue => self.handle_continue(args).await,
+            HubManagerTool::Rewind => self.handle_rewind(args).await,
+            HubManagerTool::AnswerQuestion => self.handle_answer_question(args).await,
+            HubManagerTool::EscalateQuestion => self.handle_escalate_question(args).await,
+            HubManagerTool::ListPermissionRequests => {
+                self.handle_list_permission_requests(args).await
+            }
+            HubManagerTool::DecidePermissionRequest => {
+                self.handle_decide_permission_request(args).await
+            }
+            HubManagerTool::RequestNetwork => self.handle_request_network(args).await,
+            HubManagerTool::ListBinaries => self.handle_list_binaries().await,
+            HubManagerTool::RequestBinary => self.handle_request_binary(args).await,
+            HubManagerTool::Stop => self.handle_stop(args).await,
+            HubManagerTool::RunRemove => self.handle_run_remove(args).await,
+            HubManagerTool::MessageOrchestrator => self.handle_message_orchestrator(args).await,
+            HubManagerTool::CheckpointCreate => self.handle_checkpoint_create(args).await,
+            HubManagerTool::CheckpointList => self.handle_checkpoint_list(args).await,
+            HubManagerTool::CheckpointDiff => self.handle_checkpoint_diff(args).await,
+            HubManagerTool::CheckpointRestore => self.handle_checkpoint_restore(args).await,
+            HubManagerTool::SuggestTool => self.handle_suggest_tool(args).await,
+            HubManagerTool::EnvList => self.handle_env_list().await,
+            HubManagerTool::EnvGet => self.handle_env_get(args).await,
+            HubManagerTool::EnvSet => self.handle_env_set(args).await,
+            HubManagerTool::DecideEnvRequest => self.handle_decide_env_request(args).await,
+            HubManagerTool::McpAuthStatus => self.handle_mcp_auth_status(args).await,
+            HubManagerTool::McpAuthStart => self.handle_mcp_auth_start(args).await,
+            HubManagerTool::McpAuthComplete => self.handle_mcp_auth_complete(args).await,
+            HubManagerTool::McpAuthStore => self.handle_mcp_auth_store(args).await,
+            HubManagerTool::McpAuthClear => self.handle_mcp_auth_clear(args).await,
+            HubManagerTool::ConnectorSchema => self.handle_connector_schema().await,
+            HubManagerTool::ConnectorList => self.handle_connector_list().await,
+            HubManagerTool::ConnectorCreate => self.handle_connector_create(args).await,
+            HubManagerTool::ConnectorUpdate => self.handle_connector_update(args).await,
+            HubManagerTool::ConnectorInstallPack => self.handle_connector_install_pack(args).await,
+            HubManagerTool::ConnectorTest => self.handle_connector_test(args).await,
+            HubManagerTool::ConnectorSend => self.handle_connector_send(args).await,
+            HubManagerTool::ConnectorRemove => self.handle_connector_remove(args).await,
+            HubManagerTool::ToolUpsert => self.handle_tool_upsert(args).await,
         }
     }
 }
 
 pub fn clamp_tool_profile(requested: HubToolProfile, ceiling: HubToolProfile) -> HubToolProfile {
-    let rank = |profile: HubToolProfile| match profile {
-        HubToolProfile::Readonly => 0u8,
-        HubToolProfile::Support => 1,
-        HubToolProfile::Content => 2,
-        HubToolProfile::Full => 3,
-    };
-    if rank(requested) <= rank(ceiling) {
-        requested
-    } else {
-        ceiling
-    }
+    requested.clamp_to(ceiling)
 }
 
 pub fn clamp_budget(requested: Option<f64>, orch_cap: Option<f64>, orch_spent: f64) -> Option<f64> {

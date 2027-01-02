@@ -28,14 +28,29 @@ type JwksCache = tokio::sync::Mutex<Option<(Instant, Vec<JsonWebKey>)>>;
 
 static JWKS_CACHE: OnceLock<JwksCache> = OnceLock::new();
 
-const TERMINAL_REFRESH_CODES: [&str; 6] = [
-    "invalid_grant",
-    "invalid_refresh_token",
-    "token_expired",
-    "refresh_token_expired",
-    "refresh_token_invalidated",
-    "refresh_token_reused",
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalRefreshCode {
+    InvalidGrant,
+    InvalidRefreshToken,
+    TokenExpired,
+    RefreshTokenExpired,
+    RefreshTokenInvalidated,
+    RefreshTokenReused,
+}
+
+impl TerminalRefreshCode {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "invalid_grant" => Some(Self::InvalidGrant),
+            "invalid_refresh_token" => Some(Self::InvalidRefreshToken),
+            "token_expired" => Some(Self::TokenExpired),
+            "refresh_token_expired" => Some(Self::RefreshTokenExpired),
+            "refresh_token_invalidated" => Some(Self::RefreshTokenInvalidated),
+            "refresh_token_reused" => Some(Self::RefreshTokenReused),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TokenPayload {
@@ -69,7 +84,7 @@ impl TokenFailure {
 }
 
 pub(crate) fn is_terminal_refresh_code(code: &str) -> bool {
-    TERMINAL_REFRESH_CODES.contains(&code)
+    TerminalRefreshCode::parse(code).is_some()
 }
 
 pub(crate) async fn exchange_code(

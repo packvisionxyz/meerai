@@ -560,8 +560,10 @@ impl AppState {
                     self.modal = None;
                     return true;
                 }
-                if matches!(key.code, KeyCode::Tab | KeyCode::Down) && field == 0 {
-                    field = 1;
+                if matches!(key.code, KeyCode::Tab | KeyCode::Down)
+                    && field == SamplingField::Effort
+                {
+                    field = SamplingField::Temperature;
                     self.modal = Some(ActiveModal::Sampling {
                         effort,
                         temperature,
@@ -570,8 +572,10 @@ impl AppState {
                     });
                     return true;
                 }
-                if matches!(key.code, KeyCode::BackTab | KeyCode::Up) && field == 1 {
-                    field = 0;
+                if matches!(key.code, KeyCode::BackTab | KeyCode::Up)
+                    && field == SamplingField::Temperature
+                {
+                    field = SamplingField::Effort;
                     self.modal = Some(ActiveModal::Sampling {
                         effort,
                         temperature,
@@ -580,7 +584,7 @@ impl AppState {
                     });
                     return true;
                 }
-                if field == 0 {
+                if field == SamplingField::Effort {
                     match key.code {
                         KeyCode::Left | KeyCode::Right => {
                             let allowed = self.active_model_effort_levels();

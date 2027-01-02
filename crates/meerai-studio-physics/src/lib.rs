@@ -169,22 +169,41 @@ pub fn parse_physics_world(raw: &str) -> Result<PhysicsWorldSpec, PhysicsError> 
     Ok(spec)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColliderShapeHint {
+    #[default]
+    Box,
+    Sphere,
+    Capsule,
+}
+
+impl ColliderShapeHint {
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sphere" => Self::Sphere,
+            "capsule" => Self::Capsule,
+            _ => Self::Box,
+        }
+    }
+}
+
 pub fn auto_fit_collider(min: [f32; 3], max: [f32; 3], shape_hint: &str) -> ColliderShape {
     let hx = ((max[0] - min[0]).abs() * 0.5).max(0.01);
     let hy = ((max[1] - min[1]).abs() * 0.5).max(0.01);
     let hz = ((max[2] - min[2]).abs() * 0.5).max(0.01);
-    match shape_hint.trim().to_ascii_lowercase().as_str() {
-        "sphere" => ColliderShape::Sphere {
+    match ColliderShapeHint::parse_lossy(shape_hint) {
+        ColliderShapeHint::Sphere => ColliderShape::Sphere {
             radius: hx.max(hy).max(hz),
         },
-        "capsule" => {
+        ColliderShapeHint::Capsule => {
             let r = hx.max(hz);
             ColliderShape::Capsule {
                 half_height: (hy - r).max(0.01),
                 radius: r,
             }
         }
-        _ => ColliderShape::Box {
+        ColliderShapeHint::Box => ColliderShape::Box {
             half_extents: [hx, hy, hz],
         },
     }

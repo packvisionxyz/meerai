@@ -1165,6 +1165,7 @@ impl MultiTurnAgent {
             pending_steers: &mut self.pending_steers,
             pending_compact: &mut self.pending_compact,
             projection_overrides: &mut self.projection_overrides,
+            projection_cache: &mut self.projection_cache,
             chat_history: &mut self.chat_history,
             provider: &mut self.provider,
             model: &mut self.model,
@@ -2703,6 +2704,7 @@ impl MultiTurnAgent {
             pending_steers: &mut self.pending_steers,
             pending_compact: &mut self.pending_compact,
             projection_overrides: &mut self.projection_overrides,
+            projection_cache: &mut self.projection_cache,
             chat_history: &mut self.chat_history,
             provider: &mut self.provider,
             model: &mut self.model,
@@ -2815,6 +2817,7 @@ struct DecisionCtx<'a> {
     pending_steers: &'a mut VecDeque<String>,
     pending_compact: &'a mut Option<PendingCompaction>,
     projection_overrides: &'a mut ProjectionOverrides,
+    projection_cache: &'a mut Option<ProjectionCache>,
     chat_history: &'a mut Vec<ChatMessage>,
     provider: &'a mut Option<String>,
     model: &'a mut String,
@@ -3145,6 +3148,7 @@ impl DecisionCtx<'_> {
                 if pin_turns.is_some() {
                     self.projection_overrides.pinned_turns = pin_turns;
                 }
+                *self.projection_cache = None;
                 let next = self
                     .projection_overrides
                     .pinned_turns
@@ -3298,13 +3302,20 @@ impl DecisionCtx<'_> {
                 .shared_model
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = model;
-            if let Some(tokens) = context_window_tokens
-                && let Some(harness) = self.harness.as_mut()
-            {
-                harness.config.context_window_tokens = tokens;
-            }
             if let Some(harness) = self.harness.as_mut() {
+                if let Some(tokens) = context_window_tokens {
+                    harness.config.context_window_tokens = tokens;
+                }
                 harness.config.effort_levels = effort_levels;
+                let bare = self
+                    .model
+                    .rsplit_once("::")
+                    .map(|(_, bare)| bare)
+                    .unwrap_or(self.model.as_str());
+                let _ = harness.session.set_model(bare.to_string()).await;
+                if let Some(provider) = self.provider.as_deref() {
+                    let _ = harness.session.set_provider(provider.to_string()).await;
+                }
             }
         }
     }

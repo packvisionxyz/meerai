@@ -8,8 +8,8 @@ pub mod prompt;
 pub use a2a::{A2aAgentCard, A2aSkill, A2aValidationReport, parse_a2a_card, validate_a2a_card};
 pub use codegen::{AiSdkTarget, generate_prompt_sdk};
 pub use eval::{
-    EvalAssertion, EvalCaseResult, EvalModelSummary, EvalRegressionEntry, EvalRunSummary,
-    EvalSuite, EvalTestCase, compute_pareto_frontier, compute_regression_heatmap,
+    EvalAssertion, EvalCaseResult, EvalModelSummary, EvalRegressionEntry, EvalRegressionStatus,
+    EvalRunSummary, EvalSuite, EvalTestCase, compute_pareto_frontier, compute_regression_heatmap,
     evaluate_case_assertions, parse_eval_suite,
 };
 pub use mcp_lab::{

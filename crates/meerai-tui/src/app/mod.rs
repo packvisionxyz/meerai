@@ -348,9 +348,21 @@ pub enum ActiveModal {
     Sampling {
         effort: Option<EffortLevel>,
         temperature: TextInput,
-        field: usize,
+        field: SamplingField,
         error: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedLocalServerKind {
+    LlamaCpp,
+    Mlx,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SamplingField {
+    Effort,
+    Temperature,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,12 +527,11 @@ pub enum PendingSessionAction {
     },
     LoadLlamaServerStatus,
     StartLlamaServer,
-    StopLlamaServer,
+    StopLocalServer(ManagedLocalServerKind),
     LoadMlxServerStatus,
     StartMlxServer {
         model: Option<String>,
     },
-    StopMlxServer,
     UpsertLlamaServerModel {
         preset: meerai_common::llama_cpp::LlamaCppModelPreset,
     },

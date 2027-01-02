@@ -77,7 +77,7 @@ pub(crate) fn require_sandbox_refusal(
         .unwrap_or_default();
     Some(refused_run(format!(
         "OS sandbox required for {tool_name}, but execution world is `{}`{suffix}",
-        world.kind()
+        world.kind().as_str()
     )))
 }
 

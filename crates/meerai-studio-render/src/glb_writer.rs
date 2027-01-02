@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::gltf_mesh::RenderError;
+use crate::gltf_mesh::{GltfComponentType, RenderError};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PbrMaterialSpec {
@@ -423,7 +423,7 @@ impl ProceduralMesh {
             "accessors": [
                 {
                     "bufferView": 0,
-                    "componentType": 5126,
+                    "componentType": GltfComponentType::Float as u32,
                     "count": self.positions.len(),
                     "type": "VEC3",
                     "min": min_p,
@@ -431,13 +431,13 @@ impl ProceduralMesh {
                 },
                 {
                     "bufferView": 1,
-                    "componentType": 5126,
+                    "componentType": GltfComponentType::Float as u32,
                     "count": self.normals.len(),
                     "type": "VEC3"
                 },
                 {
                     "bufferView": 2,
-                    "componentType": 5125,
+                    "componentType": GltfComponentType::UnsignedInt as u32,
                     "count": self.indices.len(),
                     "type": "SCALAR"
                 }
@@ -493,7 +493,7 @@ mod tests {
 
         let glb = mesh.to_glb_bytes("beacon").unwrap();
         let summary = inspect_glb(&glb).unwrap();
-        assert_eq!(summary.format, "glb");
+        assert_eq!(summary.format, crate::gltf_mesh::MeshFormat::Glb);
         assert_eq!(summary.mesh_count, 1);
         assert_eq!(summary.node_count, 1);
         assert_eq!(summary.material_count, 1);

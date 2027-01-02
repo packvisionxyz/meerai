@@ -10,11 +10,11 @@ use meerai_common::llama_cpp::{
     default_models_ini, loopback_bind_target, resolve_llama_cache_dir_with_override,
     validate_models_ini,
 };
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use crate::process_util::{
-    LogBuffer, find_binary, format_exit_error_for, push_log_line, snapshot_logs, spawn_log_reader,
-    terminate_child,
+    LogBuffer, ManagedLocalServer, ManagedServerRuntime, find_binary, push_log_line, snapshot_logs,
+    spawn_log_reader, terminate_child,
 };
 
 const START_POLL_ATTEMPTS: usize = 20;
@@ -177,20 +177,7 @@ fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
-struct ManagedProcess {
-    child: Child,
-    pid: u32,
-    host: String,
-    port: u16,
-    logs: Arc<Mutex<LogBuffer>>,
-}
-
-#[derive(Default)]
-struct LlamaServerRuntime {
-    managed: Option<ManagedProcess>,
-    last_error: Option<String>,
-    last_logs: Vec<String>,
-}
+type LlamaServerRuntime = ManagedServerRuntime<()>;
 
 pub struct LlamaServerManager {
     inner: tokio::sync::Mutex<LlamaServerRuntime>,
@@ -216,32 +203,7 @@ impl LlamaServerManager {
     }
 
     fn reap_if_exited(state: &mut LlamaServerRuntime) {
-        let Some(managed) = state.managed.as_mut() else {
-            return;
-        };
-        match managed.child.try_wait() {
-            Ok(Some(status)) => {
-                let exit_note = match status.code() {
-                    Some(code) => format!("[meerai] llama-server exited with status {code}"),
-                    None => "[meerai] llama-server terminated by signal".to_string(),
-                };
-                push_log_line(&managed.logs, exit_note);
-                let logs = snapshot_logs(&managed.logs);
-                let error = if status.success() {
-                    None
-                } else {
-                    Some(format_exit_error(status.code(), &logs))
-                };
-                state.last_logs = logs;
-                state.last_error = error;
-                state.managed = None;
-            }
-            Ok(None) => {}
-            Err(err) => {
-                state.last_error = Some(format!("Failed to check llama-server status: {err}"));
-                state.managed = None;
-            }
-        }
+        state.reap_if_exited("llama-server");
     }
 
     pub async fn status(
@@ -435,12 +397,13 @@ impl LlamaServerManager {
             }
             state.last_error = None;
             state.last_logs.clear();
-            state.managed = Some(ManagedProcess {
+            state.managed = Some(ManagedLocalServer {
                 child,
                 pid,
                 host: host.clone(),
                 port,
                 logs,
+                meta: (),
             });
         }
 
@@ -502,10 +465,6 @@ impl LlamaServerManager {
 
 pub fn write_models_ini_private(path: &Path, content: &str) -> Result<()> {
     meerai_common::llama_cpp::write_models_ini_private(path, content)
-}
-
-fn format_exit_error(code: Option<i32>, logs: &[String]) -> String {
-    format_exit_error_for("llama-server", code, logs)
 }
 
 async fn probe_reachable(host: &str, port: u16) -> bool {

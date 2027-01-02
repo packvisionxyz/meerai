@@ -20,6 +20,17 @@ pub enum CustomToolEffect {
     External,
 }
 
+impl CustomToolEffect {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Execute => "execute",
+            Self::External => "external",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomWorkspaceTool {
     pub id: String,

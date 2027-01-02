@@ -52,7 +52,7 @@ impl AppState {
         }
     }
 
-    fn open_sampling(&mut self, field: usize) {
+    fn open_sampling(&mut self, field: SamplingField) {
         let allowed = self.active_model_effort_levels();
         let effort = self
             .context_effort
@@ -440,7 +440,7 @@ impl AppState {
             }
             "/effort" => {
                 if arg.is_empty() {
-                    self.open_sampling(0);
+                    self.open_sampling(SamplingField::Effort);
                 } else {
                     self.set_effort_from_arg(arg);
                 }
@@ -452,8 +452,8 @@ impl AppState {
                     self.set_temperature_from_arg(arg);
                 }
             }
-            "/sampling" => self.open_sampling(0),
-            "/temperature" => self.open_sampling(1),
+            "/sampling" => self.open_sampling(SamplingField::Effort),
+            "/temperature" => self.open_sampling(SamplingField::Temperature),
             "/tier" => self.set_service_tier_from_arg(arg),
             "/clear" => {
                 let tab = self.tab_mut();

@@ -15,6 +15,7 @@ pub mod error;
 pub mod game;
 pub mod git_changes;
 pub mod history;
+mod ids;
 pub mod indexer;
 pub mod links;
 pub mod mcp;
@@ -58,7 +59,7 @@ pub use browser::{
 };
 pub use change_requests::{
     MAX_PARALLEL_CRS, StudioBulkScheduleOutcome, StudioCrDiff, StudioCrReconcileReport,
-    StudioCrScheduleMode, StudioCrScheduleOutcome,
+    StudioCrScheduleDecision, StudioCrScheduleMode, StudioCrScheduleOutcome,
 };
 pub use chat::{
     StudioChatApproval, StudioChatEntry, StudioChatQuestion, StudioChatQuestionOption,

@@ -1415,7 +1415,7 @@ impl HubRunner {
                     version: pack.version.to_string(),
                     title: pack.title.to_string(),
                     description: pack.description.to_string(),
-                    runtime: pack.runtime.to_string(),
+                    runtime: pack.runtime.as_str().to_string(),
                     installed_version,
                     update_available,
                 }
@@ -1925,7 +1925,7 @@ impl HubRunner {
         let workspace_dirs = self.workspace_dirs_for(&canonical);
         let (approval_mode, tool_profile) = if let Some(orch) = workspace_orch.as_ref() {
             (
-                clamp_approval_mode_str(&req.approval_mode, &orch.approval_mode),
+                clamp_approval_mode(&req.approval_mode, &orch.approval_mode),
                 crate::tools::clamp_tool_profile(req.tool_profile, orch.tool_profile),
             )
         } else if req.role == HubAgentRole::Orchestrator {
@@ -2072,9 +2072,7 @@ impl HubRunner {
                 (other, _) => other,
             };
             let clamped_mode = match (req.approval_mode.as_deref(), orch.as_ref()) {
-                (Some(mode), Some(orch)) => {
-                    Some(clamp_approval_mode_str(mode, &orch.approval_mode))
-                }
+                (Some(mode), Some(orch)) => Some(clamp_approval_mode(mode, &orch.approval_mode)),
                 (other, _) => other.map(str::to_string),
             };
             let effective_profile = clamped_profile.unwrap_or(existing.tool_profile);
@@ -2323,19 +2321,6 @@ fn validate_optional_budget(max_cost_usd: Option<f64>) -> Result<(), HubError> {
     Ok(())
 }
 
-fn clamp_approval_mode_str(requested: &str, ceiling: &str) -> String {
-    let rank = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
-        "plan" => 0u8,
-        "auto" => 2,
-        _ => 1,
-    };
-    if rank(requested) <= rank(ceiling) {
-        requested.trim().to_ascii_lowercase()
-    } else {
-        ceiling.trim().to_ascii_lowercase()
-    }
-}
-
 impl HubRunner {
     pub fn resolve_agent_network_policy(
         &self,
@@ -2355,17 +2340,7 @@ impl HubRunner {
             None
         };
         let tool_profile = if let Some(orch) = &hub_orchestrator {
-            let rank = |p: HubToolProfile| match p {
-                HubToolProfile::Readonly => 0u8,
-                HubToolProfile::Support => 1,
-                HubToolProfile::Content => 2,
-                HubToolProfile::Full => 3,
-            };
-            if rank(agent.tool_profile) <= rank(orch.tool_profile) {
-                agent.tool_profile
-            } else {
-                orch.tool_profile
-            }
+            agent.tool_profile.clamp_to(orch.tool_profile)
         } else {
             agent.tool_profile
         };
@@ -2379,16 +2354,7 @@ impl HubRunner {
             if let Some(orch) = &hub_orchestrator {
                 let ceiling =
                     ApprovalMode::parse(&orch.approval_mode).unwrap_or(ApprovalMode::Auto);
-                let rank = |m: ApprovalMode| match m {
-                    ApprovalMode::Plan => 0u8,
-                    ApprovalMode::Ask => 1,
-                    ApprovalMode::Auto => 2,
-                };
-                if rank(parsed) <= rank(ceiling) {
-                    parsed
-                } else {
-                    ceiling
-                }
+                parsed.clamp_to(ceiling)
             } else {
                 parsed
             }
@@ -5109,12 +5075,14 @@ impl HubRunner {
                         }
                     }
                 }
-                None => self.supervisor.enqueue_run_with_trigger(
-                    &agent,
-                    session_id.clone(),
-                    final_prompt,
-                    HubRunOrigin::Webhook,
-                    Some(trigger.id.clone()),
+                None => self.supervisor.enqueue(
+                    crate::supervisor::EnqueueRunRequest::new(
+                        &agent,
+                        session_id.clone(),
+                        final_prompt,
+                        HubRunOrigin::Webhook,
+                    )
+                    .trigger_id(Some(trigger.id.clone())),
                 )?,
             };
             Ok((run, session_id.to_string()))
@@ -5228,12 +5196,14 @@ impl HubRunner {
             let title = title_from_prompt(&prompt);
             let _ = hub_store.set_thread_title_if_empty(session_id.as_str(), &title);
         }
-        let run = self.supervisor.enqueue_run_with_images(
-            &agent,
-            session_id,
-            prompt,
-            images,
-            HubRunOrigin::Manual,
+        let run = self.supervisor.enqueue(
+            crate::supervisor::EnqueueRunRequest::new(
+                &agent,
+                session_id,
+                prompt,
+                HubRunOrigin::Manual,
+            )
+            .images(images),
         )?;
         self.record_audit(
             AuditEvent::operator(ACTION_RUN_START)
@@ -5308,16 +5278,16 @@ impl HubRunner {
             let title = title_from_prompt(&prompt);
             let _ = hub.set_thread_title_if_empty(session_id.as_str(), &title);
         }
-        let run = self.supervisor.enqueue_run_with_details(
-            &agent,
-            session_id.clone(),
-            prompt.clone(),
-            Vec::new(),
-            HubRunOrigin::Manual,
-            None,
-            task_id.clone(),
-            parent_run_id,
-            next_depth,
+        let run = self.supervisor.enqueue(
+            crate::supervisor::EnqueueRunRequest::new(
+                &agent,
+                session_id.clone(),
+                prompt.clone(),
+                HubRunOrigin::Manual,
+            )
+            .task_id(task_id.clone())
+            .parent_run_id(parent_run_id)
+            .chain_depth(next_depth),
         )?;
         if let Some(tid) = task_id.as_deref() {
             self.upsert_task(UpsertTaskRequest {
@@ -5417,13 +5387,10 @@ impl HubRunner {
             let title = title_from_prompt(display.as_deref().unwrap_or(&prompt));
             let _ = hub.set_thread_title_if_empty(session_id, &title);
         }
-        let run = self.supervisor.enqueue_run_with_images_and_display(
-            &agent,
-            sid,
-            prompt,
-            display,
-            images,
-            HubRunOrigin::Manual,
+        let run = self.supervisor.enqueue(
+            crate::supervisor::EnqueueRunRequest::new(&agent, sid, prompt, HubRunOrigin::Manual)
+                .display(display)
+                .images(images),
         )?;
         self.record_audit(
             AuditEvent::operator(ACTION_RUN_START)
@@ -6533,7 +6500,7 @@ impl HubRunner {
             ));
         }
         if let Some(ceiling) = ApprovalMode::parse(&agent.approval_mode)
-            && !mode_within(requested, ceiling)
+            && requested.rank() > ceiling.rank()
         {
             return Err(HubError::Forbidden(format!(
                 "mode '{}' exceeds the agent ceiling '{}'",
@@ -6769,16 +6736,16 @@ impl HubRunner {
                     Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
                     None => prompt,
                 };
-                let next_run = self.supervisor.enqueue_run_with_details(
-                    &agent,
-                    sid,
-                    full_prompt,
-                    Vec::new(),
-                    HubRunOrigin::Manual,
-                    None,
-                    run.task_id.clone(),
-                    Some(run.id.clone()),
-                    next_depth,
+                let next_run = self.supervisor.enqueue(
+                    crate::supervisor::EnqueueRunRequest::new(
+                        &agent,
+                        sid,
+                        full_prompt,
+                        HubRunOrigin::Manual,
+                    )
+                    .task_id(run.task_id.clone())
+                    .parent_run_id(Some(run.id.clone()))
+                    .chain_depth(next_depth),
                 )?;
                 if let Some(tid) = next_run.task_id.as_deref() {
                     self.upsert_task(UpsertTaskRequest {
@@ -6848,16 +6815,16 @@ impl HubRunner {
                     &prompt,
                     req.inspection_note.as_deref(),
                 );
-                let next_run = match self.supervisor.enqueue_run_with_details(
-                    &replacement,
-                    new_sid,
-                    full_prompt,
-                    Vec::new(),
-                    HubRunOrigin::Manual,
-                    None,
-                    run.task_id.clone(),
-                    Some(run.id.clone()),
-                    next_depth,
+                let next_run = match self.supervisor.enqueue(
+                    crate::supervisor::EnqueueRunRequest::new(
+                        &replacement,
+                        new_sid,
+                        full_prompt,
+                        HubRunOrigin::Manual,
+                    )
+                    .task_id(run.task_id.clone())
+                    .parent_run_id(Some(run.id.clone()))
+                    .chain_depth(next_depth),
                 ) {
                     Ok(next) => next,
                     Err(err) => {
@@ -7342,17 +7309,9 @@ impl HubRunner {
 }
 
 pub(crate) fn clamp_approval_mode(requested: &str, ceiling: &str) -> String {
-    let rank = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
-        "plan" => 0u8,
-        "ask" => 1,
-        "auto" => 2,
-        _ => 1,
-    };
-    match rank(requested).min(rank(ceiling)) {
-        0 => "plan".to_string(),
-        2 => "auto".to_string(),
-        _ => "ask".to_string(),
-    }
+    let req = ApprovalMode::parse(requested).unwrap_or(ApprovalMode::Ask);
+    let max = ApprovalMode::parse(ceiling).unwrap_or(ApprovalMode::Ask);
+    req.clamp_to(max).label().to_string()
 }
 
 pub(crate) fn resolve_agent_effective_provider_model(
@@ -7474,15 +7433,6 @@ pub(crate) fn sync_thread_model(
             temperature: None,
         },
     );
-}
-
-fn mode_within(requested: ApprovalMode, ceiling: ApprovalMode) -> bool {
-    let rank = |mode: ApprovalMode| match mode {
-        ApprovalMode::Plan => 0u8,
-        ApprovalMode::Ask => 1,
-        ApprovalMode::Auto => 2,
-    };
-    rank(requested) <= rank(ceiling)
 }
 
 fn tail_snippet(text: &str, max_chars: usize) -> String {
@@ -7885,7 +7835,7 @@ pub(crate) fn spawn_worker_for_type(
         } else {
             spec.approval_mode.as_str()
         };
-        let mode = clamp_approval_mode_str(requested_mode, &orch.approval_mode);
+        let mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         (profile, mode)
     } else {
         let mode = if spec.tool_profile == HubToolProfile::Readonly {
@@ -8128,7 +8078,7 @@ pub(crate) fn spawn_replacement_worker_from_terminated(
         } else {
             terminated.approval_mode.as_str()
         };
-        let mode = clamp_approval_mode_str(requested_mode, &orch.approval_mode);
+        let mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         (profile, mode)
     } else {
         let mode = if terminated.tool_profile == HubToolProfile::Readonly {

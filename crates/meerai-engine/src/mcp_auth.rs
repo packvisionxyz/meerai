@@ -147,6 +147,13 @@ pub struct EngineMcpSearchServer {
     pub live_tools: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpToolSource {
+    Live,
+    Cached,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EngineMcpToolMatch {
     pub server: String,
@@ -157,7 +164,7 @@ pub struct EngineMcpToolMatch {
     pub read_only: bool,
     pub callable_now: bool,
     pub auth_required: bool,
-    pub source: String,
+    pub source: McpToolSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1880,9 +1887,9 @@ impl McpAuthService {
                 callable_now,
                 auth_required,
                 source: if is_live {
-                    "live".to_string()
+                    McpToolSource::Live
                 } else {
-                    "cached".to_string()
+                    McpToolSource::Cached
                 },
                 params,
                 schema: include_schema.then_some(tool.schema.clone()),

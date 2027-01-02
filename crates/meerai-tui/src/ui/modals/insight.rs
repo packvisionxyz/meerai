@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::SamplingField;
 
 pub(super) fn render_insight_modal(
     app: &mut AppState,
@@ -483,7 +484,7 @@ pub(super) fn render_insight_modal(
             .split(inner);
             let effort = effort.unwrap_or_default();
             let tiers = app.active_model_effort_levels();
-            let focused = field == 0;
+            let focused = field == SamplingField::Effort;
             let mut tier_spans: Vec<Span<'static>> = Vec::new();
             let mut tier_x = rows[0].x;
             for (index, tier) in tiers.iter().enumerate() {
@@ -538,14 +539,22 @@ pub(super) fn render_insight_modal(
                         Style::default().fg(theme::p().muted),
                     )),
                     Line::from(Span::styled(
-                        format!("{}{}", temperature, if field == 1 { "▌" } else { "" }),
+                        format!(
+                            "{}{}",
+                            temperature,
+                            if field == SamplingField::Temperature {
+                                "▌"
+                            } else {
+                                ""
+                            }
+                        ),
                         Style::default()
-                            .fg(if field == 1 {
+                            .fg(if field == SamplingField::Temperature {
                                 theme::p().interactive
                             } else {
                                 theme::p().text
                             })
-                            .add_modifier(if field == 1 {
+                            .add_modifier(if field == SamplingField::Temperature {
                                 Modifier::BOLD
                             } else {
                                 Modifier::empty()

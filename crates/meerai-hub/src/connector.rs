@@ -8,10 +8,52 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::discovery::{TrustState, canonical_trust_key};
+use crate::discovery::{HashTrustStore, TrustState, canonical_trust_key, hex_digest};
 
 pub const WORKSPACE_CONNECTORS_DIR: &str = ".meerai/connectors";
 const HUB_TRUSTED_CONNECTORS_V2_KEY: &str = "hub_trusted_connectors_v2";
+const CONNECTORS_TRUST: HashTrustStore = HashTrustStore::new(HUB_TRUSTED_CONNECTORS_V2_KEY);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ConnectorHttpMethod {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl ConnectorHttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+fn deserialize_http_method<'de, D>(
+    deserializer: D,
+) -> std::result::Result<ConnectorHttpMethod, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "GET" => Ok(ConnectorHttpMethod::Get),
+        "POST" => Ok(ConnectorHttpMethod::Post),
+        "PUT" => Ok(ConnectorHttpMethod::Put),
+        "PATCH" => Ok(ConnectorHttpMethod::Patch),
+        "DELETE" => Ok(ConnectorHttpMethod::Delete),
+        _ => Err(serde::de::Error::custom(
+            "method must be GET, POST, PUT, PATCH, or DELETE",
+        )),
+    }
+}
 const MAX_CONNECTOR_BYTES: usize = 64 * 1024;
 const MAX_ASSET_FILES: usize = 512;
 const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
@@ -138,8 +180,11 @@ pub struct ConnectorCursorSpec {
 pub struct ConnectorPollSpec {
     #[serde(default)]
     pub path: Option<String>,
-    #[serde(default = "default_get_method")]
-    pub method: String,
+    #[serde(
+        default = "default_get_method",
+        deserialize_with = "deserialize_http_method"
+    )]
+    pub method: ConnectorHttpMethod,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -252,8 +297,11 @@ pub struct ConnectorOutboundSpec {
     pub path: Option<String>,
     #[serde(default)]
     pub resolved_path: Option<String>,
-    #[serde(default = "default_post_method")]
-    pub method: String,
+    #[serde(
+        default = "default_post_method",
+        deserialize_with = "deserialize_http_method"
+    )]
+    pub method: ConnectorHttpMethod,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -438,12 +486,12 @@ fn default_true() -> bool {
     true
 }
 
-fn default_get_method() -> String {
-    "GET".to_string()
+fn default_get_method() -> ConnectorHttpMethod {
+    ConnectorHttpMethod::Get
 }
 
-fn default_post_method() -> String {
-    "POST".to_string()
+fn default_post_method() -> ConnectorHttpMethod {
+    ConnectorHttpMethod::Post
 }
 
 fn default_health_path() -> String {
@@ -656,14 +704,6 @@ fn validate_path(path: &str, field: &str) -> Result<()> {
             && !path.contains('\r')
             && !path.contains('\0'),
         "{field} contains an invalid sequence"
-    );
-    Ok(())
-}
-
-fn validate_method(method: &str, field: &str) -> Result<()> {
-    ensure!(
-        matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE"),
-        "{field} must be GET, POST, PUT, PATCH, or DELETE"
     );
     Ok(())
 }
@@ -888,9 +928,11 @@ pub fn normalize_connector_manifest(mut manifest: ConnectorManifest) -> Result<C
                     poll.path = Some(path);
                 }
             }
-            poll.method = poll.method.trim().to_ascii_uppercase();
             ensure!(
-                matches!(poll.method.as_str(), "GET" | "POST"),
+                matches!(
+                    poll.method,
+                    ConnectorHttpMethod::Get | ConnectorHttpMethod::Post
+                ),
                 "poll.method must be GET or POST"
             );
             validate_headers(&poll.headers, "poll.headers")?;
@@ -954,8 +996,6 @@ pub fn normalize_connector_manifest(mut manifest: ConnectorManifest) -> Result<C
             ensure!(!body_empty, "http outbound.body must not be empty");
         }
     }
-    manifest.outbound.method = manifest.outbound.method.trim().to_ascii_uppercase();
-    validate_method(&manifest.outbound.method, "outbound.method")?;
     validate_headers(&manifest.outbound.headers, "outbound.headers")?;
     ensure!(
         manifest.outbound.actions.len() <= 8,
@@ -1521,12 +1561,7 @@ pub fn connector_sha256(workspace: &Path, id: &str) -> Option<String> {
     }
 
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Some(out)
+    Some(hex_digest(&digest))
 }
 
 fn trust_entry_key(workspace: &Path, connector_id: &str) -> String {
@@ -1550,15 +1585,7 @@ pub fn connector_trust_state(
         };
     };
     let key = trust_entry_key(workspace, &clean_id);
-    let trusted = store
-        .and_then(|s| {
-            s.config()
-                .get::<BTreeMap<String, String>>(HUB_TRUSTED_CONNECTORS_V2_KEY)
-                .ok()
-                .flatten()
-        })
-        .and_then(|map| map.get(&key).cloned());
-    if trusted.as_deref() == Some(current_hash.as_str()) {
+    if CONNECTORS_TRUST.is_trusted(store, &key, &current_hash) {
         TrustState::Trusted
     } else {
         TrustState::NeedsTrust
@@ -1575,16 +1602,7 @@ pub fn trust_workspace_connector_in_store(
         return Ok(false);
     };
     let key = trust_entry_key(workspace, &clean_id);
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_CONNECTORS_V2_KEY)?
-        .unwrap_or_default();
-    let changed = map.get(&key).map(String::as_str) != Some(hash.as_str());
-    if changed {
-        map.insert(key, hash);
-        store.config().set(HUB_TRUSTED_CONNECTORS_V2_KEY, &map)?;
-    }
-    Ok(changed)
+    CONNECTORS_TRUST.set(store, key, hash)
 }
 
 pub fn untrust_workspace_connector_in_store(
@@ -1594,15 +1612,7 @@ pub fn untrust_workspace_connector_in_store(
 ) -> Result<bool> {
     let clean_id = validate_custom_tool_id(id)?;
     let key = trust_entry_key(workspace, &clean_id);
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_CONNECTORS_V2_KEY)?
-        .unwrap_or_default();
-    let removed = map.remove(&key).is_some();
-    if removed {
-        store.config().set(HUB_TRUSTED_CONNECTORS_V2_KEY, &map)?;
-    }
-    Ok(removed)
+    CONNECTORS_TRUST.remove(store, &key)
 }
 
 pub fn workspace_connectors_trust_state(
@@ -1665,15 +1675,5 @@ pub fn untrust_workspace_connectors_in_store(
     store: &meerai_store::Store,
 ) -> Result<bool> {
     let prefix = format!("{}\0", canonical_trust_key(workspace));
-    let mut map: BTreeMap<String, String> = store
-        .config()
-        .get(HUB_TRUSTED_CONNECTORS_V2_KEY)?
-        .unwrap_or_default();
-    let before = map.len();
-    map.retain(|key, _| !key.starts_with(&prefix));
-    let changed = map.len() != before;
-    if changed {
-        store.config().set(HUB_TRUSTED_CONNECTORS_V2_KEY, &map)?;
-    }
-    Ok(changed)
+    CONNECTORS_TRUST.remove_prefix(store, &prefix)
 }

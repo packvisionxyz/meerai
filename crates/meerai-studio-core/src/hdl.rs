@@ -77,10 +77,17 @@ pub struct VcdInspection {
     pub review_disclaimer: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IcLayoutFormat {
+    Lef,
+    Def,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IcLayoutInspection {
-    pub format: String,
+    pub format: IcLayoutFormat,
     pub version: Option<String>,
     pub design_name: Option<String>,
     pub units_per_micron: Option<f64>,
@@ -590,7 +597,11 @@ pub fn inspect_ic_layout(raw: &str) -> Result<IcLayoutInspection, HdlError> {
             "missing LEF/DEF keywords (DESIGN/DIEAREA/LAYER/MACRO)".to_string(),
         ));
     }
-    let format = if is_def { "def" } else { "lef" }.to_string();
+    let format = if is_def {
+        IcLayoutFormat::Def
+    } else {
+        IcLayoutFormat::Lef
+    };
     let mut version = None;
     let mut design_name = None;
     let mut units_per_micron = None;

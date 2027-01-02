@@ -109,14 +109,39 @@ pub fn executable_name(base: &str) -> String {
     }
 }
 
-pub fn current_binary_platform() -> &'static str {
-    match (env::consts::OS, env::consts::ARCH) {
-        ("macos", "aarch64") => "mac-arm64",
-        ("macos", "x86_64") => "mac-x64",
-        ("linux", "x86_64") => "linux-x64",
-        ("windows", "x86_64") => "win-x64",
-        _ => "unsupported",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryPlatform {
+    MacArm64,
+    MacX64,
+    LinuxX64,
+    WinX64,
+    Unsupported,
+}
+
+impl BinaryPlatform {
+    pub fn current() -> Self {
+        match (env::consts::OS, env::consts::ARCH) {
+            ("macos", "aarch64") => Self::MacArm64,
+            ("macos", "x86_64") => Self::MacX64,
+            ("linux", "x86_64") => Self::LinuxX64,
+            ("windows", "x86_64") => Self::WinX64,
+            _ => Self::Unsupported,
+        }
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MacArm64 => "mac-arm64",
+            Self::MacX64 => "mac-x64",
+            Self::LinuxX64 => "linux-x64",
+            Self::WinX64 => "win-x64",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+pub fn current_binary_platform() -> &'static str {
+    BinaryPlatform::current().as_str()
 }
 
 pub fn curated_binary_specs() -> &'static [CuratedBinarySpec] {

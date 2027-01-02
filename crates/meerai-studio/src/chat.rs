@@ -218,15 +218,7 @@ pub(crate) fn provisional_thread_title(prompt: &str) -> Option<String> {
 }
 
 fn new_thread_id() -> Result<String, StudioError> {
-    let mut bytes = [0u8; 10];
-    getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
-    let mut hex = String::with_capacity(24);
-    hex.push_str("sthr_");
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
-    }
-    Ok(hex)
+    crate::ids::new_prefixed_id::<10>("sthr")
 }
 
 fn parse_approval_decision(

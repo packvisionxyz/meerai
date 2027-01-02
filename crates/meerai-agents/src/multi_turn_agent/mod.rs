@@ -515,7 +515,7 @@ impl TokenBudgetCounter {
     }
 }
 
-struct ProjectionCache {
+pub(super) struct ProjectionCache {
     event_count: usize,
     policy: ProjectionPolicy,
     messages: Vec<ChatMessage>,

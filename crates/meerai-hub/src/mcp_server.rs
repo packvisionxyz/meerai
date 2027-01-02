@@ -17,6 +17,30 @@ const ERR_UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 const META_PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const META_SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HubMcpTool {
+    ListWorkspaces,
+    ListAgents,
+    ListRuns,
+    RunSummary,
+    ListAudit,
+    RunAgent,
+}
+
+impl HubMcpTool {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "hub_list_workspaces" => Some(Self::ListWorkspaces),
+            "hub_list_agents" => Some(Self::ListAgents),
+            "hub_list_runs" => Some(Self::ListRuns),
+            "hub_run_summary" => Some(Self::RunSummary),
+            "hub_list_audit" => Some(Self::ListAudit),
+            "hub_run_agent" => Some(Self::RunAgent),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpHttpHeaders {
     pub protocol_version: Option<String>,
@@ -249,14 +273,16 @@ impl McpServer {
     }
 
     async fn call_tool(&self, name: &str, args: &Value) -> Result<String, HubError> {
-        let result = match name {
-            "hub_list_workspaces" => self.list_workspaces(),
-            "hub_list_agents" => self.list_agents(args),
-            "hub_list_runs" => self.list_runs(args),
-            "hub_run_summary" => self.run_summary(args),
-            "hub_list_audit" => self.list_audit(args),
-            "hub_run_agent" => self.run_agent(args).await,
-            other => Err(HubError::NotFound(format!("unknown tool: {other}"))),
+        let Some(tool) = HubMcpTool::from_name(name) else {
+            return Err(HubError::NotFound(format!("unknown tool: {name}")));
+        };
+        let result = match tool {
+            HubMcpTool::ListWorkspaces => self.list_workspaces(),
+            HubMcpTool::ListAgents => self.list_agents(args),
+            HubMcpTool::ListRuns => self.list_runs(args),
+            HubMcpTool::RunSummary => self.run_summary(args),
+            HubMcpTool::ListAudit => self.list_audit(args),
+            HubMcpTool::RunAgent => self.run_agent(args).await,
         };
         if let Ok(text) = &result {
             self.runner.record_audit(
